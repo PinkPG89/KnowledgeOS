@@ -5,6 +5,8 @@
 
 ## ADR-001: Markdown 파일을 Source of Truth로 둔다
 
+상태: ADR-008로 대체됨
+
 ### 결정
 
 `knowledge/` 아래의 Markdown 파일을 유일한 원본으로 둔다.
@@ -213,3 +215,81 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 - startup에서 root 존재, directory 여부, canonical path, 열람 가능성을 검증한다.
 - index와 watcher는 startup에서 고정한 canonical root만 사용한다.
 - 고위험 다중 사용자 운영이 필요하면 `openat2` 또는 capability handle 방식을 도입한다.
+
+## ADR-008: Portable Knowledge Object Bundle을 원본 단위로 추가한다
+
+상태: Accepted for prototype
+
+### 결정
+
+- KnowledgeOS의 핵심 단위를 Markdown 파일에서 Knowledge Object로 점진 전환한다.
+- 기존 저장소와 앱을 유지하고, 같은 코드베이스의 격리된 Voice Object 수직 기능으로
+  가설을 검증한 뒤 코어를 교체한다.
+- 새 multimodal object의 영속 원본은 `object.json`, 사용자 작성 파일과
+  `originals/**`로 구성된 portable directory bundle이다.
+- transcript, summary, OCR, embedding, keyframe과 SQLite index는 재생성 가능한
+  파생 데이터다.
+- 기존 Markdown 파일은 계속 지원하며 자동으로 bundle로 변환하지 않는다.
+- object identity는 path와 독립적인 UUIDv7이다.
+- prototype에서는 하나의 original artifact를 하나의 object가 소유한다.
+- remote AI에 원본을 전송하는 기능은 core storage와 분리된 governed adapter가
+  담당하며 prototype 범위에서는 구현하지 않는다.
+
+### 선택 이유
+
+- 음성, 이미지와 영상은 AI 설명만으로 대체할 수 없는 원본 데이터다.
+- path를 identity로 사용하면 rename, offline creation과 object 관계를 안정적으로
+  표현할 수 없다.
+- manifest가 없으면 artifact membership, 사용자 metadata와 생성 provenance를 DB 없이
+  복구할 수 없다.
+- 현재 filesystem safety, Markdown editor, tolerant parser, reconciliation과 PWA 기반은
+  재사용 가치가 높다.
+- 즉시 코어를 교체하면 검증되지 않은 제품 가설 때문에 현재 기능과 사용자 데이터를
+  불필요하게 위험에 노출한다.
+
+### 장점
+
+- 원본 media를 보존해 더 좋은 모델로 derived artifact를 다시 만들 수 있다.
+- DB를 삭제해도 object identity와 원본 관계를 복구할 수 있다.
+- 기존 Markdown 호환성과 현재 UI 자산을 유지하면서 새 모델을 검증할 수 있다.
+- object 단위 provenance, timed evidence와 AI 전송 정책을 명시할 수 있다.
+- 실패한 prototype을 격리해 legacy 기능으로 rollback할 수 있다.
+
+### 단점
+
+- 전환 기간에 legacy path identity와 ObjectId가 병존한다.
+- manifest와 filesystem artifact 사이의 crash consistency를 직접 구현해야 한다.
+- object와 legacy 검색 projection을 한동안 함께 운영해야 한다.
+- browser offline media queue는 Markdown draft보다 storage와 복구가 복잡하다.
+- bundle 내부 구조를 변경할 때 schema version과 migration policy가 필요하다.
+
+### 대안
+
+- 기존 Markdown에 attachment metadata만 추가: 초기 구현은 빠르지만 path identity와
+  single-file 전제가 누적되어 제외한다.
+- core를 즉시 전면 교체: 장기 구조는 단순하지만 현재 기능과 데이터 위험이 커 제외한다.
+- 별도 저장소에 독립 prototype: 격리는 쉽지만 앱, 배포와 UI를 복제하고 통합 비용이
+  커서 제외한다.
+- DB를 Knowledge Object의 유일한 원본으로 사용: 관계 query는 쉽지만 local-first
+  portability, direct filesystem access와 rebuild 원칙에 맞지 않아 제외한다.
+
+### 운영 기준
+
+- `object.json`, 사용자 작성 파일과 `originals/**`를 backup 대상으로 둔다.
+- derived directory와 object/search SQLite는 삭제 후 rebuild할 수 있어야 한다.
+- original artifact는 자동 처리기가 overwrite하거나 자동 삭제하지 않는다.
+- cloud transfer는 artifact별 정책, 승인과 audit가 준비되기 전에는 허용하지 않는다.
+- prototype은 기존 Markdown API와 index를 변경하지 않는 별도 feature boundary와
+  `object-index.sqlite`로 시작한다.
+- 제품, 데이터 복구와 운영 gate를 통과한 뒤에만 object 중심 코어와 기본 UX로 전환한다.
+
+### 재검토 조건
+
+- Android PWA가 원본 capture를 안정적으로 보존하지 못함
+- bundle scan만으로 identity와 provenance를 복구할 수 없음
+- transcript evidence를 원본 시간 구간과 안정적으로 연결할 수 없음
+- object 기능의 사용자 가치가 확인되지 않음
+- object/legacy 병존 비용이 예상보다 커 안전한 점진 migration이 불가능함
+
+상세 단계와 gate는
+[Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)을 따른다.
