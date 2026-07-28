@@ -18,6 +18,9 @@
 /// 원본 binary를 SHA-256 content-addressed immutable blob으로 저장하는 어댑터입니다.
 pub mod blob_store;
 
+/// 검증된 manifest를 staging directory에서 완성한 뒤 atomic publish하는 어댑터입니다.
+pub mod object_store;
+
 /// 디스크에서 안전하게 UTF-8 마크다운 파일 스냅샷을 읽어오는 판독기 모듈입니다.
 pub mod markdown;
 

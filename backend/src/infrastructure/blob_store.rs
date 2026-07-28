@@ -128,6 +128,21 @@ impl BlobStore {
         Ok(path)
     }
 
+    /// 저장된 blob의 file type, SHA-256과 descriptor의 기대 크기를 함께 검증합니다.
+    ///
+    /// # Errors
+    ///
+    /// blob이 없거나 일반 파일이 아니거나 hash/size가 기대값과 다르면 오류를 반환합니다.
+    pub fn resolve_descriptor(
+        &self,
+        blob_id: BlobId,
+        size_bytes: u64,
+    ) -> Result<PathBuf, BlobStoreError> {
+        let path = self.blob_path(blob_id);
+        verify_blob(&path, blob_id, Some(size_bytes))?;
+        Ok(path)
+    }
+
     fn create_staging_file(&self) -> Result<(PathBuf, File), BlobStoreError> {
         for _ in 0..4 {
             let path = self

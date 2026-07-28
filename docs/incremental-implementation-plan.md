@@ -20,9 +20,10 @@
   (`78b8176`).
 - streaming SHA-256, 크기 제한, immutable publish, deduplication과 failure cleanup을
   포함한 content-addressed `BlobStore`를 완료했다 (`bf00bba`).
-- 다음 구현 단위는 blob 선행 publish를 전제로 한 object directory staging/publish와
-  `base_manifest_hash` compare-and-swap이다. API, SQLite와 기존 Markdown route에는 아직
-  연결하지 않는다.
+- blob reference의 hash/size 선검증, object directory staging, manifest `fsync`,
+  atomic rename과 duplicate `ObjectId` conflict를 포함한 최초 object publish를 완료했다.
+- 다음 구현 단위는 manifest read와 `base_manifest_hash` compare-and-swap update다.
+  API, SQLite와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 
