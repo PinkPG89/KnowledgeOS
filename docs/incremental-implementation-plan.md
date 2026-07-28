@@ -22,8 +22,10 @@
   포함한 content-addressed `BlobStore`를 완료했다 (`bf00bba`).
 - blob reference의 hash/size 선검증, object directory staging, manifest `fsync`,
   atomic rename과 duplicate `ObjectId` conflict를 포함한 최초 object publish를 완료했다.
-- 다음 구현 단위는 manifest read와 `base_manifest_hash` compare-and-swap update다.
-  API, SQLite와 기존 Markdown route에는 아직 연결하지 않는다.
+- bounded strict manifest read, exact-byte `ManifestHash`, revision `+1`과
+  `base_manifest_hash` 재검증을 포함한 atomic compare-and-swap update를 완료했다.
+- 다음 구현 단위는 backend 소유 staging의 startup cleanup과 object/blob source
+  reconciliation contract다. API, SQLite와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 
