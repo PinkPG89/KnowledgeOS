@@ -230,7 +230,7 @@ truth의 일부다. 다만 `indexed_at`, FTS rank, worker lease 같은 운영 �
 단계로 publish한다.
 
 ```text
-1. state root의 staging directory 생성
+1. destination parent 아래에 backend 전용 staging directory 생성
 2. streamed audio 쓰기 + size/hash 검증 + fsync
 3. 초기 note와 manifest 쓰기 + fsync
 4. destination parent 검증
@@ -238,6 +238,11 @@ truth의 일부다. 다만 `indexed_at`, FTS rank, worker lease 같은 운영 �
 6. parent directory fsync
 7. projection upsert와 processing job enqueue
 ```
+
+Staging은 반드시 destination과 같은 filesystem에 있어야 한다. 운영에서 state root와
+knowledge root는 서로 다른 volume일 수 있으므로 state root에서 destination으로 rename하지
+않는다. 임시 이름은 검증된 destination parent 아래에 backend가 생성하며 사용자 입력을
+포함하지 않는다. 일반 tree와 object scan은 이 예약된 임시 이름을 노출하지 않는다.
 
 destination이 이미 있으면 같은 `Idempotency-Key`, ObjectId와 audio hash인 경우 기존
 object를 반환한다. 하나라도 다르면 conflict로 처리한다. 실패한 staging directory는
