@@ -88,6 +88,14 @@ uuid_v7_id!(DerivationId, "derivation");
 pub struct BlobId([u8; 32]);
 
 impl BlobId {
+    /// 이미 계산된 SHA-256 digest를 content identity로 감쌉니다.
+    ///
+    /// streaming writer처럼 전체 content를 메모리에 보관하지 않는 adapter가 사용합니다.
+    #[must_use]
+    pub const fn from_sha256_digest(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+
     /// `sha256:<64 lowercase hex>` 형식만 허용합니다.
     ///
     /// # Errors
@@ -296,6 +304,10 @@ mod tests {
         assert_eq!(
             BlobId::digest(b"KnowledgeOS").to_string(),
             "sha256:f0c640db7f14fe010f99f7f39383d4d3c8cd8c303a7c9375139e474515693ba3"
+        );
+        assert_eq!(
+            BlobId::from_sha256_digest(*BlobId::digest(b"KnowledgeOS").as_bytes()),
+            BlobId::digest(b"KnowledgeOS")
         );
     }
 
