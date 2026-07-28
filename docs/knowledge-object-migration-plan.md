@@ -67,12 +67,13 @@ KnowledgeEntryRef
 
 ### 작업
 
-- `ObjectId`, `ArtifactId`, `ObjectManifest`, `Artifact`, `Derivation` pure domain 타입
+- `ObjectId`, `ArtifactId`, `BlobId`, `BlobDescriptor`, `ObjectManifest`, `Artifact`,
+  `Derivation` pure domain 타입
 - strict JSON schema parsing과 version validation
 - generic relative artifact path와 object locator policy
-- streaming hash/size validator
-- staging directory와 atomic object publish
-- manifest revision compare-and-swap
+- streaming hash/size validator와 content-addressed blob resolver
+- blob staging/publish와 object staging/publish의 순서 보장
+- manifest base hash compare-and-swap
 - startup staging cleanup과 source reconciliation contract
 
 ### 유지할 경계
@@ -84,7 +85,7 @@ KnowledgeEntryRef
 
 ### 완료 조건
 
-- DB 없이 manifest와 original artifact를 읽고 검증할 수 있다.
+- DB 없이 manifest가 참조하는 original blob을 찾아 hash/size를 검증할 수 있다.
 - publish failure injection에서 partial object가 노출되지 않는다.
 - duplicate ObjectId와 idempotent retry가 구분된다.
 - 기존 backend 전체 test가 그대로 통과한다.
@@ -99,11 +100,11 @@ KnowledgeEntryRef
 
 ### 작업
 
-- `/objects/voice` upload와 object query API
+- resumable upload resource와 `/objects/voice` finalize/query API
 - fake transcription/summary adapter
 - transcript segment projection과 evidence search
 - Range 기반 original audio delivery
-- Android capture와 IndexedDB pending upload queue
+- Android OPFS payload와 IndexedDB metadata 기반 pending upload queue
 - desktop list/detail/timed playback
 - 실제 local transcription adapter
 
@@ -286,12 +287,12 @@ Deterministic fake 자체는 unit test fixture로 남길 수 있다. 운영 runt
 
 - capture 시작/완료/로컬 보존/서버 commit 수
 - idempotent retry와 conflict 수
-- staging cleanup과 orphan artifact 수
+- upload/object staging cleanup과 orphan blob 수
 - transcription queue depth, 처리 시간, retry/실패율
 - startup reconciliation inserted/updated/deleted/skipped 수
 - search result에서 evidence 재생 성공률
 - legacy/object unified search 누락과 duplicate 수
-- object original/derived/state storage 사용량
+- object source/blob/derived/state storage 사용량
 
 개인정보가 포함될 수 있으므로 title, transcript text, filename과 raw query는 기본 log에
 기록하지 않는다.
@@ -304,9 +305,9 @@ Deterministic fake 자체는 unit test fixture로 남길 수 있다. 운영 runt
 legacy Markdown files
 + object.json
 + note.md
-+ originals/**
++ blobs/**
 ```
 
-`derived/**`, `index.sqlite`, `object-index.sqlite`, job table과 frontend cache가 모두 없어도
-원본 조회와 projection rebuild가 가능해야 한다. 이 조건을 깨는 기능은 다음 phase로
-승격하지 않는다.
+`state/derived/**`, `index.sqlite`, `object-index.sqlite`, job table과 frontend cache가
+모두 없어도 원본 조회와 projection rebuild가 가능해야 한다. 이 조건을 깨는 기능은 다음
+phase로 승격하지 않는다.

@@ -127,7 +127,7 @@ SQLite schema는 `documents.path`를 primary key로 사용하며 FTS row도 path
 | SQLite FTS5 | object, artifact, transcript segment schema와 provenance column 추가 |
 | lazy tree | raw file tree가 아니라 object listing/query adapter로 확장 |
 | search API/UI | 결과를 `EvidenceRef`로 확장하고 Markdown 결과 compatibility 유지 |
-| IndexedDB draft repository | text draft와 pending media upload를 별도 store로 분리 |
+| IndexedDB draft repository | capture metadata/outbox에 재사용하고 binary payload는 OPFS로 분리 |
 | hash/OCC 패턴 | object manifest revision과 artifact hash에 적용 |
 
 ### 폐기 또는 compatibility 경계로 축소
@@ -194,7 +194,8 @@ frontend
 ## 유지할 제품 경계
 
 - Markdown import/export와 직접 편집은 계속 지원한다.
-- 새 multimodal object는 directory bundle로 저장한다.
+- 새 multimodal object는 작은 object bundle과 immutable content-addressed blob store로
+  구성한다.
 - SQLite는 계속 삭제 후 재생성 가능해야 한다.
 - 원본 media, 사용자 note와 identity/provenance manifest는 재생성 불가능한 원본이다.
 - transcript, OCR, summary, embedding, keyframe과 검색 row는 파생 데이터다.
@@ -206,10 +207,10 @@ frontend
 
 - 기존 Markdown 문서의 일괄 object bundle 변환
 - video, PDF, OCR와 object graph 구현
-- media 다대다 deduplication
+- artifact의 논리적 다대다 관계와 사용자-facing deduplication
 - cloud AI provider 직접 통합
 - 외부 공개 API와 MCP 권한 시스템
-- 대용량 resumable upload와 장치 간 완전한 동기화
+- 장치 간 완전한 양방향 동기화
 - 기존 코드 삭제 또는 대규모 package 이동
 
 ## 다음 gate

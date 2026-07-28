@@ -225,13 +225,18 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 - KnowledgeOS의 핵심 단위를 Markdown 파일에서 Knowledge Object로 점진 전환한다.
 - 기존 저장소와 앱을 유지하고, 같은 코드베이스의 격리된 Voice Object 수직 기능으로
   가설을 검증한 뒤 코어를 교체한다.
-- 새 multimodal object의 영속 원본은 `object.json`, 사용자 작성 파일과
-  `originals/**`로 구성된 portable directory bundle이다.
+- 새 multimodal object의 영속 원본은 작은 object bundle과 immutable content-addressed
+  blob store로 구성한다.
+- ObjectId는 논리적 지식, ArtifactId는 객체 내부의 역할·출처, BlobId는 실제 byte
+  content를 식별하며 path는 locator로만 사용한다.
 - transcript, summary, OCR, embedding, keyframe과 SQLite index는 재생성 가능한
   파생 데이터다.
+- 자동 파생 결과는 state cache에 두고 사용자가 채택·수정한 결과만 durable blob과
+  immutable provenance record로 승격한다.
 - 기존 Markdown 파일은 계속 지원하며 자동으로 bundle로 변환하지 않는다.
 - object identity는 path와 독립적인 UUIDv7이다.
-- prototype에서는 하나의 original artifact를 하나의 object가 소유한다.
+- prototype에서는 하나의 original artifact를 하나의 object가 소유하되 동일 byte는 같은
+  SHA-256 BlobId로 물리적 중복을 제거한다.
 - remote AI에 원본을 전송하는 기능은 core storage와 분리된 governed adapter가
   담당하며 prototype 범위에서는 구현하지 않는다.
 
@@ -242,6 +247,8 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
   표현할 수 없다.
 - manifest가 없으면 artifact membership, 사용자 metadata와 생성 provenance를 DB 없이
   복구할 수 없다.
+- object-local media는 단순하지만 영상, lazy sync와 동일 byte 재참조 시 대용량 복사와
+  backup 결합을 만들기 때문에 metadata와 blob의 물리 수명을 분리해야 한다.
 - 현재 filesystem safety, Markdown editor, tolerant parser, reconciliation과 PWA 기반은
   재사용 가치가 높다.
 - 즉시 코어를 교체하면 검증되지 않은 제품 가설 때문에 현재 기능과 사용자 데이터를
@@ -253,6 +260,8 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 - DB를 삭제해도 object identity와 원본 관계를 복구할 수 있다.
 - 기존 Markdown 호환성과 현재 UI 자산을 유지하면서 새 모델을 검증할 수 있다.
 - object 단위 provenance, timed evidence와 AI 전송 정책을 명시할 수 있다.
+- metadata-first sync와 original blob의 lazy transfer를 같은 identity model에서 지원할 수
+  있다.
 - 실패한 prototype을 격리해 legacy 기능으로 rollback할 수 있다.
 
 ### 단점
@@ -262,6 +271,9 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 - object와 legacy 검색 projection을 한동안 함께 운영해야 한다.
 - browser offline media queue는 Markdown draft보다 storage와 복구가 복잡하다.
 - bundle 내부 구조를 변경할 때 schema version과 migration policy가 필요하다.
+- content-addressed blob의 orphan GC와 reference integrity 검증이 필요하다.
+- object directory만 복사한 경우 media가 빠지므로 self-contained export assembler가
+  필요하다.
 
 ### 대안
 
@@ -272,12 +284,20 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
   커서 제외한다.
 - DB를 Knowledge Object의 유일한 원본으로 사용: 관계 query는 쉽지만 local-first
   portability, direct filesystem access와 rebuild 원칙에 맞지 않아 제외한다.
+- 모든 original/derived 파일을 object directory에 함께 저장: self-contained 복사와 사람이
+  이해하기는 쉽지만 대용량 media 중복, metadata-first sync와 backup 계층 분리가 어려워
+  runtime canonical layout에서는 제외하고 export 형식으로만 제공한다.
 
 ### 운영 기준
 
-- `object.json`, 사용자 작성 파일과 `originals/**`를 backup 대상으로 둔다.
-- derived directory와 object/search SQLite는 삭제 후 rebuild할 수 있어야 한다.
+- `object.json`, 사용자 작성 파일, provenance와 original/accepted `blobs/**`를 backup
+  대상으로 둔다.
+- state root의 derived cache와 object/search SQLite는 삭제 후 rebuild할 수 있어야 한다.
 - original artifact는 자동 처리기가 overwrite하거나 자동 삭제하지 않는다.
+- blob을 먼저 publish하고 manifest를 나중에 publish한다. 중간 장애의 orphan blob은
+  보존 기간과 reachability scan을 통과한 뒤에만 GC한다.
+- browser capture payload는 OPFS, outbox metadata는 IndexedDB에 두고 offset 기반
+  resumable upload를 사용한다.
 - cloud transfer는 artifact별 정책, 승인과 audit가 준비되기 전에는 허용하지 않는다.
 - prototype은 기존 Markdown API와 index를 변경하지 않는 별도 feature boundary와
   `object-index.sqlite`로 시작한다.
