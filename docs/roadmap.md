@@ -1,7 +1,21 @@
 # Roadmap
 
-- 상태: Active
-- 최종 갱신: 2026-07-22
+- 상태: Knowledge Object 전환 전 legacy baseline
+- 최종 갱신: 2026-07-28
+
+## 2026-07-28 방향 전환
+
+아래 Markdown 중심 phase와 완료 내역은 삭제하지 않고 구현 이력으로 보존한다. 신규 개발의
+active roadmap은 다음 문서를 따른다.
+
+1. [Knowledge Object 전환 분석](knowledge-object-transition-analysis.md)
+2. [Voice Knowledge Object 최소 수직 프로토타입](voice-knowledge-object-prototype-plan.md)
+3. [Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)
+4. [ADR-008](decision-record.md#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)
+
+다음 구현 단계는 migration plan의 Phase 1 `Object domain과 storage seam`이다. 기존
+Markdown roadmap의 미완료 항목은 자동으로 재개하지 않고, object 전환 과정에서 필요한
+기능만 재평가한다.
 
 ## 시각화
 
