@@ -16,7 +16,13 @@
   재사용하되 path 중심 schema를 그대로 확장하지 않는다.
 - 기존 미완료 항목은 자동으로 이어서 구현하지 않고 object 전환 phase에서 필요성을 다시
   판단한다.
-- 다음 구현 단위는 ObjectId, ArtifactId와 manifest validation을 포함한 pure domain이다.
+- `ObjectId`, `ArtifactId`, `BlobId`와 strict manifest validation pure domain을 완료했다
+  (`78b8176`).
+- streaming SHA-256, 크기 제한, immutable publish, deduplication과 failure cleanup을
+  포함한 content-addressed `BlobStore`를 완료했다 (`bf00bba`).
+- 다음 구현 단위는 blob 선행 publish를 전제로 한 object directory staging/publish와
+  `base_manifest_hash` compare-and-swap이다. API, SQLite와 기존 Markdown route에는 아직
+  연결하지 않는다.
 
 ## 실행 원칙
 
