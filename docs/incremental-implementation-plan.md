@@ -32,8 +32,12 @@
   object scope와 policy로 재검증하고 provenance-bearing `ContextPack`으로 조립한다. 외부
   `Deny`/`RequireApproval`에서는 raw evidence를 반환하지 않으며 local credential은
   masked projection이 없으면 fail closed 한다.
-- 다음 구현 단위는 protected local index adapter와 object-index SQLite schema다. API, remote
-  AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- 별도 `object-index.sqlite` lifecycle과 opaque evidence row adapter를 추가했다. row에는
+  object/evidence identity와 relevance만 clear metadata로 두고 payload와 masked projection은
+  ciphertext 입력으로만 받는다. 이 adapter는 암호화·복호화·key management를 구현하지 않으므로
+  Secure Vault 완료로 간주하지 않는다.
+- 다음 구현 단위는 protected payload codec, selective decrypt adapter와
+  `RetrievalSource` 연결이다. API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 

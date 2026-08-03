@@ -33,6 +33,9 @@ pub mod index_sync;
 /// 파일 시스템에 마크다운 문서를 배타적으로 생성하거나 원자적으로 수정 교체하는 작성기 모듈입니다.
 pub mod markdown_writer;
 
+/// Knowledge Object의 보호된 opaque evidence projection을 저장하는 별도 `SQLite` adapter입니다.
+pub mod object_index;
+
 /// 재생성 가능한 `SQLite` FTS5 검색 projection의 schema 및 lifecycle 어댑터입니다.
 pub mod search_index;
 
