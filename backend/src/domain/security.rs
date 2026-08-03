@@ -374,6 +374,100 @@ pub struct PolicyDecision {
     policy_version: String,
 }
 
+/// 저장 직후와 model egress 직전에 공통으로 적용하는 최소 로컬 policy engine입니다.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DefaultPolicyEngine {
+    policy_version: String,
+}
+
+impl DefaultPolicyEngine {
+    /// immutable policy version을 가진 기본 정책 engine을 생성합니다.
+    ///
+    /// # Errors
+    ///
+    /// version이 비어 있거나 제한을 넘으면 오류를 반환합니다.
+    pub fn new(policy_version: String) -> Result<Self, SecurityDomainError> {
+        validate_text("policy version", &policy_version, MAX_POLICY_VERSION_CHARS)?;
+        Ok(Self { policy_version })
+    }
+
+    /// destination과 finding 목록으로 최소 안전 정책을 결정합니다.
+    ///
+    /// `Credential`은 remote model·share·export에서 거부하고 local model에서는 masking을
+    /// 요구합니다. `PersonalData`와 `Confidential`은 외부 destination에서 승인을 요구합니다.
+    ///
+    /// # Errors
+    ///
+    /// finding ID가 중복되거나 policy version이 유효하지 않으면 오류를 반환합니다.
+    pub fn evaluate(
+        &self,
+        destination: PolicyDestination,
+        findings: &[SensitivityFinding],
+    ) -> Result<PolicyDecision, SecurityDomainError> {
+        let relevant = |predicate: &dyn Fn(&SensitivityFinding) -> bool| {
+            findings
+                .iter()
+                .filter(|finding| predicate(finding))
+                .map(SensitivityFinding::finding_id)
+                .collect::<Vec<_>>()
+        };
+        let (action, finding_ids) = match destination {
+            PolicyDestination::LocalSearch => (PolicyAction::Allow, Vec::new()),
+            PolicyDestination::LocalModel => {
+                let ids = relevant(&|finding| {
+                    finding.level() == SensitivityLevel::Credential
+                        || finding.kind() == FindingKind::Credential
+                });
+                if ids.is_empty() {
+                    (PolicyAction::Allow, ids)
+                } else {
+                    (PolicyAction::Mask, ids)
+                }
+            }
+            PolicyDestination::RemoteModel
+            | PolicyDestination::Share
+            | PolicyDestination::Export => {
+                let credential_ids = relevant(&|finding| {
+                    finding.level() == SensitivityLevel::Credential
+                        || finding.kind() == FindingKind::Credential
+                });
+                if credential_ids.is_empty() {
+                    let approval_ids = relevant(&|finding| {
+                        matches!(
+                            finding.level(),
+                            SensitivityLevel::Confidential | SensitivityLevel::PersonalData
+                        ) || matches!(
+                            finding.kind(),
+                            FindingKind::PersonalData
+                                | FindingKind::FinancialData
+                                | FindingKind::HealthData
+                                | FindingKind::ConfidentialContent
+                        )
+                    });
+                    if approval_ids.is_empty() {
+                        (PolicyAction::Allow, approval_ids)
+                    } else {
+                        (PolicyAction::RequireApproval, approval_ids)
+                    }
+                } else {
+                    (PolicyAction::Deny, credential_ids)
+                }
+            }
+        };
+        PolicyDecision::try_new(
+            destination,
+            action,
+            finding_ids,
+            self.policy_version.clone(),
+        )
+    }
+
+    #[must_use]
+    pub fn policy_version(&self) -> &str {
+        &self.policy_version
+    }
+}
+
 #[derive(Deserialize)]
 struct PolicyDecisionDto {
     destination: PolicyDestination,
@@ -737,8 +831,8 @@ mod tests {
     use serde_json::{from_str, to_string};
 
     use super::{
-        ByteSpan, Confidence, DetectionMethod, FindingKind, FindingLocation, PolicyAction,
-        PolicyDecision, PolicyDestination, ReviewAction, ReviewItem, ReviewStatus,
+        ByteSpan, Confidence, DefaultPolicyEngine, DetectionMethod, FindingKind, FindingLocation,
+        PolicyAction, PolicyDecision, PolicyDestination, ReviewAction, ReviewItem, ReviewStatus,
         SecurityDomainError, SensitivityFinding, SensitivityLevel,
     };
     use crate::domain::knowledge_object::{
@@ -818,6 +912,73 @@ mod tests {
             ),
             Err(SecurityDomainError::DuplicateFindingId(_))
         ));
+    }
+
+    #[test]
+    fn default_policy_engine_blocks_credentials_and_requires_external_approval() {
+        let object_id = ObjectId::generate();
+        let credential = SensitivityFinding::try_new(
+            FindingId::generate(),
+            object_id,
+            FindingLocation::MetadataField {
+                field: "api_key".to_owned(),
+            },
+            SensitivityLevel::Credential,
+            FindingKind::Credential,
+            DetectionMethod::Rule,
+            Confidence::try_new(100).expect("confidence"),
+            "credential-rules-v1".to_owned(),
+            timestamp(),
+        )
+        .expect("credential finding");
+        let confidential = SensitivityFinding::try_new(
+            FindingId::generate(),
+            object_id,
+            FindingLocation::MetadataField {
+                field: "body".to_owned(),
+            },
+            SensitivityLevel::Confidential,
+            FindingKind::ConfidentialContent,
+            DetectionMethod::LocalClassifier,
+            Confidence::try_new(88).expect("confidence"),
+            "local-classifier-v1".to_owned(),
+            timestamp(),
+        )
+        .expect("confidential finding");
+        let engine = DefaultPolicyEngine::new("policy-v1".to_owned()).expect("engine");
+
+        let local = engine
+            .evaluate(
+                PolicyDestination::LocalModel,
+                std::slice::from_ref(&credential),
+            )
+            .expect("local decision");
+        assert_eq!(local.action(), PolicyAction::Mask);
+        assert_eq!(local.finding_ids(), &[credential.finding_id()]);
+
+        let remote = engine
+            .evaluate(
+                PolicyDestination::RemoteModel,
+                &[credential.clone(), confidential.clone()],
+            )
+            .expect("remote decision");
+        assert_eq!(remote.action(), PolicyAction::Deny);
+        assert_eq!(remote.finding_ids(), &[credential.finding_id()]);
+
+        let approval = engine
+            .evaluate(
+                PolicyDestination::RemoteModel,
+                std::slice::from_ref(&confidential),
+            )
+            .expect("approval decision");
+        assert_eq!(approval.action(), PolicyAction::RequireApproval);
+        assert_eq!(approval.finding_ids(), &[confidential.finding_id()]);
+
+        let normal = engine
+            .evaluate(PolicyDestination::RemoteModel, &[])
+            .expect("normal decision");
+        assert_eq!(normal.action(), PolicyAction::Allow);
+        assert!(normal.finding_ids().is_empty());
     }
 
     #[test]

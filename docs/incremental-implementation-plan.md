@@ -26,8 +26,10 @@
   `base_manifest_hash` 재검증을 포함한 atomic compare-and-swap update를 완료했다.
 - `SensitivityFinding`, `PolicyDecision`, `ReviewItem`과 승인 lifecycle을 포함한 security
   pure domain contract를 완료했다.
-- 다음 구현 단위는 retrieval request/context/evidence contract와 local policy engine이다.
-  API, SQLite, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- `RetrievalRequest`, `EvidenceRef`, `ContextPack`과 credential 차단·외부 승인·local
+  masking을 포함한 기본 local policy engine을 완료했다.
+- 다음 구현 단위는 protected local index adapter와 retrieval application service다. API,
+  SQLite schema, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 

@@ -16,6 +16,8 @@ pub mod path;
 /// 검색 index에 저장할 Markdown 파생 데이터를 정의합니다.
 pub mod projection;
 
+/// Governed RAG request, evidence와 context pack contract입니다.
+pub mod retrieval;
 /// 검색 query와 결과의 framework-independent domain contract입니다.
 pub mod search;
 /// 민감정보 finding, 전송 정책과 사용자 review contract입니다.

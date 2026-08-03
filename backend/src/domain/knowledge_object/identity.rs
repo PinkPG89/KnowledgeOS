@@ -84,6 +84,8 @@ uuid_v7_id!(ArtifactId, "artifact");
 uuid_v7_id!(DerivationId, "derivation");
 uuid_v7_id!(FindingId, "finding");
 uuid_v7_id!(ReviewItemId, "review item");
+uuid_v7_id!(RetrievalRequestId, "retrieval request");
+uuid_v7_id!(EvidenceId, "evidence");
 
 /// 실제 byte content를 식별하는 SHA-256 content identity입니다.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
