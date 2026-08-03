@@ -428,6 +428,28 @@ impl EvidenceRef {
     pub fn finding_ids(&self) -> &[FindingId] {
         &self.finding_ids
     }
+
+    /// 동일한 evidence identity와 provenance를 유지하면서 context excerpt만 교체합니다.
+    ///
+    /// 원본 excerpt를 민감정보가 제거된 projection으로 바꿀 때 사용합니다. evidence ID,
+    /// object 위치와 finding 근거를 새로 받지 않으므로 masking 단계에서 provenance가
+    /// 실수로 끊기는 것을 방지합니다.
+    ///
+    /// # Errors
+    ///
+    /// 새 excerpt가 기존 `EvidenceRef` 규칙을 위반하면 [`RetrievalDomainError`]를
+    /// 반환합니다.
+    pub fn with_excerpt(&self, excerpt: Option<String>) -> Result<Self, RetrievalDomainError> {
+        Self::try_new(
+            self.evidence_id,
+            self.object_id,
+            self.kind,
+            self.location.clone(),
+            excerpt,
+            self.relevance_basis_points,
+            self.finding_ids.clone(),
+        )
+    }
 }
 
 /// policy 적용 뒤 모델에 전달할 context 묶음입니다.

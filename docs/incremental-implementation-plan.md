@@ -1,7 +1,7 @@
 # Incremental Implementation Plan
 
 - 상태: Knowledge Object 전환 전 legacy implementation baseline
-- 최종 갱신: 2026-07-28
+- 최종 갱신: 2026-08-04
 
 ## 전환 안내
 
@@ -28,8 +28,12 @@
   pure domain contract를 완료했다.
 - `RetrievalRequest`, `EvidenceRef`, `ContextPack`과 credential 차단·외부 승인·local
   masking을 포함한 기본 local policy engine을 완료했다.
-- 다음 구현 단위는 protected local index adapter와 retrieval application service다. API,
-  SQLite schema, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- `RetrievalCandidate`, `RetrievalSource`, `GovernedRetrievalService`를 추가해 source 결과를
+  object scope와 policy로 재검증하고 provenance-bearing `ContextPack`으로 조립한다. 외부
+  `Deny`/`RequireApproval`에서는 raw evidence를 반환하지 않으며 local credential은
+  masked projection이 없으면 fail closed 한다.
+- 다음 구현 단위는 protected local index adapter와 object-index SQLite schema다. API, remote
+  AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 
