@@ -18,5 +18,7 @@ pub mod projection;
 
 /// 검색 query와 결과의 framework-independent domain contract입니다.
 pub mod search;
+/// 민감정보 finding, 전송 정책과 사용자 review contract입니다.
+pub mod security;
 // Lazy tree 조회에 사용하는 filesystem 독립 응답 모델입니다.
 pub mod tree;

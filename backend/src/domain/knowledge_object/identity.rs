@@ -82,6 +82,8 @@ macro_rules! uuid_v7_id {
 uuid_v7_id!(ObjectId, "object");
 uuid_v7_id!(ArtifactId, "artifact");
 uuid_v7_id!(DerivationId, "derivation");
+uuid_v7_id!(FindingId, "finding");
+uuid_v7_id!(ReviewItemId, "review item");
 
 /// 실제 byte content를 식별하는 SHA-256 content identity입니다.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
