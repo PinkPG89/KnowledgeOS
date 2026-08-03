@@ -24,8 +24,9 @@
   atomic rename과 duplicate `ObjectId` conflict를 포함한 최초 object publish를 완료했다.
 - bounded strict manifest read, exact-byte `ManifestHash`, revision `+1`과
   `base_manifest_hash` 재검증을 포함한 atomic compare-and-swap update를 완료했다.
-- 다음 구현 단위는 backend 소유 staging의 startup cleanup과 object/blob source
-  reconciliation contract다. API, SQLite와 기존 Markdown route에는 아직 연결하지 않는다.
+- 다음 구현 단위는 `SensitivityFinding`, `PolicyDecision`, `ReviewItem` pure domain
+  contract다. 그 다음 retrieval request/context/evidence contract와 local policy engine을
+  구현한다. API, SQLite, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 

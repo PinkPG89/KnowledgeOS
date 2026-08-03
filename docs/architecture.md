@@ -5,18 +5,20 @@
 
 ## 결론
 
-KnowledgeOS의 핵심 아키텍처는 파일 시스템 중심입니다. DB를 원본으로 두지 않습니다.
+KnowledgeOS의 핵심 아키텍처는 원본 보존과 governed retrieval을 분리하는 파일·객체 중심
+구조입니다. DB를 원본으로 두지 않으며, AI는 권한에 따라 direct filesystem 또는
+retrieval broker를 사용합니다.
 
 ```text
 Human
   ↓
 Mobile PWA / Web UI
   ↓
-Backend File API
+Backend + Governed Retrieval Broker
   ↓
-knowledge/*.md
-  ↑
-AI Agent / Codex / Claude / GPT
+Portable/Secure Knowledge Store
+  ↑                         ↑
+Local trusted Agent     Remote AI / MCP
 ```
 
 ## 선택 이유
@@ -36,9 +38,10 @@ MCP, REST API, DB model을 항상 통과시키면 메타데이터와 JSON wrappe
 
 ## 핵심 원칙
 
-### 1. Markdown 파일이 원본
+### 1. 원본은 mode에 따라 보호하며 표현과 분리
 
-`knowledge/` 아래의 Markdown 파일만 영속 지식 원본입니다.
+Legacy Markdown은 계속 원본으로 지원합니다. Knowledge Object에서는 original media,
+manifest, 사용자 artifact가 영속 원본이고 Markdown은 선택적 human-readable projection입니다.
 
 ```text
 knowledge/
@@ -66,9 +69,11 @@ DB를 삭제해도 `knowledge/`만 있으면 전체 상태를 복구할 수 있�
 
 Typesense, SQLite FTS, Tantivy, Meilisearch 같은 검색 엔진을 붙일 수 있지만, 모두 재생성 가능한 파생 데이터여야 합니다.
 
-### 4. AI는 앱을 몰라도 된다
+### 4. AI 접근은 권한 경계를 따른다
 
-AI Agent는 KnowledgeOS의 내부 API를 몰라도 됩니다.
+Portable Vault의 local trusted Agent는 KnowledgeOS 내부 API 없이 filesystem을 사용할 수
+있습니다. Secure Vault와 remote AI는 broker/API를 통해 필요한 evidence만 읽고 쓰며,
+원본 전체 공유를 기본값으로 사용하지 않습니다.
 
 ```text
 AI Agent
@@ -134,19 +139,25 @@ Frontend 결정 상태:
 - notify crate
 - Git CLI
 
-### External AI Access
+### External AI Access and RAG
 
-외부 AI는 기본적으로 `knowledge/` filesystem을 직접 공유합니다.
+외부 AI는 `knowledge/` filesystem을 직접 공유하지 않습니다. `Governed Retrieval Broker`가
+인증, object scope, 민감도 정책과 audit를 적용한 뒤 최소 context만 전달합니다.
 
-- Codex, Claude Code, local agent는 direct filesystem client입니다.
+- Portable Vault의 Codex, Claude Code, local agent는 compatibility 목적의 direct filesystem
+  client로 유지합니다.
 - backend 내부에 LLM provider나 AI framework를 포함하지 않습니다.
-- 원격 AI 접근이 필요해질 때만 별도 MCP 또는 REST adapter를 검토합니다.
+- remote ChatGPT/MCP는 별도 governed adapter로 분리하고 local protected retrieval을
+  우선합니다.
+- ciphertext 자체를 embedding하지 않으며, Secure Vault의 index도 보호된 local state로
+  취급합니다.
 
 선택 adapter는 원본이 아니며 삭제해도 Markdown workspace가 완전해야 합니다.
 
 ### Storage Layer
 
-- `knowledge/`: Markdown 원본입니다.
+- `knowledge/`: legacy Markdown와 Portable Knowledge Object의 원본입니다. Secure Vault의
+  보호된 원본은 broker가 관리하는 별도 storage boundary를 사용합니다.
 - `.knowledgeos/`: 설정, 캐시, lock, index를 둡니다.
 - Vault Git repository: version history와 감사 로그입니다.
 - 별도 bare repository 또는 offsite storage: 장치 장애 복구용 복제본입니다.

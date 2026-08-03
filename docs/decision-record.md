@@ -313,3 +313,38 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 
 상세 단계와 gate는
 [Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)을 따른다.
+
+## ADR-009: Secure RAG와 Governed Retrieval을 기본 AI 접근 경계로 사용한다
+
+상태: Accepted for next implementation phase
+
+### 결정
+
+- RAG는 평문 filesystem 직접 공유가 아니라 `Governed Retrieval Broker`를 통해 수행한다.
+- Portable Vault에서는 local trusted Agent의 direct filesystem 접근을 호환성 경계로
+  유지한다.
+- Secure Vault에서는 원본·manifest·민감 metadata를 보호하고, 인증된 broker가 필요한
+  context만 선택적으로 복호화한다.
+- remote AI와 remote embedding은 artifact별 policy와 사용자 승인을 통과한 최소 context만
+  받을 수 있다.
+- `note.md`는 필수가 아니라 human-readable projection이며, structured transcript와 원본
+  media는 별도 artifact로 보존한다.
+- 민감정보 탐지는 저장 직후, 외부 전송 직전, 정기 정밀 검사에서 수행한다.
+- 원본 자동 삭제·수정은 금지하고, sanitized projection과 review queue를 별도로 생성한다.
+
+### 선택 이유
+
+- ciphertext만으로는 의미 검색과 embedding을 수행할 수 없으므로 retrieval runtime에서
+  권한 확인 후 선택적으로 복호화해야 한다.
+- 전체 Vault를 AI에 보내지 않으면 비용, context noise와 개인정보 전송을 줄일 수 있다.
+- 사용성은 Secure Inbox로 유지하고, 위험한 작업만 승인 흐름으로 제한할 수 있다.
+- Portable 파일 호환성과 민감 데이터 보호를 하나의 저장 모드에 억지로 결합하지 않는다.
+
+### 재검토 조건
+
+- local protected index가 검색 품질 또는 복구성을 충족하지 못함
+- unlock session과 key recovery를 운영할 수 없음
+- 사용자가 approval queue를 지속적으로 처리하지 않음
+- remote AI 전송 정책을 감사 가능한 형태로 보장할 수 없음
+
+상세 contract는 [Secure RAG와 Knowledge Object 접근 경계](secure-rag-architecture-decision.md)를 따른다.
