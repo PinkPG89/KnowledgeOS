@@ -80,6 +80,19 @@ sanitized projection, context exclusion 중 하나를 별도로 생성한다.
 암호화된 ciphertext를 직접 embedding하거나 검색하지 않는다. index도 의미 정보를 담을 수
 있으므로 Secure Vault에서는 local-only 또는 보호된 index로 취급한다.
 
+## 현재 crypto boundary
+
+현재 구현은 저장 경계와 key-management 경계를 분리한다.
+
+- `AeadPayloadCodec`은 검증된 `XChaCha20-Poly1305`로 primary evidence와 masked projection을
+  별도 envelope로 seal/decode한다.
+- nonce는 seal마다 새로 생성하고, key ID·evidence ID·object ID·relevance·projection 목적을
+  associated data로 인증한다. ciphertext와 row metadata를 바꿔 끼우면 복호화가 실패한다.
+- `ProtectedKeyProvider`는 key material을 메모리에서 `Zeroizing<[u8; 32]>`로 전달하는 port다.
+  key를 파일이나 환경 변수에서 읽는 구현은 허용하지 않는다.
+- 아직 플랫폼별 OS secure key store, unlock session, key backup·rotation·loss recovery가
+  구현되지 않았으므로 이 단계만으로 Secure Vault 완료로 판정하지 않는다.
+
 ## Sensitivity와 정책
 
 민감도 탐지는 저장 직후, 외부 전송 직전, 정기 정밀 검사에서 수행한다.
@@ -119,9 +132,10 @@ version과 복구 불가능한 fingerprint만 보존한다.
 2. local-only fake detector와 deterministic policy engine
 3. retrieval request/context/evidence contract
 4. Secure Inbox와 Portable/Secure Vault boundary
-5. local protected index와 selective decrypt adapter
-6. AI egress gateway와 approval flow
-7. 주기적 cleanup worker와 subscription capability
+5. local protected index, AEAD envelope와 selective decrypt adapter
+6. 플랫폼 OS secure key provider와 unlock/rotation/recovery lifecycle
+7. AI egress gateway와 approval flow
+8. 주기적 cleanup worker와 subscription capability
 
 이 단계 전에는 source reconciliation이나 remote ChatGPT/MCP route를 제품 기본 경로로
 연결하지 않는다. 기존 legacy Markdown API는 compatibility boundary로 유지한다.

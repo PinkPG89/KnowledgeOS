@@ -38,10 +38,16 @@
   Secure Vault 완료로 간주하지 않는다.
 - `ProtectedPayloadCodec`, `DecodedRetrievalPayload`, `ObjectIndexRetrievalSource`를 추가해
   scope row 조회, query matching, selective decode, row identity/relevance binding과
-  `RetrievalCandidate` 검증을 연결했다. 테스트 codec만 존재하며 운영 암호화 구현은 아직
-  연결하지 않는다.
-- 다음 구현 단위는 검증된 AEAD codec과 OS secure storage/key lifecycle이다. API, remote AI와
-  기존 Markdown route에는 아직 연결하지 않는다.
+  `RetrievalCandidate` 검증을 연결했다.
+- `AeadPayloadCodec`을 연결해 `XChaCha20-Poly1305` authenticated envelope를 사용한다. 매번
+  새 24-byte nonce를 생성하고 key ID, evidence/object identity, relevance와 projection 목적을
+  AEAD associated data로 묶는다. 원본 evidence와 masked projection은 별도 ciphertext로
+  저장하며, row metadata와 복호화 payload의 binding을 다시 검증한다.
+- `ProtectedKeyProvider`는 key material을 `Zeroizing<[u8; 32]>`로만 반환하고 key ID별 읽기를
+  허용한다. 따라서 rotation 중 기존 key ID를 읽을 수 있지만, 실제 OS secure storage provider,
+  unlock session, backup과 loss recovery는 아직 연결하지 않았다.
+- 다음 구현 단위는 플랫폼별 OS secure key provider와 unlock/rotation/recovery lifecycle이다.
+  API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 
