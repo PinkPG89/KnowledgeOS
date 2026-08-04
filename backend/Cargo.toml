@@ -25,6 +25,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1.18", features = ["v7", "serde"] }
 zeroize = "1.8"
 yaml-rust2 = { version = "0.11.0", default-features = false }
+keyring = { version = "=3.6.3", default-features = false, features = ["crypto-rust", "sync-secret-service", "vendored", "windows-native"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

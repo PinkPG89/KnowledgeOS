@@ -1,0 +1,119 @@
+# Secure Key Lifecycle Plan
+
+- 상태: Accepted for incremental implementation
+- 작성일: 2026-08-04
+- 범위: protected object index와 이후 Secure Vault key management
+
+## 결론
+
+backend host key, Android offline capture key와 container secret을 하나의 구현으로 취급하지
+않는다.
+
+| 실행 환경 | key 경계 | 현재 상태 |
+|---|---|---|
+| Windows native backend | Windows Credential Manager | read-only provider 구현 |
+| Linux desktop backend | Secret Service | read-only provider 구현 |
+| Android PWA | Web Crypto + IndexedDB | 설계 경계만 확정 |
+| Docker/headless Linux | explicit unseal 또는 external secret provider | 미결정, fail closed |
+
+Android Keystore는 native application process를 위한 API다. 현재 Android client는 PWA이므로
+backend Rust key provider와 직접 연결하지 않는다. Web Crypto specification은 non-extractable
+`CryptoKey`를 IndexedDB 같은 storage에 보존할 수 있는 경계를 제공하지만, browser가 hardware
+backing을 보장하지는 않는다.
+
+참고:
+
+- [Android Keystore system](https://developer.android.com/privacy-and-security/keystore)
+- [Web Cryptography Level 2 — Key Storage](https://www.w3.org/TR/webcrypto/#concepts-key-storage)
+- [keyring 3.6.3](https://docs.rs/keyring/3.6.3/keyring/)
+
+## 현재 구현 경계
+
+`OsKeyringProvider`는 저장소를 변경하지 않고 기존 key만 읽는다.
+
+backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
+backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
+
+- service: `io.knowledgeos.secure-vault`
+- account: `<vault-namespace>:<key-id>`
+- key: 정확히 32-byte
+- 메모리 반환: `Zeroizing<[u8; 32]>`
+- 오류: missing, locked/denied, ambiguous, invalid locator, invalid length, platform failure
+
+Vault namespace와 key ID는 ASCII letter, digit, `.`, `_`, `-`만 허용한다. namespace는 path가
+아니라 rename과 이동 뒤에도 유지되는 stable identifier여야 한다.
+
+OS keyring 호출은 blocking I/O다. 이후 API에 연결할 때 async request executor에서 직접
+호출하지 않고 blocking worker와 bounded concurrency를 사용한다.
+
+## key 용도 분리
+
+현재 key는 재생성 가능한 `object-index.sqlite` payload 보호에만 사용한다. 같은 key를 원본
+media, manifest, device sync 또는 recovery package에 재사용하지 않는다.
+
+향후 원본 보호는 다음 hierarchy를 사용한다.
+
+```text
+OS / external secure store
+└── Vault KEK
+    ├── wrapped object DEK
+    ├── wrapped media DEK
+    └── wrapped index key
+```
+
+OS key loss가 모든 원본 손실로 바로 이어지지 않도록, export 가능한 평문 key가 아니라 사용자
+승인으로 생성한 encrypted recovery package를 별도로 설계한다.
+
+## lifecycle 상태
+
+non-secret metadata에는 key material 대신 다음 상태만 기록한다.
+
+```text
+Provisioning -> Active -> Retiring -> Retired
+                    |                    |
+                    +------ Lost --------+
+```
+
+- `Provisioning`: secure store에는 생성됐지만 active pointer가 publish되지 않은 상태
+- `Active`: 새 ciphertext를 seal하는 현재 key
+- `Retiring`: 기존 ciphertext read만 허용하고 새 write에는 사용하지 않는 key
+- `Retired`: 참조 ciphertext가 없고 recovery 확인이 끝난 key
+- `Lost`: metadata는 있으나 secure store와 recovery package 어디에서도 찾을 수 없는 key
+
+`MissingKey`를 감지해도 같은 ID로 key를 자동 재생성하지 않는다. 기존 ciphertext를 영구적으로
+복호화할 수 없게 만들 수 있기 때문이다.
+
+## crash-safe operation
+
+### 최초 provision
+
+1. stable `VaultId`와 새 key ID를 생성한다.
+2. CSPRNG로 32-byte key를 만든다.
+3. OS secure store에 create-only로 기록한다.
+4. 같은 key를 다시 읽어 길이와 identity를 확인한다.
+5. non-secret metadata를 `Provisioning`에서 `Active`로 atomic publish한다.
+
+중간 실패 시 active key를 변경하지 않는다. secure store에 남은 orphan key는 이름과 생성 시각만
+review 대상으로 올리고 자동 삭제하지 않는다.
+
+### rotation
+
+1. 기존 `Active` key를 유지한 채 새 key를 provision한다.
+2. active pointer를 compare-and-swap으로 새 key로 바꾼다.
+3. 재생성 가능한 index를 새 key로 rebuild한다.
+4. 기존 key 참조가 0인지 검증한다.
+5. recovery drill 뒤 기존 key를 `Retired`로 전환한다.
+
+OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성공만으로 기존 key를 자동
+삭제하지 않는다.
+
+## 다음 구현 단위
+
+1. path와 분리된 UUIDv7 `VaultId` domain type
+2. key ID, purpose, state, created time과 active pointer를 담는 non-secret metadata store
+3. fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
+4. crash injection과 concurrent rotation test
+5. native OS provisioning command/API의 명시적 사용자 승인 경계
+
+Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
+lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.

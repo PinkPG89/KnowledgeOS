@@ -90,7 +90,15 @@ sanitized projection, context exclusion 중 하나를 별도로 생성한다.
   associated data로 인증한다. ciphertext와 row metadata를 바꿔 끼우면 복호화가 실패한다.
 - `ProtectedKeyProvider`는 key material을 메모리에서 `Zeroizing<[u8; 32]>`로 전달하는 port다.
   key를 파일이나 환경 변수에서 읽는 구현은 허용하지 않는다.
-- 아직 플랫폼별 OS secure key store, unlock session, key backup·rotation·loss recovery가
+- `OsKeyringProvider`는 native backend host에서 Windows Credential Manager 또는 Linux Secret
+  Service의 binary secret을 read-only로 가져온다. Vault namespace와 key ID를 분리하고 정확히
+  32-byte인 key만 허용하며 platform 원문 오류나 key material을 외부 오류에 포함하지 않는다.
+- Android PWA는 Rust backend process가 아니므로 Android Keystore adapter를 직접 사용할 수
+  없다. offline capture 보호는 non-extractable Web Crypto `CryptoKey`와 IndexedDB를 사용하는
+  별도 frontend 경계로 구현한다. native wrapper를 도입할 때만 Android Keystore를 재검토한다.
+- Docker/headless Linux에서는 desktop Secret Service session을 전제할 수 없다. 별도 unseal 또는
+  external secret provider가 정해지기 전에는 Secure Vault를 fail closed로 비활성화한다.
+- stable Vault identity, unlock session, key provisioning, backup·rotation·loss recovery가 아직
   구현되지 않았으므로 이 단계만으로 Secure Vault 완료로 판정하지 않는다.
 
 ## Sensitivity와 정책
@@ -133,9 +141,13 @@ version과 복구 불가능한 fingerprint만 보존한다.
 3. retrieval request/context/evidence contract
 4. Secure Inbox와 Portable/Secure Vault boundary
 5. local protected index, AEAD envelope와 selective decrypt adapter
-6. 플랫폼 OS secure key provider와 unlock/rotation/recovery lifecycle
-7. AI egress gateway와 approval flow
-8. 주기적 cleanup worker와 subscription capability
+6. native host read-only OS secure key provider
+7. Vault identity와 provision/unlock/rotation/recovery lifecycle
+8. Android PWA Web Crypto capture boundary
+9. AI egress gateway와 approval flow
+10. 주기적 cleanup worker와 subscription capability
 
 이 단계 전에는 source reconciliation이나 remote ChatGPT/MCP route를 제품 기본 경로로
 연결하지 않는다. 기존 legacy Markdown API는 compatibility boundary로 유지한다.
+
+상세 key 상태와 장애 규칙은 [Secure Key Lifecycle Plan](secure-key-lifecycle-plan.md)을 따른다.
