@@ -36,6 +36,15 @@ pub mod markdown_writer;
 /// Knowledge Object의 보호된 opaque evidence projection을 저장하는 별도 `SQLite` adapter입니다.
 pub mod object_index;
 
+/// 보호 인덱스와 application retrieval contract를 연결하는 adapter입니다.
+pub mod object_index_retrieval_source;
+
+/// 보호 payload codec과 secure key provider가 공유하는 infrastructure 경계입니다.
+pub mod protected_payload;
+
+/// 보호 payload를 XChaCha20-Poly1305 authenticated envelope로 변환하는 codec입니다.
+pub mod aead_payload_codec;
+
 /// 재생성 가능한 `SQLite` FTS5 검색 projection의 schema 및 lifecycle 어댑터입니다.
 pub mod search_index;
 

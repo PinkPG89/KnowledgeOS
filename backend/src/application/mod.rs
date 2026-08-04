@@ -5,6 +5,3 @@ pub mod indexed_markdown_writer;
 
 /// 검색 근거에 scope와 민감정보 policy를 적용해 context를 조립합니다.
 pub mod retrieval_service;
-
-/// protected object index와 selective payload codec을 `RetrievalSource`로 조립합니다.
-pub mod retrieval_source;

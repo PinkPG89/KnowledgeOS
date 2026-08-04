@@ -46,6 +46,10 @@
 - `ProtectedKeyProvider`는 key material을 `Zeroizing<[u8; 32]>`로만 반환하고 key ID별 읽기를
   허용한다. 따라서 rotation 중 기존 key ID를 읽을 수 있지만, 실제 OS secure storage provider,
   unlock session, backup과 loss recovery는 아직 연결하지 않았다.
+- crypto boundary 리팩터링으로 application 계층에 섞여 있던 책임을 분리했다.
+  `protected_payload`은 codec/key provider port와 decoded DTO, `aead_payload_codec`은
+  authenticated envelope 구현, `object_index_retrieval_source`는 protected SQLite adapter와
+  application `RetrievalSource`의 조립만 담당한다. 저장 형식과 정책 동작은 변경하지 않았다.
 - 다음 구현 단위는 플랫폼별 OS secure key provider와 unlock/rotation/recovery lifecycle이다.
   API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
