@@ -36,8 +36,12 @@
   object/evidence identity와 relevance만 clear metadata로 두고 payload와 masked projection은
   ciphertext 입력으로만 받는다. 이 adapter는 암호화·복호화·key management를 구현하지 않으므로
   Secure Vault 완료로 간주하지 않는다.
-- 다음 구현 단위는 protected payload codec, selective decrypt adapter와
-  `RetrievalSource` 연결이다. API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- `ProtectedPayloadCodec`, `DecodedRetrievalPayload`, `ObjectIndexRetrievalSource`를 추가해
+  scope row 조회, query matching, selective decode, row identity/relevance binding과
+  `RetrievalCandidate` 검증을 연결했다. 테스트 codec만 존재하며 운영 암호화 구현은 아직
+  연결하지 않는다.
+- 다음 구현 단위는 검증된 AEAD codec과 OS secure storage/key lifecycle이다. API, remote AI와
+  기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 
