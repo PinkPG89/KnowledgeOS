@@ -53,9 +53,11 @@
   Vault namespace와 key ID로 분리된 32-byte key만 읽고, missing/locked/ambiguous/invalid length를
   key material 없는 typed error로 반환한다. Android PWA와 Docker/headless에는 이 provider를
   자동 적용하지 않는다.
-- 다음 구현 단위는 stable `VaultId`, non-secret active key metadata와 create-only
-  provision/rotation/recovery lifecycle이다. API, remote AI와 기존 Markdown route에는 아직
-  연결하지 않는다.
+- UUIDv7 `VaultId`와 `KeyId`, key purpose/state metadata, active pointer와 허용 상태 전이를
+  pure domain contract로 추가했다. pointer generation은 metadata revision과 분리해 이후
+  compare-and-swap 저장 계약에서 사용한다.
+- 다음 구현 단위는 key material을 포함하지 않는 SQLite key metadata store와 atomic active
+  pointer compare-and-swap이다. API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 

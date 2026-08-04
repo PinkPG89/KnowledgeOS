@@ -9,6 +9,8 @@
 
 // Markdown 원문과 변경 감지 metadata를 다루는 `document` 모듈을 공개합니다.
 pub mod document;
+/// Vault key metadata와 lifecycle 전이 규칙입니다.
+pub mod key_lifecycle;
 /// Multimodal Knowledge Object identity와 source manifest 규칙입니다.
 pub mod knowledge_object;
 // 경로 검증 및 마크다운 파일 전용 경로 규칙을 다루는 `path` 하위 모듈을 공개합니다.

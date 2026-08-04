@@ -86,6 +86,8 @@ uuid_v7_id!(FindingId, "finding");
 uuid_v7_id!(ReviewItemId, "review item");
 uuid_v7_id!(RetrievalRequestId, "retrieval request");
 uuid_v7_id!(EvidenceId, "evidence");
+uuid_v7_id!(VaultId, "vault");
+uuid_v7_id!(KeyId, "key");
 
 /// 실제 byte content를 식별하는 SHA-256 content identity입니다.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -245,7 +247,7 @@ pub enum IdentityError {
 mod tests {
     use serde_json::{from_str, to_string};
 
-    use super::{ArtifactId, BlobId, IdentityError, MediaType, ObjectId};
+    use super::{ArtifactId, BlobId, IdentityError, KeyId, MediaType, ObjectId, VaultId};
 
     const UUID_V7: &str = "01985000-0000-7000-8000-000000000001";
     const UUID_V4: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -273,6 +275,12 @@ mod tests {
     #[test]
     fn generated_object_ids_are_uuid_v7() {
         assert_eq!(ObjectId::generate().as_uuid().get_version_num(), 7);
+    }
+
+    #[test]
+    fn generated_vault_and_key_ids_are_uuid_v7() {
+        assert_eq!(VaultId::generate().as_uuid().get_version_num(), 7);
+        assert_eq!(KeyId::generate().as_uuid().get_version_num(), 7);
     }
 
     #[test]

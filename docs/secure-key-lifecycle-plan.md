@@ -31,6 +31,11 @@ backing을 보장하지는 않는다.
 
 `OsKeyringProvider`는 저장소를 변경하지 않고 기존 key만 읽는다.
 
+path와 분리된 UUIDv7 `VaultId`와 `KeyId`, `KeyPurpose`, `KeyState`, `KeyMetadata`,
+`ActiveKeyPointer` pure domain contract를 구현했다. 이 계약은 key material이나 I/O를 포함하지
+않으며, 잘못된 상태 전이·시간 역행·0 revision/generation을 deserialize 단계에서도 거부한다.
+active pointer의 generation은 key metadata revision과 분리된 compare-and-swap token이다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -80,6 +85,11 @@ Provisioning -> Active -> Retiring -> Retired
 - `Retired`: 참조 ciphertext가 없고 recovery 확인이 끝난 key
 - `Lost`: metadata는 있으나 secure store와 recovery package 어디에서도 찾을 수 없는 key
 
+정상 전이는 `Provisioning -> Active -> Retiring -> Retired` 순서만 허용한다. key를 사용할 수
+없음이 확인되면 어느 non-lost 상태에서든 `Lost`로 전환할 수 있고, `Lost`에서는 복구 전이를
+자동 수행하지 않는다. 복구는 기존 key 상태를 되돌리는 방식이 아니라 별도 승인 workflow로
+설계한다.
+
 `MissingKey`를 감지해도 같은 ID로 key를 자동 재생성하지 않는다. 기존 ciphertext를 영구적으로
 복호화할 수 없게 만들 수 있기 때문이다.
 
@@ -109,8 +119,8 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 
 ## 다음 구현 단위
 
-1. path와 분리된 UUIDv7 `VaultId` domain type
-2. key ID, purpose, state, created time과 active pointer를 담는 non-secret metadata store
+1. 완료: path와 분리된 UUIDv7 `VaultId`, `KeyId`와 pure lifecycle domain contract
+2. 다음: key metadata와 active pointer를 원자적으로 관리하는 SQLite non-secret metadata store
 3. fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
 4. crash injection과 concurrent rotation test
 5. native OS provisioning command/API의 명시적 사용자 승인 경계
