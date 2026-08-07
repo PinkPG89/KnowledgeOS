@@ -39,6 +39,9 @@ pub mod object_index;
 /// 보호 인덱스와 application retrieval contract를 연결하는 adapter입니다.
 pub mod object_index_retrieval_source;
 
+/// Vault key의 non-secret lifecycle metadata와 active pointer를 저장하는 adapter입니다.
+pub mod key_metadata_store;
+
 /// 보호 payload codec과 secure key provider가 공유하는 infrastructure 경계입니다.
 pub mod protected_payload;
 

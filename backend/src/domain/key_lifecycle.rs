@@ -21,6 +21,29 @@ pub enum KeyPurpose {
     VaultKeyEncryption,
 }
 
+impl KeyPurpose {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProtectedIndex => "protected_index",
+            Self::VaultKeyEncryption => "vault_key_encryption",
+        }
+    }
+
+    /// durable metadata의 canonical purpose를 해석합니다.
+    ///
+    /// # Errors
+    ///
+    /// 지원하지 않는 purpose이면 [`KeyLifecycleError::UnknownKeyPurpose`]를 반환합니다.
+    pub fn parse_stored(raw: &str) -> Result<Self, KeyLifecycleError> {
+        match raw {
+            "protected_index" => Ok(Self::ProtectedIndex),
+            "vault_key_encryption" => Ok(Self::VaultKeyEncryption),
+            _ => Err(KeyLifecycleError::UnknownKeyPurpose),
+        }
+    }
+}
+
 /// 비밀값이 아닌 key lifecycle 상태입니다.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +56,33 @@ pub enum KeyState {
 }
 
 impl KeyState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provisioning => "provisioning",
+            Self::Active => "active",
+            Self::Retiring => "retiring",
+            Self::Retired => "retired",
+            Self::Lost => "lost",
+        }
+    }
+
+    /// durable metadata의 canonical state를 해석합니다.
+    ///
+    /// # Errors
+    ///
+    /// 지원하지 않는 state이면 [`KeyLifecycleError::UnknownKeyState`]를 반환합니다.
+    pub fn parse_stored(raw: &str) -> Result<Self, KeyLifecycleError> {
+        match raw {
+            "provisioning" => Ok(Self::Provisioning),
+            "active" => Ok(Self::Active),
+            "retiring" => Ok(Self::Retiring),
+            "retired" => Ok(Self::Retired),
+            "lost" => Ok(Self::Lost),
+            _ => Err(KeyLifecycleError::UnknownKeyState),
+        }
+    }
+
     fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),
@@ -78,6 +128,34 @@ impl KeyMetadata {
             state_changed_at: created_at,
             revision: 1,
         }
+    }
+
+    /// durable adapter가 저장된 필드에서 metadata를 복원합니다.
+    ///
+    /// # Errors
+    ///
+    /// revision과 timestamp 불변식이 유효하지 않으면 거부합니다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_from_stored(
+        vault_id: VaultId,
+        key_id: KeyId,
+        purpose: KeyPurpose,
+        state: KeyState,
+        created_at: Timestamp,
+        state_changed_at: Timestamp,
+        revision: u64,
+    ) -> Result<Self, KeyLifecycleError> {
+        let metadata = Self {
+            vault_id,
+            key_id,
+            purpose,
+            state,
+            created_at,
+            state_changed_at,
+            revision,
+        };
+        metadata.validate()?;
+        Ok(metadata)
     }
 
     /// 허용된 다음 상태로 이동한 새 metadata 값을 반환합니다.
@@ -288,6 +366,10 @@ pub enum KeyLifecycleError {
     KeyIsNotActive(KeyState),
     #[error("active key pointer generation must be greater than zero")]
     ZeroGeneration,
+    #[error("stored key purpose is unknown")]
+    UnknownKeyPurpose,
+    #[error("stored key state is unknown")]
+    UnknownKeyState,
 }
 
 #[cfg(test)]

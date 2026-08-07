@@ -56,8 +56,12 @@
 - UUIDv7 `VaultId`와 `KeyId`, key purpose/state metadata, active pointer와 허용 상태 전이를
   pure domain contract로 추가했다. pointer generation은 metadata revision과 분리해 이후
   compare-and-swap 저장 계약에서 사용한다.
-- 다음 구현 단위는 key material을 포함하지 않는 SQLite key metadata store와 atomic active
-  pointer compare-and-swap이다. API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- durable `key-metadata.sqlite` adapter를 추가했다. key material 없이 metadata revision CAS와
+  `Provisioning -> Active` 전이/active pointer generation CAS를 한 transaction으로 처리한다.
+  schema 손상과 version 불일치는 검색 index처럼 rebuild하지 않고 fail-closed하며, current
+  pointer가 참조하는 key의 비원자적 retirement를 차단한다.
+- 다음 구현 단위는 fake secure store port를 사용하는 create-only provision/rotation service와
+  crash injection이다. API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 

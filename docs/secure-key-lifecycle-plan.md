@@ -36,6 +36,15 @@ path와 분리된 UUIDv7 `VaultId`와 `KeyId`, `KeyPurpose`, `KeyState`, `KeyMet
 않으며, 잘못된 상태 전이·시간 역행·0 revision/generation을 deserialize 단계에서도 거부한다.
 active pointer의 generation은 key metadata revision과 분리된 compare-and-swap token이다.
 
+`key-metadata.sqlite`에는 위 non-secret metadata만 저장한다. 이 DB는 검색 index와 달리
+key lifecycle의 durable source이므로 손상·schema version 불일치 시 자동 삭제하거나 rebuild하지
+않는다. DB는 Unix에서 `0600`, `STRICT` table, foreign key, `synchronous=FULL`로 열며 metadata
+revision과 active pointer generation 변경은 `BEGIN IMMEDIATE` transaction으로 직렬화한다.
+
+최초 publish와 rotation은 새 key의 `Provisioning -> Active` 전이와 active pointer CAS를 하나의
+transaction에서 commit한다. stale generation은 metadata 전이까지 rollback한다. 현재 pointer가
+가리키는 key는 pointer가 먼저 이동하기 전에는 `Retiring` 또는 `Lost`로 바꿀 수 없다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -120,8 +129,8 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 ## 다음 구현 단위
 
 1. 완료: path와 분리된 UUIDv7 `VaultId`, `KeyId`와 pure lifecycle domain contract
-2. 다음: key metadata와 active pointer를 원자적으로 관리하는 SQLite non-secret metadata store
-3. fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
+2. 완료: key metadata와 active pointer를 원자적으로 관리하는 SQLite non-secret metadata store
+3. 다음: fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
 4. crash injection과 concurrent rotation test
 5. native OS provisioning command/API의 명시적 사용자 승인 경계
 
