@@ -60,8 +60,12 @@
   `Provisioning -> Active` 전이/active pointer generation CAS를 한 transaction으로 처리한다.
   schema 손상과 version 불일치는 검색 index처럼 rebuild하지 않고 fail-closed하며, current
   pointer가 참조하는 key의 비원자적 retirement를 차단한다.
-- 다음 구현 단위는 fake secure store port를 사용하는 create-only provision/rotation service와
-  crash injection이다. API, remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- create-only secure store와 key generator port를 사용하는 `KeyLifecycleService`를 추가했다.
+  zeroizing key 생성, secure create, read-back identity 검증, provisioning metadata, active pointer
+  publish 순서를 강제하고 단계별 fault injection으로 orphan/review 상태를 검증했다. rotation
+  commit 뒤 retirement 실패는 새 pointer를 포함한 별도 오류로 반환한다.
+- 다음 구현 단위는 startup 자동 실행과 분리된 native OS provisioning command/API 및 명시적
+  사용자 승인 경계다. remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
 
 ## 실행 원칙
 

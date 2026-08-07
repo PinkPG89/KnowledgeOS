@@ -45,6 +45,18 @@ revision과 active pointer generation 변경은 `BEGIN IMMEDIATE` transaction으
 transaction에서 commit한다. stale generation은 metadata 전이까지 rollback한다. 현재 pointer가
 가리키는 key는 pointer가 먼저 이동하기 전에는 `Retiring` 또는 `Lost`로 바꿀 수 없다.
 
+application 계층에는 `KeyMaterialGenerator`, create-only `SecureKeyStore`,
+`KeyLifecycleRepository` port와 `KeyLifecycleService`를 추가했다. 서비스는 key material을
+`Zeroizing<[u8; 32]>`로만 유지하며 secure store create 뒤 같은 key를 재조회해 byte identity를
+검증한 후에만 metadata를 publish한다. 서비스 자체는 `Debug`를 구현하지 않아 secure-store
+구현의 내부 상태가 연쇄적으로 출력되지 않는다.
+
+secure create/read-back/metadata insert/publish 단계의 실패는 review 대상 `KeyId`를 포함한 서로
+다른 typed error로 반환한다. 이미 생성됐을 수 있는 secure key는 자동 삭제하지 않는다. rotation
+pointer가 commit된 뒤 이전 key retirement만 실패하면 `RotationCommitted`로 새 active pointer를
+반환하므로 호출자가 rotation 전체를 다시 실행해서는 안 된다. 현재 구현과 fault injection은 fake
+secure store만 사용하며 실제 OS credential store를 생성·변경하지 않는다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -130,9 +142,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 
 1. 완료: path와 분리된 UUIDv7 `VaultId`, `KeyId`와 pure lifecycle domain contract
 2. 완료: key metadata와 active pointer를 원자적으로 관리하는 SQLite non-secret metadata store
-3. 다음: fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
-4. crash injection과 concurrent rotation test
-5. native OS provisioning command/API의 명시적 사용자 승인 경계
+3. 완료: fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
+4. 완료: read-back/insert/publish/retirement fault injection과 concurrent rotation test
+5. 다음: native OS provisioning command/API의 명시적 사용자 승인 경계
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.

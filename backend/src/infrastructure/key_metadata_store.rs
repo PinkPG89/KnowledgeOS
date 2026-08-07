@@ -8,6 +8,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
 
+use crate::application::key_lifecycle_service::KeyLifecycleRepository;
 use crate::domain::{
     key_lifecycle::{ActiveKeyPointer, KeyLifecycleError, KeyMetadata, KeyPurpose, KeyState},
     knowledge_object::{
@@ -313,6 +314,62 @@ impl KeyMetadataStore {
             path: self.database_path.clone(),
             source,
         }
+    }
+}
+
+impl KeyLifecycleRepository for KeyMetadataStore {
+    type Error = KeyMetadataStoreError;
+
+    fn insert_provisioning(&self, metadata: &KeyMetadata) -> Result<(), Self::Error> {
+        Self::insert_provisioning(self, metadata)
+    }
+
+    fn get(&self, key_id: KeyId) -> Result<Option<KeyMetadata>, Self::Error> {
+        Self::get(self, key_id)
+    }
+
+    fn active_pointer(
+        &self,
+        vault_id: VaultId,
+        purpose: KeyPurpose,
+    ) -> Result<Option<ActiveKeyPointer>, Self::Error> {
+        Self::active_pointer(self, vault_id, purpose)
+    }
+
+    fn activate_and_compare_swap_pointer(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        expected_metadata_revision: u64,
+        expected_generation: Option<u64>,
+        changed_at: Timestamp,
+    ) -> Result<ActiveKeyPointer, Self::Error> {
+        Self::activate_and_compare_swap_pointer(
+            self,
+            vault_id,
+            key_id,
+            expected_metadata_revision,
+            expected_generation,
+            changed_at,
+        )
+    }
+
+    fn compare_and_swap_state(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        expected_revision: u64,
+        next_state: KeyState,
+        changed_at: Timestamp,
+    ) -> Result<KeyMetadata, Self::Error> {
+        Self::compare_and_swap_state(
+            self,
+            vault_id,
+            key_id,
+            expected_revision,
+            next_state,
+            changed_at,
+        )
     }
 }
 
