@@ -19,37 +19,22 @@ const SERVICE_NAME: &str = "io.knowledgeos.secure-vault";
 const LOCK_FILE_NAME: &str = "keyring-write.lock";
 const KEY_BYTES: usize = 32;
 
-/// `KnowledgeOS` 프로세스가 수행하는 OS credential write를 하나로 직렬화합니다.
+/// `KnowledgeOS` 프로세스가 수행하는 OS credential write를 하나로 직렬화하는 내부 core입니다.
 ///
 /// `keyring`의 write API는 기존 locator를 교체하므로 lock 내부에서 먼저 존재 여부를 확인합니다.
 /// 동일 state root를 사용하는 `KnowledgeOS` backend와 local command 사이에는 create-only를
 /// 보장합니다. OS credential store를 직접 수정하는 외부 프로그램은 이 advisory lock에 참여하지
 /// 않으므로 별도 threat boundary입니다.
 #[derive(Clone)]
-pub struct GuardedOsKeyringStore {
+pub(super) struct GuardedOsSecretStore {
     vault_id: VaultId,
     service_name: &'static str,
     lock_path: PathBuf,
     backend: Arc<dyn CredentialBackend>,
 }
 
-impl GuardedOsKeyringStore {
-    /// Vault와 durable state root에 결합된 native secure store를 만듭니다.
-    ///
-    /// 이 생성자는 credential을 읽거나 쓰지 않습니다. lock file만 준비하며 실제 write는 명시적
-    /// approval을 소비하는 lifecycle service가 `create`를 호출할 때 발생합니다.
-    ///
-    /// # Errors
-    ///
-    /// Linux/Windows가 아니거나 state root와 lock file을 안전하게 준비할 수 없으면 거부합니다.
-    pub fn new(
-        vault_id: VaultId,
-        state_root: impl AsRef<Path>,
-    ) -> Result<Self, GuardedOsKeyringStoreError> {
-        Self::for_service(vault_id, state_root, SERVICE_NAME)
-    }
-
-    pub(crate) fn for_service(
+impl GuardedOsSecretStore {
+    pub(super) fn new(
         vault_id: VaultId,
         state_root: impl AsRef<Path>,
         service_name: &'static str,
@@ -68,13 +53,11 @@ impl GuardedOsKeyringStore {
         })
     }
 
-    #[must_use]
-    pub const fn vault_id(&self) -> VaultId {
+    pub(super) const fn vault_id(&self) -> VaultId {
         self.vault_id
     }
 
-    #[must_use]
-    pub fn lock_path(&self) -> &Path {
+    pub(super) fn lock_path(&self) -> &Path {
         &self.lock_path
     }
 
@@ -82,7 +65,17 @@ impl GuardedOsKeyringStore {
         format!("{}:{key_id}", self.vault_id)
     }
 
-    fn read_key(&self, key_id: KeyId) -> Result<Zeroizing<[u8; 32]>, GuardedOsKeyringStoreError> {
+    pub(super) fn read(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+    ) -> Result<Zeroizing<[u8; 32]>, GuardedOsKeyringStoreError> {
+        if vault_id != self.vault_id {
+            return Err(GuardedOsKeyringStoreError::VaultMismatch {
+                expected: self.vault_id,
+                actual: vault_id,
+            });
+        }
         let account = self.account_name(key_id);
         let secret = self.backend.read_secret(self.service_name, &account)?;
         if secret.len() != KEY_BYTES {
@@ -93,23 +86,6 @@ impl GuardedOsKeyringStore {
         let mut key = Zeroizing::new([0_u8; KEY_BYTES]);
         key.copy_from_slice(&secret);
         Ok(key)
-    }
-
-    #[cfg(test)]
-    fn with_backend(
-        vault_id: VaultId,
-        state_root: impl AsRef<Path>,
-        backend: Arc<dyn CredentialBackend>,
-    ) -> Result<Self, GuardedOsKeyringStoreError> {
-        let state_root = prepare_state_root(state_root.as_ref())?;
-        let lock_path = state_root.join(LOCK_FILE_NAME);
-        prepare_lock_file(&lock_path)?;
-        Ok(Self {
-            vault_id,
-            service_name: SERVICE_NAME,
-            lock_path,
-            backend,
-        })
     }
 
     #[cfg(test)]
@@ -129,29 +105,13 @@ impl GuardedOsKeyringStore {
             backend,
         })
     }
-}
 
-impl fmt::Debug for GuardedOsKeyringStore {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("GuardedOsKeyringStore")
-            .field("vault_id", &self.vault_id)
-            .field("service_name", &self.service_name)
-            .field("lock_path", &self.lock_path)
-            .field("backend", &"<redacted>")
-            .finish()
-    }
-}
-
-impl SecureKeyStore for GuardedOsKeyringStore {
-    type Error = GuardedOsKeyringStoreError;
-
-    fn create(
+    pub(super) fn create(
         &self,
         vault_id: VaultId,
         key_id: KeyId,
         material: &[u8; KEY_BYTES],
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), GuardedOsKeyringStoreError> {
         if vault_id != self.vault_id {
             return Err(GuardedOsKeyringStoreError::VaultMismatch {
                 expected: self.vault_id,
@@ -172,7 +132,7 @@ impl SecureKeyStore for GuardedOsKeyringStore {
         }
         self.backend
             .write_secret(self.service_name, &account, material)?;
-        let verified = self.read_key(key_id)?;
+        let verified = self.read(vault_id, key_id)?;
         if verified.as_ref() != material {
             return Err(GuardedOsKeyringStoreError::WriteVerificationMismatch(
                 key_id,
@@ -180,19 +140,100 @@ impl SecureKeyStore for GuardedOsKeyringStore {
         }
         Ok(())
     }
+}
+
+impl fmt::Debug for GuardedOsSecretStore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GuardedOsSecretStore")
+            .field("vault_id", &self.vault_id)
+            .field("service_name", &self.service_name)
+            .field("lock_path", &self.lock_path)
+            .field("backend", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Vault encryption key application port에 결합된 guarded OS credential adapter입니다.
+#[derive(Clone)]
+pub struct GuardedOsKeyringStore {
+    inner: GuardedOsSecretStore,
+}
+
+impl GuardedOsKeyringStore {
+    /// Vault와 durable state root에 결합된 native secure store를 만듭니다.
+    ///
+    /// 이 생성자는 credential을 읽거나 쓰지 않습니다. lock file만 준비하며 실제 write는 명시적
+    /// approval을 소비하는 lifecycle service가 `create`를 호출할 때 발생합니다.
+    ///
+    /// # Errors
+    ///
+    /// Linux/Windows가 아니거나 state root와 lock file을 안전하게 준비할 수 없으면 거부합니다.
+    pub fn new(
+        vault_id: VaultId,
+        state_root: impl AsRef<Path>,
+    ) -> Result<Self, GuardedOsKeyringStoreError> {
+        Ok(Self {
+            inner: GuardedOsSecretStore::new(vault_id, state_root, SERVICE_NAME)?,
+        })
+    }
+
+    #[must_use]
+    pub const fn vault_id(&self) -> VaultId {
+        self.inner.vault_id()
+    }
+
+    #[must_use]
+    pub fn lock_path(&self) -> &Path {
+        self.inner.lock_path()
+    }
+
+    #[cfg(test)]
+    fn with_backend(
+        vault_id: VaultId,
+        state_root: impl AsRef<Path>,
+        backend: Arc<dyn CredentialBackend>,
+    ) -> Result<Self, GuardedOsKeyringStoreError> {
+        Ok(Self {
+            inner: GuardedOsSecretStore::with_service_and_backend(
+                vault_id,
+                state_root,
+                SERVICE_NAME,
+                backend,
+            )?,
+        })
+    }
+}
+
+impl fmt::Debug for GuardedOsKeyringStore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GuardedOsKeyringStore")
+            .field("vault_id", &self.vault_id())
+            .field("lock_path", &self.lock_path())
+            .field("backend", &"<redacted>")
+            .finish()
+    }
+}
+
+impl SecureKeyStore for GuardedOsKeyringStore {
+    type Error = GuardedOsKeyringStoreError;
+
+    fn create(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        material: &[u8; KEY_BYTES],
+    ) -> Result<(), Self::Error> {
+        self.inner.create(vault_id, key_id, material)
+    }
 
     fn read(
         &self,
         vault_id: VaultId,
         key_id: KeyId,
     ) -> Result<Zeroizing<[u8; KEY_BYTES]>, Self::Error> {
-        if vault_id != self.vault_id {
-            return Err(GuardedOsKeyringStoreError::VaultMismatch {
-                expected: self.vault_id,
-                actual: vault_id,
-            });
-        }
-        self.read_key(key_id)
+        self.inner.read(vault_id, key_id)
     }
 }
 
@@ -420,6 +461,10 @@ pub enum GuardedOsKeyringStoreError {
     #[error("secure key write verification failed for {0}")]
     WriteVerificationMismatch(KeyId),
 }
+
+/// Encryption key와 local authentication token이 공유하는 guarded OS secret core 오류입니다.
+/// 기존 public keyring adapter 이름은 호환성을 위해 유지합니다.
+pub type GuardedOsSecretStoreError = GuardedOsKeyringStoreError;
 
 #[cfg(test)]
 mod tests {

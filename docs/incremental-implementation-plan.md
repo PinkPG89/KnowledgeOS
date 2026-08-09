@@ -84,6 +84,9 @@
   `io.knowledgeos.local-provisioning` OS credential service에 저장한다. guarded cross-process lock,
   create-only preflight, OS CSPRNG, read-back 검증을 재사용하며 경쟁 bootstrap은 하나의 token으로
   수렴한다. 생성자는 credential에 접근하지 않고 명시적 `load_or_create`에서만 읽기·쓰기를 수행한다.
+- 중간 리팩터링으로 generic `GuardedOsSecretStore` core와 Vault key용
+  `GuardedOsKeyringStore` adapter를 분리했다. local token bootstrap은 더 이상 encryption key용
+  `SecureKeyStore` application port를 사용하지 않으며 public key adapter contract와 동작은 유지한다.
 - 다음 구현 단위는 identity와 token store를 `AppState`에 조립하는 작업이다. credential write는
   startup이 아니라 최초 인증 설정 또는 local provisioning 흐름까지 지연한다. 이후 local-only API의
   blocking keyring 작업을 bounded blocking worker로 실행한다.

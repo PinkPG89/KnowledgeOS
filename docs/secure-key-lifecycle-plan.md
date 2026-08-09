@@ -116,6 +116,14 @@ OS CSPRNG token을 생성하고 write/read-back 검증한다. 경쟁 프로세�
 않고 그 값을 다시 읽어 동일 token으로 수렴한다. 현재 테스트는 fake credential backend만 사용해
 실제 OS credential을 변경하지 않는다.
 
+중간 리팩터링에서 create-only credential read/write, service namespace, Vault binding,
+cross-process lock과 read-back 검증을 application port와 분리된 내부 `GuardedOsSecretStore` core로
+추출했다. `GuardedOsKeyringStore`는 이제 Vault encryption key용 `SecureKeyStore` port만 구현하는
+얇은 adapter이며, `LocalProvisioningTokenStore`는 이 port를 거치지 않고 secret core를 직접
+조합한다. 따라서 token bootstrap이 encryption-key lifecycle 의미에 의존하지 않는다. 기존 public
+`GuardedOsKeyringStoreError` 이름은 호환성을 유지하고 generic core에는
+`GuardedOsSecretStoreError` alias를 사용한다.
+
 아직 이 bootstrap을 startup이나 HTTP route에 연결하지 않았다. token은 URL/query/log에 전달하지
 않고 local API의 authorization header에서만 받아야 한다. 다음 조립 단계에서 `AppState`가 서버가
 선택한 active `VaultId`를 강제하고, client가 Vault ID나 token locator를 임의 지정하지 못하게 한다.
@@ -214,6 +222,14 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 9. 완료: 별도 OS credential namespace의 create-only local authentication token bootstrap
 10. 다음: active identity와 token store를 `AppState`에 조립하되 credential write는 지연 실행
 11. 이후: local-only provisioning API, bounded blocking worker, lifecycle service 조립
+
+## 중간 리팩터링 점검
+
+- 완료: OS credential storage core와 Vault encryption key application adapter의 책임 분리
+- 유지: public `SecureKeyStore` contract, service namespace, account locator, error 동작
+- 후속: 여러 SQLite/identity adapter에 반복된 state-root·symlink·private-file guard 공통화
+- 후속: active identity, token store, challenge service의 composition root를 `AppState`와 분리 설계
+- 제외: API 노출, 실제 credential 생성, Vault rebind, key provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.

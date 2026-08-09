@@ -4,11 +4,11 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::{
-    application::key_lifecycle_service::{KeyMaterialGenerator, SecureKeyStore},
+    application::key_lifecycle_service::KeyMaterialGenerator,
     domain::knowledge_object::identity::{KeyId, VaultId},
 };
 
-use super::guarded_os_keyring_store::{GuardedOsKeyringStore, GuardedOsKeyringStoreError};
+use super::guarded_os_keyring_store::{GuardedOsSecretStore, GuardedOsSecretStoreError};
 
 const SERVICE_NAME: &str = "io.knowledgeos.local-provisioning";
 
@@ -18,7 +18,7 @@ const SERVICE_NAME: &str = "io.knowledgeos.local-provisioning";
 pub struct LocalProvisioningTokenStore {
     vault_id: VaultId,
     token_id: KeyId,
-    secure_store: GuardedOsKeyringStore,
+    secure_store: GuardedOsSecretStore,
 }
 
 impl LocalProvisioningTokenStore {
@@ -33,8 +33,8 @@ impl LocalProvisioningTokenStore {
         vault_id: VaultId,
         token_id: KeyId,
         state_root: impl AsRef<Path>,
-    ) -> Result<Self, GuardedOsKeyringStoreError> {
-        let secure_store = GuardedOsKeyringStore::for_service(vault_id, state_root, SERVICE_NAME)?;
+    ) -> Result<Self, GuardedOsSecretStoreError> {
+        let secure_store = GuardedOsSecretStore::new(vault_id, state_root, SERVICE_NAME)?;
         Ok(Self {
             vault_id,
             token_id,
@@ -69,7 +69,7 @@ impl LocalProvisioningTokenStore {
     {
         match self.secure_store.read(self.vault_id, self.token_id) {
             Ok(existing) => return Ok(existing),
-            Err(GuardedOsKeyringStoreError::MissingKey) => {}
+            Err(GuardedOsSecretStoreError::MissingKey) => {}
             Err(source) => return Err(LocalProvisioningTokenStoreError::Read(source)),
         }
 
@@ -81,7 +81,7 @@ impl LocalProvisioningTokenStore {
             .create(self.vault_id, self.token_id, &generated)
         {
             Ok(()) => Ok(generated),
-            Err(GuardedOsKeyringStoreError::KeyAlreadyExists(_)) => self
+            Err(GuardedOsSecretStoreError::KeyAlreadyExists(_)) => self
                 .secure_store
                 .read(self.vault_id, self.token_id)
                 .map_err(LocalProvisioningTokenStoreError::ConcurrentRead),
@@ -95,8 +95,8 @@ impl LocalProvisioningTokenStore {
         token_id: KeyId,
         state_root: impl AsRef<Path>,
         backend: std::sync::Arc<dyn super::guarded_os_keyring_store::CredentialBackend>,
-    ) -> Result<Self, GuardedOsKeyringStoreError> {
-        let secure_store = GuardedOsKeyringStore::with_service_and_backend(
+    ) -> Result<Self, GuardedOsSecretStoreError> {
+        let secure_store = GuardedOsSecretStore::with_service_and_backend(
             vault_id,
             state_root,
             SERVICE_NAME,
@@ -127,13 +127,13 @@ where
     G: StdError + 'static,
 {
     #[error("local provisioning token read failed")]
-    Read(#[source] GuardedOsKeyringStoreError),
+    Read(#[source] GuardedOsSecretStoreError),
     #[error("local provisioning token generation failed")]
     Generate(#[source] G),
     #[error("local provisioning token create or verification failed")]
-    Create(#[source] GuardedOsKeyringStoreError),
+    Create(#[source] GuardedOsSecretStoreError),
     #[error("concurrent local provisioning token publish could not be read")]
-    ConcurrentRead(#[source] GuardedOsKeyringStoreError),
+    ConcurrentRead(#[source] GuardedOsSecretStoreError),
 }
 
 #[cfg(test)]
