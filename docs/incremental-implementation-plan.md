@@ -64,8 +64,13 @@
   zeroizing key 생성, secure create, read-back identity 검증, provisioning metadata, active pointer
   publish 순서를 강제하고 단계별 fault injection으로 orphan/review 상태를 검증했다. rotation
   commit 뒤 retirement 실패는 새 pointer를 포함한 별도 오류로 반환한다.
-- 다음 구현 단위는 startup 자동 실행과 분리된 native OS provisioning command/API 및 명시적
-  사용자 승인 경계다. remote AI와 기존 Markdown route에는 아직 연결하지 않는다.
+- OS CSPRNG 구현과 action/Vault/purpose confirmation을 소비하는 non-clone approval capability를
+  추가했다. lifecycle service의 public provision/rotate는 approval 없이는 호출할 수 없다. 이
+  capability는 startup, HTTP route, remote client에 아직 연결하지 않았다.
+- `keyring 3.6.3`의 write는 Linux와 Windows에서 기존 credential을 교체하므로 create-only adapter로
+  직접 사용하지 않는다. 다음 구현 단위는 platform별 non-overwriting create 또는 cross-process
+  single-writer 보장을 확정한 native secure store adapter다. 그 뒤 authenticated server-side
+  one-time challenge를 사용하는 local command/API를 연결한다.
 
 ## 실행 원칙
 

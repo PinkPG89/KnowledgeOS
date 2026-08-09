@@ -48,6 +48,9 @@ pub mod protected_payload;
 /// Windows Credential Manager와 Linux Secret Service에서 Vault key를 읽는 provider입니다.
 pub mod os_keyring;
 
+/// OS CSPRNG에서 zeroizing 256-bit key material을 생성합니다.
+pub mod os_random_key_generator;
+
 /// 보호 payload를 XChaCha20-Poly1305 authenticated envelope로 변환하는 codec입니다.
 pub mod aead_payload_codec;
 

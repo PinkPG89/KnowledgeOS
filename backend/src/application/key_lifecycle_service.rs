@@ -3,6 +3,7 @@ use std::error::Error as StdError;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use super::key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction};
 use crate::domain::{
     key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
     knowledge_object::{
@@ -192,11 +193,19 @@ where
     /// 실패하면 단계가 구분된 [`KeyLifecycleServiceError`]를 반환합니다.
     pub fn provision(
         &self,
-        vault_id: VaultId,
-        purpose: KeyPurpose,
+        approval: ExplicitKeyProvisioningApproval,
         created_at: Timestamp,
         activated_at: Timestamp,
     ) -> KeyLifecycleResult<ProvisionedKey, R, S, G> {
+        let request = approval.into_request();
+        if request.action() != KeyProvisioningAction::Provision {
+            return Err(KeyLifecycleServiceError::ApprovalActionMismatch {
+                expected: KeyProvisioningAction::Provision,
+                actual: request.action(),
+            });
+        }
+        let vault_id = request.vault_id();
+        let purpose = request.purpose();
         if let Some(pointer) = self
             .repository
             .active_pointer(vault_id, purpose)
@@ -222,12 +231,20 @@ where
     /// 단계가 구분된 오류를 반환합니다.
     pub fn rotate(
         &self,
-        vault_id: VaultId,
-        purpose: KeyPurpose,
+        approval: ExplicitKeyProvisioningApproval,
         created_at: Timestamp,
         activated_at: Timestamp,
         retiring_at: Timestamp,
     ) -> KeyLifecycleResult<RotatedKey, R, S, G> {
+        let request = approval.into_request();
+        if request.action() != KeyProvisioningAction::Rotate {
+            return Err(KeyLifecycleServiceError::ApprovalActionMismatch {
+                expected: KeyProvisioningAction::Rotate,
+                actual: request.action(),
+            });
+        }
+        let vault_id = request.vault_id();
+        let purpose = request.purpose();
         let current_pointer = self
             .repository
             .active_pointer(vault_id, purpose)
@@ -323,6 +340,11 @@ where
 {
     #[error("key material generation failed: {0}")]
     Generate(#[source] G),
+    #[error("key approval action mismatch: expected {expected:?}, actual {actual:?}")]
+    ApprovalActionMismatch {
+        expected: KeyProvisioningAction,
+        actual: KeyProvisioningAction,
+    },
     #[error("active key already exists: {key_id} at generation {generation}")]
     ActiveKeyAlreadyExists { key_id: KeyId, generation: u64 },
     #[error("active key is missing")]
@@ -388,6 +410,9 @@ mod tests {
         KeyMaterialGenerator, SecureKeyStore,
     };
     use crate::{
+        application::key_provisioning_approval::{
+            ExplicitKeyProvisioningApproval, KeyProvisioningAction, KeyProvisioningRequest,
+        },
         domain::{
             key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
             knowledge_object::{
@@ -611,6 +636,16 @@ mod tests {
         Timestamp::parse(&format!("2026-08-07T02:{minute:02}:00Z")).expect("timestamp")
     }
 
+    fn approval(
+        vault_id: VaultId,
+        action: KeyProvisioningAction,
+    ) -> ExplicitKeyProvisioningApproval {
+        let request = KeyProvisioningRequest::new(vault_id, KeyPurpose::ProtectedIndex, action);
+        request
+            .confirm(&request.required_confirmation())
+            .expect("explicit approval")
+    }
+
     fn service(
         root: &TempDir,
     ) -> (
@@ -636,8 +671,7 @@ mod tests {
 
         let provisioned = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -655,14 +689,33 @@ mod tests {
         );
         assert!(matches!(
             service.provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(2),
                 timestamp(3)
             ),
             Err(KeyLifecycleServiceError::ActiveKeyAlreadyExists { .. })
         ));
         assert_eq!(secure_store.key_count(), 1);
+    }
+
+    #[test]
+    fn approval_action_mismatch_is_rejected_before_key_generation_or_storage() {
+        let root = TempDir::new().expect("tempdir");
+        let (service, _repository, secure_store) = service(&root);
+        let vault_id = VaultId::generate();
+
+        assert!(matches!(
+            service.provision(
+                approval(vault_id, KeyProvisioningAction::Rotate),
+                timestamp(0),
+                timestamp(1)
+            ),
+            Err(KeyLifecycleServiceError::ApprovalActionMismatch {
+                expected: KeyProvisioningAction::Provision,
+                actual: KeyProvisioningAction::Rotate,
+            })
+        ));
+        assert_eq!(secure_store.key_count(), 0);
     }
 
     #[test]
@@ -674,8 +727,7 @@ mod tests {
 
         let error = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -697,8 +749,7 @@ mod tests {
 
         let error = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -720,8 +771,7 @@ mod tests {
 
         let error = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -743,8 +793,7 @@ mod tests {
 
         let error = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -777,8 +826,7 @@ mod tests {
         let vault_id = VaultId::generate();
         let first = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -786,8 +834,7 @@ mod tests {
 
         let rotated = service
             .rotate(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Rotate),
                 timestamp(2),
                 timestamp(3),
                 timestamp(4),
@@ -814,8 +861,7 @@ mod tests {
         let vault_id = VaultId::generate();
         let first = service
             .provision(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Provision),
                 timestamp(0),
                 timestamp(1),
             )
@@ -824,8 +870,7 @@ mod tests {
 
         let error = service
             .rotate(
-                vault_id,
-                KeyPurpose::ProtectedIndex,
+                approval(vault_id, KeyProvisioningAction::Rotate),
                 timestamp(2),
                 timestamp(3),
                 timestamp(4),

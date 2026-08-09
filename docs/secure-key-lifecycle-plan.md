@@ -57,6 +57,22 @@ pointer가 commit된 뒤 이전 key retirement만 실패하면 `RotationCommitte
 반환하므로 호출자가 rotation 전체를 다시 실행해서는 안 된다. 현재 구현과 fault injection은 fake
 secure store만 사용하며 실제 OS credential store를 생성·변경하지 않는다.
 
+운영 key material 생성에는 OS CSPRNG 기반 `OsRandomKeyGenerator`를 추가했다. entropy 오류는
+platform 세부정보를 노출하지 않는 typed error로 fail-closed하며 반환 buffer는 처음부터
+`Zeroizing<[u8; 32]>`다.
+
+`KeyLifecycleService::provision/rotate`는 이제 `ExplicitKeyProvisioningApproval` 소유권을 반드시
+소비한다. local command가 보여주는 phrase는 action, 전체 `VaultId`, purpose를 포함하며 정확히
+일치해야 한다. approval capability는 `Clone`, `Copy`, serialization을 지원하지 않고 action이
+다르면 key 생성 전 차단된다. 아직 HTTP route가 없으므로 startup/background worker와 원격
+client는 이 경로를 실행할 수 없다. 향후 HTTP 적용 시 phrase echo만으로 인증을 대신하지 않고,
+authenticated server-side one-time challenge가 이 capability를 생성해야 한다.
+
+`keyring 3.6.3`의 native `set_secret`은 Linux Secret Service에서 기존 matching item을 갱신하거나
+`replace=true`로 생성하고, Windows Credential Manager에서도 같은 target을 교체한다. 따라서
+preflight read만 추가한 read-then-write는 process 간 TOCTOU를 해결하지 못하며 create-only port의
+구현으로 채택하지 않는다. `OsKeyringProvider`는 계속 read-only로 유지한다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -144,7 +160,10 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 2. 완료: key metadata와 active pointer를 원자적으로 관리하는 SQLite non-secret metadata store
 3. 완료: fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
 4. 완료: read-back/insert/publish/retirement fault injection과 concurrent rotation test
-5. 다음: native OS provisioning command/API의 명시적 사용자 승인 경계
+5. 부분 완료: OS CSPRNG와 single-use 명시 승인 capability; startup/API에는 미연결
+6. 다음: platform별 non-overwriting create 또는 cross-process single-writer가 보장되는 native
+   secure store adapter
+7. authenticated one-time challenge를 사용하는 local provisioning command/API
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.
