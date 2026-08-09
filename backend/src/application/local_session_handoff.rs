@@ -110,6 +110,40 @@ pub struct LocalSessionGateway<G> {
     state: Arc<Mutex<SessionState>>,
 }
 
+impl<G> TrustedLocalSessionHandoffIssuer<G> {
+    #[must_use]
+    pub const fn vault_id(&self) -> VaultId {
+        self.vault_id
+    }
+
+    #[must_use]
+    pub const fn handoff_ttl(&self) -> Duration {
+        self.handoff_ttl
+    }
+
+    #[must_use]
+    pub const fn max_pending_handoffs(&self) -> usize {
+        self.max_pending_handoffs
+    }
+}
+
+impl<G> LocalSessionGateway<G> {
+    #[must_use]
+    pub const fn vault_id(&self) -> VaultId {
+        self.vault_id
+    }
+
+    #[must_use]
+    pub const fn session_ttl(&self) -> Duration {
+        self.session_ttl
+    }
+
+    #[must_use]
+    pub const fn max_sessions(&self) -> usize {
+        self.max_sessions
+    }
+}
+
 /// Issuer와 HTTP gateway를 동일한 bounded in-memory registry에 연결합니다.
 ///
 /// # Errors

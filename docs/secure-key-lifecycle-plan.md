@@ -186,8 +186,28 @@ process 재시작·만료·logout 시 무효화된다. 모든 capability는 serv
 4. 기본 조립값은 handoff TTL 30초·pending 8개, session TTL 15분·active 8개로 시작하고 운영 telemetry
    근거가 있을 때만 확장한다. raw secret 또는 digest를 log/metric label에 기록하지 않는다.
 
-현재 단계는 command와 application session boundary까지 구현했다. Protected IPC transport, browser
-launch, cookie/CSRF HTTP adapter는 아직 연결하지 않았으므로 server의 public route에는 변화가 없다.
+`NativeProvisioningResources`는 이 pair를 active `VaultId`에 결합한다. Public accessor는 handoff
+발급 기능이 없는 `LocalSessionGateway`만 반환하고 issuer는 private IPC adapter가 내부에서만
+소유한다. 기본값은 handoff TTL 30초·pending 8개, session TTL 15분·active 8개다.
+
+Unix 계열 adapter는 canonical state root 아래 `native-ipc/session-handoff.sock`을 create-only로
+bind한다. `native-ipc/`는 mode `0700`, socket은 `0600`을 강제하고 두 filesystem object의 owner가
+같은지 확인한다. 연결 수락 후 Tokio `peer_cred()`의 UID가 socket owner와 일치해야만 issuer를
+호출한다. 따라서 Linux/macOS에서는 동일 OS 사용자가, Android에서는 동일 app sandbox UID가 trust
+boundary다. 동일 desktop 사용자 계정 안의 악성 process까지 구분하려면 macOS code-signing audit
+token이나 Linux portal 같은 추가 platform authority가 필요하며 현재 범위에는 포함하지 않는다.
+
+IPC wire format은 `version(1) || handoff(32) || expires_at_unix_seconds_be(8)`의 고정 41-byte frame이다.
+JSON/hex `String`을 만들지 않고 frame 자체도 `Zeroizing`으로 관리한다. Server가 생성한 socket의
+device/inode를 기억해 정상 drop 시 같은 socket일 때만 제거하며, 기존 endpoint는 다른 process나
+symlink를 오인해 삭제하지 않도록 stale이어도 자동 제거하지 않는다.
+
+현재 adapter는 한 connection을 검증·응답하는 primitive까지 구현했다. Accept loop의
+startup/shutdown lifecycle, native browser launch, cookie/CSRF HTTP adapter는 아직 연결하지 않았으므로
+server public route와 실제 실행 socket에는 변화가 없다. Windows는 named pipe DACL과 client token
+검증 adapter가 필요하고, Android는 IPC와 별도로 Android Keystore credential adapter가 필요하다.
+macOS도 Unix IPC layer는 재사용하지만 현재 `GuardedOsSecretStore`가 macOS를 지원하지 않으므로
+Keychain adapter가 추가되기 전에는 전체 native provisioning resource가 활성화되지 않는다.
 
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
@@ -284,8 +304,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 10. 완료: active identity와 lazy token store를 별도 composition root에서 `AppState`에 조립
 11. 완료: bounded blocking worker 기반 lazy local token authentication runtime
 12. 완료: token을 출력하지 않는 trusted local bootstrap command와 bounded session handoff contract
-13. 다음: protected IPC, handoff exchange/cookie와 local-only challenge API 조립
-14. 이후: authenticated approval을 key lifecycle service에 연결
+13. 완료: native session pair composition과 Unix private socket/peer UID handoff primitive
+14. 다음: IPC accept lifecycle, handoff exchange/cookie와 local-only challenge API 조립
+15. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
 
 ## 중간 리팩터링 점검
 
@@ -296,8 +317,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 완료: challenge service와 bounded blocking runtime을 composition root에 추가
 - 완료: 명시적 trusted command만 credential bootstrap을 실행하고 secret 없는 receipt를 반환
 - 완료: native issuer와 HTTP gateway 권한을 분리한 one-time session handoff application contract
-- 제외: public API 노출, HTTP-triggered credential 생성, IPC/browser transport, Vault rebind, key
-  provisioning 동작 변경
+- 완료: Unix private directory/socket permission, owner/peer UID와 fixed binary frame adapter
+- 제외: public API 노출, HTTP-triggered credential 생성, IPC accept daemon/browser launch, Windows named
+  pipe, Android Keystore, Vault rebind, key provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.

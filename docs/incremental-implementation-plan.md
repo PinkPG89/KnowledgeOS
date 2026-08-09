@@ -107,8 +107,16 @@
   bearer와 domain-separated SHA-256 digest를 사용한다. handoff는 single-use이며 session은 bounded
   in-memory registry에서 만료·logout 시 제거된다. secret-bearing 타입은 `Debug`, `Clone`, serialization을
   구현하지 않고 `Zeroizing`으로 반환한다.
-- 다음 구현 단위는 protected local IPC transport와 handoff exchange endpoint, `HttpOnly` session cookie를
-  조립한 뒤 challenge/provisioning API와 lifecycle service를 연결하는 것이다.
+- Session pair를 `NativeProvisioningResources`에 active `VaultId` 기준으로 조립했다. HTTP에 제공할 수
+  있는 accessor는 발급 권한이 없는 gateway뿐이며 issuer는 private IPC server 내부로만 이동한다.
+  기본값은 handoff TTL 30초·pending 8개, session TTL 15분·active 8개다.
+- Unix 계열 private IPC adapter를 추가했다. canonical state root 아래 `native-ipc/`는 `0700`, socket은
+  `0600`을 강제하고 directory/socket owner 일치와 Tokio `peer_cred()` UID를 검증한 뒤에만 handoff를
+  발급한다. 응답은 secret 문자열/JSON을 만들지 않는 고정 41-byte binary frame이며 drop 시 생성한
+  socket inode가 그대로일 때만 제거한다. 기존 endpoint는 stale 여부를 추측해 자동 삭제하지 않는다.
+- 다음 구현 단위는 Unix IPC accept loop의 startup/shutdown lifecycle과 handoff exchange endpoint,
+  `HttpOnly` session cookie를 조립하는 것이다. Windows named pipe ACL adapter와 Android Keystore
+  adapter는 같은 application contract의 별도 platform 단위로 진행한다.
 
 ## 실행 원칙
 

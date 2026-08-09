@@ -57,6 +57,10 @@ pub mod guarded_os_keyring_store;
 /// 별도 OS credential namespace에서 local provisioning authentication token을 bootstrap합니다.
 pub mod local_provisioning_token_store;
 
+/// Unix 계열 native launcher에 one-time session handoff를 전달하는 private IPC adapter입니다.
+#[cfg(unix)]
+pub mod local_session_handoff_ipc;
+
 /// OS CSPRNG에서 zeroizing 256-bit key material을 생성합니다.
 pub mod os_random_key_generator;
 

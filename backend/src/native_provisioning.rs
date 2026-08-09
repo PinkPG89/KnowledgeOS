@@ -1,14 +1,24 @@
 use std::{fmt, path::Path};
 
+#[cfg(unix)]
+use std::path::PathBuf;
+
 use thiserror::Error;
 use time::Duration;
 
 use crate::{
-    application::local_provisioning_bootstrap::TrustedLocalProvisioningBootstrap,
+    application::{
+        local_provisioning_bootstrap::TrustedLocalProvisioningBootstrap,
+        local_session_handoff::{
+            LocalSessionGateway, LocalSessionHandoffConfigurationError,
+            TrustedLocalSessionHandoffIssuer, local_session_handoff_pair,
+        },
+    },
     domain::knowledge_object::identity::{KeyId, VaultId},
     infrastructure::{
         guarded_os_keyring_store::GuardedOsSecretStoreError,
         local_provisioning_token_store::LocalProvisioningTokenStore,
+        os_random_challenge_generator::OsRandomChallengeGenerator,
         vault::VaultRoot,
         vault_identity_store::{ActiveVaultIdentity, VaultIdentityStore, VaultIdentityStoreError},
     },
@@ -20,6 +30,14 @@ use crate::{
 const DEFAULT_BLOCKING_LIMIT: usize = 2;
 const DEFAULT_CHALLENGE_TTL: Duration = Duration::minutes(2);
 const DEFAULT_MAX_OUTSTANDING_CHALLENGES: usize = 32;
+const DEFAULT_HANDOFF_TTL: Duration = Duration::seconds(30);
+const DEFAULT_SESSION_TTL: Duration = Duration::minutes(15);
+const DEFAULT_MAX_PENDING_HANDOFFS: usize = 8;
+const DEFAULT_MAX_LOCAL_SESSIONS: usize = 8;
+
+pub type OsTrustedLocalSessionHandoffIssuer =
+    TrustedLocalSessionHandoffIssuer<OsRandomChallengeGenerator>;
+pub type OsLocalSessionGateway = LocalSessionGateway<OsRandomChallengeGenerator>;
 
 /// Native provisioning에 필요한 durable identity와 lazy credential adapter를 조립합니다.
 ///
@@ -27,10 +45,14 @@ const DEFAULT_MAX_OUTSTANDING_CHALLENGES: usize = 32;
 /// provisioning은 수행하지 않습니다.
 #[derive(Clone)]
 pub struct NativeProvisioningResources {
+    #[cfg(unix)]
+    state_root: PathBuf,
     identity: ActiveVaultIdentity,
     token_store: LocalProvisioningTokenStore,
     trusted_bootstrap: TrustedLocalProvisioningBootstrap<LocalProvisioningTokenStore>,
     runtime: OsNativeProvisioningRuntime,
+    trusted_session_issuer: OsTrustedLocalSessionHandoffIssuer,
+    session_gateway: OsLocalSessionGateway,
 }
 
 impl NativeProvisioningResources {
@@ -54,7 +76,7 @@ impl NativeProvisioningResources {
         let runtime = OsNativeProvisioningRuntime::new(
             identity.vault_id(),
             token_store.clone(),
-            crate::infrastructure::os_random_challenge_generator::OsRandomChallengeGenerator,
+            OsRandomChallengeGenerator,
             DEFAULT_BLOCKING_LIMIT,
             DEFAULT_CHALLENGE_TTL,
             DEFAULT_MAX_OUTSTANDING_CHALLENGES,
@@ -64,11 +86,23 @@ impl NativeProvisioningResources {
             token_store.clone(),
             DEFAULT_BLOCKING_LIMIT,
         )?;
+        let (trusted_session_issuer, session_gateway) = local_session_handoff_pair(
+            identity.vault_id(),
+            OsRandomChallengeGenerator,
+            DEFAULT_HANDOFF_TTL,
+            DEFAULT_SESSION_TTL,
+            DEFAULT_MAX_PENDING_HANDOFFS,
+            DEFAULT_MAX_LOCAL_SESSIONS,
+        )?;
         Ok(Self {
+            #[cfg(unix)]
+            state_root: identity_store.state_root().to_path_buf(),
             identity,
             token_store,
             trusted_bootstrap,
             runtime,
+            trusted_session_issuer,
+            session_gateway,
         })
     }
 
@@ -99,6 +133,32 @@ impl NativeProvisioningResources {
     pub const fn runtime(&self) -> &OsNativeProvisioningRuntime {
         &self.runtime
     }
+
+    /// HTTP adapter가 handoff 교환과 session 인증에 사용할 수 있는 제한된 facade입니다.
+    #[must_use]
+    pub const fn session_gateway(&self) -> &OsLocalSessionGateway {
+        &self.session_gateway
+    }
+
+    /// Unix 계열 private IPC listener를 active Vault와 canonical state root에 결합합니다.
+    ///
+    /// # Errors
+    ///
+    /// IPC directory/socket이 private하지 않거나 기존 endpoint와 충돌하면 fail-closed합니다.
+    #[cfg(unix)]
+    pub fn bind_local_session_ipc(
+        &self,
+    ) -> Result<
+        crate::infrastructure::local_session_handoff_ipc::UnixLocalSessionHandoffServer<
+            OsRandomChallengeGenerator,
+        >,
+        crate::infrastructure::local_session_handoff_ipc::UnixLocalSessionHandoffBindError,
+    > {
+        crate::infrastructure::local_session_handoff_ipc::UnixLocalSessionHandoffServer::bind(
+            &self.state_root,
+            self.trusted_session_issuer.clone(),
+        )
+    }
 }
 
 impl fmt::Debug for NativeProvisioningResources {
@@ -110,6 +170,8 @@ impl fmt::Debug for NativeProvisioningResources {
             .field("credential", &"[LAZY; REDACTED]")
             .field("trusted_bootstrap", &self.trusted_bootstrap)
             .field("runtime", &self.runtime)
+            .field("session_gateway", &self.session_gateway)
+            .field("trusted_session_issuer", &"[PRIVATE IPC ONLY]")
             .finish_non_exhaustive()
     }
 }
@@ -124,6 +186,8 @@ pub enum NativeProvisioningResourcesError {
     Runtime(#[from] NativeProvisioningRuntimeConfigurationError),
     #[error("native provisioning bootstrap configuration is invalid")]
     Bootstrap(#[from] crate::application::local_provisioning_bootstrap::TrustedLocalProvisioningBootstrapConfigurationError),
+    #[error("native local session configuration is invalid")]
+    Session(#[from] LocalSessionHandoffConfigurationError),
 }
 
 #[cfg(test)]
@@ -164,6 +228,14 @@ mod tests {
         assert_eq!(first.runtime().vault_id(), first.vault_id());
         assert_eq!(first.runtime().challenge_ttl(), Duration::minutes(2));
         assert_eq!(first.runtime().max_outstanding_challenges(), 32);
+        assert_eq!(first.session_gateway().vault_id(), first.vault_id());
+        assert_eq!(first.session_gateway().session_ttl(), Duration::minutes(15));
+        assert_eq!(first.session_gateway().max_sessions(), 8);
+        assert_eq!(
+            first.trusted_session_issuer.handoff_ttl(),
+            Duration::seconds(30)
+        );
+        assert_eq!(first.trusted_session_issuer.max_pending_handoffs(), 8);
         let debug = format!("{first:?}");
         assert!(debug.contains("[LAZY; REDACTED]"));
         assert!(!debug.contains("io.knowledgeos.local-provisioning"));
