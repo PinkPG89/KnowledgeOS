@@ -91,8 +91,13 @@
   `AppState::native_provisioning`에 주입한다. startup은 identity/lock file만 준비하고 OS credential은
   읽거나 생성하지 않는다. 준비 실패 시 native key 작업만 비활성화하고 Markdown 핵심 기능과 검색의
   기존 degraded startup 정책은 유지한다.
-- 다음 구현 단위는 bounded blocking worker에서 token을 지연 로드하고 인증하는 runtime이다. 이후
-  local-only challenge/provisioning API와 lifecycle service를 연결한다.
+- `NativeProvisioningRuntime`은 최대 2개의 bounded blocking permit에서 기존 32-byte token만 지연
+  로드한다. async request 취소 후에도 실제 blocking 작업이 끝날 때까지 permit을 유지하며, 성공한
+  authenticator만 process 수명 동안 한 번 cache한다. runtime은 active `VaultId`에 결합되어 caller가
+  action/purpose만 선택할 수 있고 challenge TTL 2분, 최대 32개를 적용한다. token이 없으면 생성하지
+  않아 unauthenticated 요청이 credential bootstrap을 유발할 수 없다.
+- 다음 구현 단위는 token 원문을 terminal/log에 출력하지 않는 trusted local bootstrap command와
+  local UI/API session handoff 설계다. 이후 challenge/provisioning API와 lifecycle service를 연결한다.
 
 ## 실행 원칙
 

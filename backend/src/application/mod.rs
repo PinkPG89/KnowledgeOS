@@ -12,5 +12,8 @@ pub mod key_provisioning_challenge;
 /// native key 변경 전에 소비해야 하는 명시적 사용자 승인 contract입니다.
 pub mod key_provisioning_approval;
 
+/// Local provisioning authentication token의 blocking read port입니다.
+pub mod local_provisioning_token;
+
 /// 검색 근거에 scope와 민감정보 policy를 적용해 context를 조립합니다.
 pub mod retrieval_service;

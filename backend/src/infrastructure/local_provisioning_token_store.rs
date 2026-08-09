@@ -4,7 +4,10 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::{
-    application::key_lifecycle_service::KeyMaterialGenerator,
+    application::{
+        key_lifecycle_service::KeyMaterialGenerator,
+        local_provisioning_token::LocalProvisioningTokenSource,
+    },
     domain::knowledge_object::identity::{KeyId, VaultId},
 };
 
@@ -67,7 +70,7 @@ impl LocalProvisioningTokenStore {
     where
         G: KeyMaterialGenerator,
     {
-        match self.secure_store.read(self.vault_id, self.token_id) {
+        match self.load() {
             Ok(existing) => return Ok(existing),
             Err(GuardedOsSecretStoreError::MissingKey) => {}
             Err(source) => return Err(LocalProvisioningTokenStoreError::Read(source)),
@@ -107,6 +110,14 @@ impl LocalProvisioningTokenStore {
             token_id,
             secure_store,
         })
+    }
+}
+
+impl LocalProvisioningTokenSource for LocalProvisioningTokenStore {
+    type Error = GuardedOsSecretStoreError;
+
+    fn load(&self) -> Result<Zeroizing<[u8; 32]>, Self::Error> {
+        self.secure_store.read(self.vault_id, self.token_id)
     }
 }
 

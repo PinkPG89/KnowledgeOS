@@ -139,6 +139,19 @@ identity/state root가 손상되거나 플랫폼 credential adapter를 준비할
 정책은 유지한다. 이 상태에서는 key 작업 endpoint가 service unavailable로 fail-closed해야 하며
 startup이 token이나 Vault key를 자동 생성해서는 안 된다.
 
+`NativeProvisioningRuntime`은 token source의 blocking read를 최대 2개 permit의
+`BoundedBlockingExecutor`에서 수행한다. permit은 blocking closure가 소유하므로 async request가
+취소되어도 실제 OS 작업이 끝나기 전에 슬롯이 반환되지 않는다. token은 정확히 32-byte
+`Zeroizing` 값만 받고, 성공적으로 읽은 뒤 challenge authenticator를 process 수명 동안 `OnceCell`에
+한 번만 초기화한다. token source 오류는 cache하지 않으므로 trusted bootstrap이 나중에 완료되면
+재시도할 수 있다.
+
+runtime은 active `VaultId`에 생성 시점부터 결합된다. challenge 발급 caller는 action과 purpose만
+선택하며 `VaultId`를 전달할 수 없다. 기본 challenge TTL은 2분, outstanding capacity는 32개다.
+runtime은 token이 없을 때 생성하지 않고 인증 실패로 종료하므로 unauthenticated HTTP 요청이
+credential 생성을 유발할 수 없다. challenge 발급·소비와 token source 오류는 secret/platform
+세부정보를 public error 문자열에 포함하지 않는다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -232,8 +245,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 8. 완료: canonical Vault binding을 검증하는 durable active Vault identity store
 9. 완료: 별도 OS credential namespace의 create-only local authentication token bootstrap
 10. 완료: active identity와 lazy token store를 별도 composition root에서 `AppState`에 조립
-11. 다음: bounded blocking worker 기반 local token authentication runtime
-12. 이후: local-only challenge/provisioning API와 lifecycle service 조립
+11. 완료: bounded blocking worker 기반 lazy local token authentication runtime
+12. 다음: token을 출력하지 않는 trusted local bootstrap command와 session handoff 설계
+13. 이후: local-only challenge/provisioning API와 lifecycle service 조립
 
 ## 중간 리팩터링 점검
 
@@ -241,7 +255,7 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 유지: public `SecureKeyStore` contract, service namespace, account locator, error 동작
 - 후속: 여러 SQLite/identity adapter에 반복된 state-root·symlink·private-file guard 공통화
 - 완료: active identity와 token store composition root를 `AppState` 구현에서 분리
-- 후속: challenge service와 blocking runtime을 composition root에 추가
+- 완료: challenge service와 bounded blocking runtime을 composition root에 추가
 - 제외: API 노출, 실제 credential 생성, Vault rebind, key provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
