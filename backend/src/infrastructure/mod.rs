@@ -42,6 +42,9 @@ pub mod object_index_retrieval_source;
 /// Vault key의 non-secret lifecycle metadata와 active pointer를 저장하는 adapter입니다.
 pub mod key_metadata_store;
 
+/// active Vault의 stable identity와 local token locator를 durable하게 저장합니다.
+pub mod vault_identity_store;
+
 /// 보호 payload codec과 secure key provider가 공유하는 infrastructure 경계입니다.
 pub mod protected_payload;
 
@@ -50,6 +53,9 @@ pub mod os_keyring;
 
 /// `KnowledgeOS` 프로세스 간 file lock으로 keyring write를 직렬화하는 create-only adapter입니다.
 pub mod guarded_os_keyring_store;
+
+/// 별도 OS credential namespace에서 local provisioning authentication token을 bootstrap합니다.
+pub mod local_provisioning_token_store;
 
 /// OS CSPRNG에서 zeroizing 256-bit key material을 생성합니다.
 pub mod os_random_key_generator;

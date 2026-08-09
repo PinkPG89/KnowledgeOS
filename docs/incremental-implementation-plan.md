@@ -76,10 +76,17 @@
   `KeyProvisioningChallengeService`를 추가했다. OS CSPRNG 256-bit challenge ID는 action, 전체
   `VaultId`, purpose에 server-side로 바인딩되며 TTL/capacity 제한과 consume-before-verify 정책으로
   성공·오입력·만료 뒤 재사용을 차단한다. 서비스 재시작 시 outstanding challenge는 복구하지 않는다.
-- 아직 active Vault의 stable `VaultId`와 local authentication token bootstrap이 없으므로 HTTP route는
-  노출하지 않았다. 다음 구현 단위는 이 두 identity를 state root에 안전하게 연결하는 bootstrap이다.
-  이후 local-only API에서 blocking keyring 작업을 bounded blocking worker로 실행하며 startup에는
-  자동 provisioning을 연결하지 않는다.
+- state root에 non-secret `VaultId`와 provisioning token locator를 create-only JSON record로 보존하는
+  `VaultIdentityStore`를 추가했다. canonical Vault path의 domain-separated digest binding을 검증해
+  다른 Vault가 같은 state root와 secure namespace를 재사용하지 못하게 하고, 손상·schema 불일치·
+  symlink를 자동 교체하지 않는다. 실제 Vault 이동은 ID 재생성이 아니라 별도 승인 rebind가 필요하다.
+- local authentication token은 평문 파일이 아니라 Vault key와 분리된
+  `io.knowledgeos.local-provisioning` OS credential service에 저장한다. guarded cross-process lock,
+  create-only preflight, OS CSPRNG, read-back 검증을 재사용하며 경쟁 bootstrap은 하나의 token으로
+  수렴한다. 생성자는 credential에 접근하지 않고 명시적 `load_or_create`에서만 읽기·쓰기를 수행한다.
+- 다음 구현 단위는 identity와 token store를 `AppState`에 조립하는 작업이다. credential write는
+  startup이 아니라 최초 인증 설정 또는 local provisioning 흐름까지 지연한다. 이후 local-only API의
+  blocking keyring 작업을 bounded blocking worker로 실행한다.
 
 ## 실행 원칙
 

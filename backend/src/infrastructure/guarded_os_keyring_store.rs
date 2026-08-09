@@ -28,6 +28,7 @@ const KEY_BYTES: usize = 32;
 #[derive(Clone)]
 pub struct GuardedOsKeyringStore {
     vault_id: VaultId,
+    service_name: &'static str,
     lock_path: PathBuf,
     backend: Arc<dyn CredentialBackend>,
 }
@@ -45,6 +46,14 @@ impl GuardedOsKeyringStore {
         vault_id: VaultId,
         state_root: impl AsRef<Path>,
     ) -> Result<Self, GuardedOsKeyringStoreError> {
+        Self::for_service(vault_id, state_root, SERVICE_NAME)
+    }
+
+    pub(crate) fn for_service(
+        vault_id: VaultId,
+        state_root: impl AsRef<Path>,
+        service_name: &'static str,
+    ) -> Result<Self, GuardedOsKeyringStoreError> {
         if !cfg!(any(target_os = "linux", target_os = "windows")) {
             return Err(GuardedOsKeyringStoreError::UnsupportedPlatform);
         }
@@ -53,6 +62,7 @@ impl GuardedOsKeyringStore {
         prepare_lock_file(&lock_path)?;
         Ok(Self {
             vault_id,
+            service_name,
             lock_path,
             backend: Arc::new(NativeCredentialBackend),
         })
@@ -74,7 +84,7 @@ impl GuardedOsKeyringStore {
 
     fn read_key(&self, key_id: KeyId) -> Result<Zeroizing<[u8; 32]>, GuardedOsKeyringStoreError> {
         let account = self.account_name(key_id);
-        let secret = self.backend.read_secret(SERVICE_NAME, &account)?;
+        let secret = self.backend.read_secret(self.service_name, &account)?;
         if secret.len() != KEY_BYTES {
             return Err(GuardedOsKeyringStoreError::InvalidStoredKeyLength {
                 actual: secret.len(),
@@ -96,6 +106,25 @@ impl GuardedOsKeyringStore {
         prepare_lock_file(&lock_path)?;
         Ok(Self {
             vault_id,
+            service_name: SERVICE_NAME,
+            lock_path,
+            backend,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_service_and_backend(
+        vault_id: VaultId,
+        state_root: impl AsRef<Path>,
+        service_name: &'static str,
+        backend: Arc<dyn CredentialBackend>,
+    ) -> Result<Self, GuardedOsKeyringStoreError> {
+        let state_root = prepare_state_root(state_root.as_ref())?;
+        let lock_path = state_root.join(LOCK_FILE_NAME);
+        prepare_lock_file(&lock_path)?;
+        Ok(Self {
+            vault_id,
+            service_name,
             lock_path,
             backend,
         })
@@ -107,6 +136,7 @@ impl fmt::Debug for GuardedOsKeyringStore {
         formatter
             .debug_struct("GuardedOsKeyringStore")
             .field("vault_id", &self.vault_id)
+            .field("service_name", &self.service_name)
             .field("lock_path", &self.lock_path)
             .field("backend", &"<redacted>")
             .finish()
@@ -135,13 +165,13 @@ impl SecureKeyStore for GuardedOsKeyringStore {
         })?;
 
         let account = self.account_name(key_id);
-        match self.backend.read_secret(SERVICE_NAME, &account) {
+        match self.backend.read_secret(self.service_name, &account) {
             Ok(_) => return Err(GuardedOsKeyringStoreError::KeyAlreadyExists(key_id)),
             Err(GuardedOsKeyringStoreError::MissingKey) => {}
             Err(error) => return Err(error),
         }
         self.backend
-            .write_secret(SERVICE_NAME, &account, material)?;
+            .write_secret(self.service_name, &account, material)?;
         let verified = self.read_key(key_id)?;
         if verified.as_ref() != material {
             return Err(GuardedOsKeyringStoreError::WriteVerificationMismatch(
@@ -166,7 +196,7 @@ impl SecureKeyStore for GuardedOsKeyringStore {
     }
 }
 
-trait CredentialBackend: Send + Sync {
+pub(super) trait CredentialBackend: Send + Sync {
     fn read_secret(
         &self,
         service: &str,

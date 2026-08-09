@@ -97,11 +97,28 @@ confirmation request에 서버 메모리 안에서 바인딩된다. challenge는
 제한되며 confirmation 검증 전에 제거되므로 성공, 오입력, 만료 뒤 모두 재사용할 수 없다. 프로세스가
 재시작되면 outstanding challenge가 모두 사라지는 동작은 의도된 fail-closed 정책이다.
 
-아직 HTTP route와 authentication token bootstrap은 추가하지 않았다. token을 URL/query, log 또는
-일반 Vault 파일로 전달하지 않으며 local-only transport와 Unix `0600` token file 같은 안전한 배포
-경계를 먼저 확정해야 한다. 또한 현재 `AppState`에는 stable active `VaultId`가 없으므로 client가
-임의의 Vault ID를 요청하는 endpoint를 만들지 않는다. 다음 조립 단계에서 state root에 durable
-Vault identity를 연결한 뒤 서버가 request의 Vault ID를 강제해야 한다.
+`VaultIdentityStore`는 state root의 `vault-identity.json`에 stable `VaultId`와 local provisioning
+token locator인 `KeyId`만 저장한다. secret은 포함하지 않는다. record와 전용 lock은 create-only,
+cross-process file lock, symlink/regular-file 검사, schema/size 제한을 적용하고 Unix에서 `0600`으로
+생성한다. 손상된 record는 자동 교체하지 않는다.
+
+identity record에는 canonical Vault path 원문 대신 domain-separated SHA-256 binding을 보존한다.
+같은 state root를 다른 Vault에 잘못 연결하면 fail-closed하여 기존 key/token namespace가 다른 원본에
+사용되는 것을 막는다. 대신 Vault root를 실제로 이동하거나 이름을 변경하면 명시적인 rebind 절차가
+필요하다. rebind는 `VaultId`를 바꾸는 작업이 아니며, 이전·이후 경로와 사용자 승인을 검증해 binding만
+갱신하는 별도 후속 기능으로 둔다.
+
+`LocalProvisioningTokenStore`는 token을 평문 파일에 저장하지 않고
+`io.knowledgeos.local-provisioning` OS credential service에 정확히 32-byte로 저장한다. Vault
+encryption key의 `io.knowledgeos.secure-vault`와 namespace를 분리한다. identity record의
+`(VaultId, token KeyId)`를 locator로 사용하며 기존 guarded cross-process lock 안에서 missing일 때만
+OS CSPRNG token을 생성하고 write/read-back 검증한다. 경쟁 프로세스가 먼저 생성하면 overwrite하지
+않고 그 값을 다시 읽어 동일 token으로 수렴한다. 현재 테스트는 fake credential backend만 사용해
+실제 OS credential을 변경하지 않는다.
+
+아직 이 bootstrap을 startup이나 HTTP route에 연결하지 않았다. token은 URL/query/log에 전달하지
+않고 local API의 authorization header에서만 받아야 한다. 다음 조립 단계에서 `AppState`가 서버가
+선택한 active `VaultId`를 강제하고, client가 Vault ID나 token locator를 임의 지정하지 못하게 한다.
 
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
@@ -193,8 +210,10 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 5. 완료: OS CSPRNG와 single-use 명시 승인 capability
 6. 완료: canonical state root file lock 기반 cross-process guarded native secure store adapter
 7. 완료: authenticated bounded one-time challenge application service와 OS CSPRNG adapter
-8. 다음: durable active Vault identity와 local authentication token bootstrap
-9. 이후: local-only provisioning API, bounded blocking worker, lifecycle service 조립
+8. 완료: canonical Vault binding을 검증하는 durable active Vault identity store
+9. 완료: 별도 OS credential namespace의 create-only local authentication token bootstrap
+10. 다음: active identity와 token store를 `AppState`에 조립하되 credential write는 지연 실행
+11. 이후: local-only provisioning API, bounded blocking worker, lifecycle service 조립
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.
