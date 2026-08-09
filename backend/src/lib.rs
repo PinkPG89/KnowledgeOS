@@ -16,6 +16,7 @@ pub mod config;
 pub mod domain;
 pub mod error;
 pub mod infrastructure;
+pub mod native_provisioning;
 pub mod state;
 
 use axum::Router;

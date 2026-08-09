@@ -87,9 +87,12 @@
 - 중간 리팩터링으로 generic `GuardedOsSecretStore` core와 Vault key용
   `GuardedOsKeyringStore` adapter를 분리했다. local token bootstrap은 더 이상 encryption key용
   `SecureKeyStore` application port를 사용하지 않으며 public key adapter contract와 동작은 유지한다.
-- 다음 구현 단위는 identity와 token store를 `AppState`에 조립하는 작업이다. credential write는
-  startup이 아니라 최초 인증 설정 또는 local provisioning 흐름까지 지연한다. 이후 local-only API의
-  blocking keyring 작업을 bounded blocking worker로 실행한다.
+- `NativeProvisioningResources` composition root가 active identity와 lazy token store를 조립해
+  `AppState::native_provisioning`에 주입한다. startup은 identity/lock file만 준비하고 OS credential은
+  읽거나 생성하지 않는다. 준비 실패 시 native key 작업만 비활성화하고 Markdown 핵심 기능과 검색의
+  기존 degraded startup 정책은 유지한다.
+- 다음 구현 단위는 bounded blocking worker에서 token을 지연 로드하고 인증하는 runtime이다. 이후
+  local-only challenge/provisioning API와 lifecycle service를 연결한다.
 
 ## 실행 원칙
 

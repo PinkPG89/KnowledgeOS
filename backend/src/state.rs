@@ -9,6 +9,7 @@ use crate::{
         tree::TreeReader,
         vault::{VaultError, VaultRoot},
     },
+    native_provisioning::NativeProvisioningResources,
 };
 
 /// 모든 HTTP API 라우터 핸들러가 안전하게 공유하여 접근하는 검증 완료된 전역 애플리케이션 상태(AppState) 구조체입니다.
@@ -32,6 +33,8 @@ pub struct AppState {
     pub tree_reader: TreeReader,
     /// 장애 시 Markdown CRUD와 분리되는 재생성 가능한 검색 projection
     pub search_index: Option<SearchIndex>,
+    /// 준비 실패가 Markdown 핵심 기능을 중단시키지 않는 native provisioning resource
+    pub native_provisioning: Option<NativeProvisioningResources>,
 }
 
 impl AppState {
@@ -49,6 +52,23 @@ impl AppState {
     pub fn initialize(config: AppConfig) -> Result<Self, VaultError> {
         // VaultRoot를 개방하여 물리 경로를 획득하고 내부 검증을 진행합니다.
         let vault = VaultRoot::open(&config.knowledge_root)?;
+        let native_provisioning =
+            match NativeProvisioningResources::prepare(&config.state_root, &vault) {
+                Ok(resources) => {
+                    tracing::info!(
+                        vault_id = %resources.vault_id(),
+                        "native provisioning resources prepared without credential access"
+                    );
+                    Some(resources)
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "native provisioning unavailable; continuing without native key operations"
+                    );
+                    None
+                }
+            };
         let markdown_reader = MarkdownReader::new(vault.clone(), config.max_markdown_bytes);
         let raw_markdown_writer = MarkdownWriter::new(vault.clone(), config.max_markdown_bytes);
         let tree_reader = TreeReader::new(vault.clone());
@@ -115,6 +135,7 @@ impl AppState {
             markdown_writer,
             tree_reader,
             search_index,
+            native_provisioning,
         })
     }
 }
