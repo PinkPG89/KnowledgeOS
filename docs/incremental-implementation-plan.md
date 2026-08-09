@@ -72,8 +72,14 @@
   안에서 존재 확인, write, read-back 검증을 수행한다. 같은 state root를 사용하는 KnowledgeOS
   프로세스 간에는 동일 key write가 하나만 성공하고 기존 key는 overwrite backend에 전달되지
   않는다. 외부 credential editor와 서로 다른 state root는 advisory lock의 보호 범위 밖이다.
-- 다음 구현 단위는 authenticated server-side one-time challenge를 사용하는 local command/API다.
-  blocking keyring 작업은 bounded blocking worker에서 실행하고 startup에는 자동 연결하지 않는다.
+- 최소 256-bit local authentication token의 digest만 보관하고 발급·소비 양쪽을 인증하는
+  `KeyProvisioningChallengeService`를 추가했다. OS CSPRNG 256-bit challenge ID는 action, 전체
+  `VaultId`, purpose에 server-side로 바인딩되며 TTL/capacity 제한과 consume-before-verify 정책으로
+  성공·오입력·만료 뒤 재사용을 차단한다. 서비스 재시작 시 outstanding challenge는 복구하지 않는다.
+- 아직 active Vault의 stable `VaultId`와 local authentication token bootstrap이 없으므로 HTTP route는
+  노출하지 않았다. 다음 구현 단위는 이 두 identity를 state root에 안전하게 연결하는 bootstrap이다.
+  이후 local-only API에서 blocking keyring 작업을 bounded blocking worker로 실행하며 startup에는
+  자동 provisioning을 연결하지 않는다.
 
 ## 실행 원칙
 

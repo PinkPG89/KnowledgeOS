@@ -89,6 +89,20 @@ advisory lock에 참여하지 않으므로 보호 범위 밖이다. local comman
 준비하고 credential read/write는 수행하지 않으며, lifecycle service도 아직 startup/API에 연결하지
 않았다.
 
+`KeyProvisioningChallengeService`는 local provisioning adapter가 사용할 인증·승인 경계를 제공한다.
+최소 256-bit authentication token의 원문은 보관하지 않고 domain-separated SHA-256 digest만 유지하며,
+발급과 소비 요청 모두 constant-time 검증으로 생성한 non-clone authentication capability를 요구한다.
+challenge ID는 OS CSPRNG가 만든 256-bit 값이고 action, 전체 `VaultId`, purpose가 포함된 exact
+confirmation request에 서버 메모리 안에서 바인딩된다. challenge는 TTL과 최대 outstanding 수가
+제한되며 confirmation 검증 전에 제거되므로 성공, 오입력, 만료 뒤 모두 재사용할 수 없다. 프로세스가
+재시작되면 outstanding challenge가 모두 사라지는 동작은 의도된 fail-closed 정책이다.
+
+아직 HTTP route와 authentication token bootstrap은 추가하지 않았다. token을 URL/query, log 또는
+일반 Vault 파일로 전달하지 않으며 local-only transport와 Unix `0600` token file 같은 안전한 배포
+경계를 먼저 확정해야 한다. 또한 현재 `AppState`에는 stable active `VaultId`가 없으므로 client가
+임의의 Vault ID를 요청하는 endpoint를 만들지 않는다. 다음 조립 단계에서 state root에 durable
+Vault identity를 연결한 뒤 서버가 request의 Vault ID를 강제해야 한다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -176,9 +190,11 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 2. 완료: key metadata와 active pointer를 원자적으로 관리하는 SQLite non-secret metadata store
 3. 완료: fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
 4. 완료: read-back/insert/publish/retirement fault injection과 concurrent rotation test
-5. 부분 완료: OS CSPRNG와 single-use 명시 승인 capability; startup/API에는 미연결
+5. 완료: OS CSPRNG와 single-use 명시 승인 capability
 6. 완료: canonical state root file lock 기반 cross-process guarded native secure store adapter
-7. 다음: authenticated one-time challenge를 사용하는 local provisioning command/API
+7. 완료: authenticated bounded one-time challenge application service와 OS CSPRNG adapter
+8. 다음: durable active Vault identity와 local authentication token bootstrap
+9. 이후: local-only provisioning API, bounded blocking worker, lifecycle service 조립
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.

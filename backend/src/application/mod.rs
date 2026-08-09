@@ -6,6 +6,9 @@ pub mod indexed_markdown_writer;
 /// secure key 생성·검증과 metadata publish/rotation을 조립합니다.
 pub mod key_lifecycle_service;
 
+/// 인증된 local caller에게 단발성 native key 작업 승인을 발급합니다.
+pub mod key_provisioning_challenge;
+
 /// native key 변경 전에 소비해야 하는 명시적 사용자 승인 contract입니다.
 pub mod key_provisioning_approval;
 
