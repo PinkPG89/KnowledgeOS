@@ -12,6 +12,12 @@ pub mod key_provisioning_challenge;
 /// native key 변경 전에 소비해야 하는 명시적 사용자 승인 contract입니다.
 pub mod key_provisioning_approval;
 
+/// 장기 token과 분리된 one-time native-to-browser session handoff를 관리합니다.
+pub mod local_session_handoff;
+
+/// Trusted native 경로에서 secret 반환 없이 local provisioning credential을 초기화합니다.
+pub mod local_provisioning_bootstrap;
+
 /// Local provisioning authentication token의 blocking read port입니다.
 pub mod local_provisioning_token;
 

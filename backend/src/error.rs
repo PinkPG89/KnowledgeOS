@@ -27,6 +27,14 @@ pub enum AppError {
     #[error("Markdown size limit must be greater than zero")]
     ZeroMaxMarkdownBytes,
 
+    /// 실행 파일에 지원하지 않는 command 또는 추가 인자가 전달됐습니다.
+    #[error("unsupported KnowledgeOS command")]
+    UnsupportedCommand,
+
+    /// Trusted local credential bootstrap의 platform 세부정보를 노출하지 않는 최상위 오류입니다.
+    #[error("local provisioning credential bootstrap is unavailable")]
+    LocalProvisioningBootstrapUnavailable,
+
     /// 파일 읽기/쓰기, 네트워크 연결 등의 입출력(I/O) 과정에서 문제가 발생했을 때의 에러입니다.
     #[error("I/O operation failed: {0}")]
     Io(#[from] io::Error),

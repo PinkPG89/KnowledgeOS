@@ -152,6 +152,43 @@ runtime은 token이 없을 때 생성하지 않고 인증 실패로 종료하므
 credential 생성을 유발할 수 없다. challenge 발급·소비와 token source 오류는 secret/platform
 세부정보를 public error 문자열에 포함하지 않는다.
 
+Trusted native bootstrap은 `knowledgeos-backend bootstrap-local-auth`라는 별도 실행 mode로만
+진입한다. exact command 외의 인자와 추가 인자를 모두 거부하므로 장기 token을 command line으로 받을
+경로가 없다. active Vault identity와 `LocalProvisioningTokenStore`를 조립한 뒤 create-only
+`ensure_initialized`를 bounded blocking worker에서 실행하며, application service는 token 대신
+non-secret `VaultId` receipt만 반환한다. 완료 log에도 token, locator, platform error chain을 기록하지
+않는다. 일반 server mode는 기존대로 credential을 생성하지 않는다.
+
+Browser/PWA에는 이 장기 token을 전달하지 않는다. `LocalSessionHandoff`는 다음 두 authority를 타입으로
+분리한다.
+
+- `TrustedLocalSessionHandoffIssuer`: native launcher 또는 보호된 local IPC adapter만 소유하며 짧은
+  수명의 one-time handoff를 발급한다.
+- `LocalSessionGateway`: HTTP adapter가 handoff를 한 번 소비해 별도 session bearer로 교환하고,
+  server-side session을 인증·폐기한다. 이 facade에는 handoff 발급 기능이 없다.
+
+handoff와 session은 서로 다른 32-byte CSPRNG secret이며 각각 domain-separated SHA-256 digest만 bounded
+in-memory registry에 보관한다. raw secret 타입은 `Debug`, `Clone`, serialization을 구현하지 않고
+`Zeroizing`으로 소유권을 전달한다. handoff는 성공·만료 검증 실패 후 모두 재사용할 수 없고, session은
+process 재시작·만료·logout 시 무효화된다. 모든 capability는 server가 선택한 active `VaultId`에
+귀속된다.
+
+향후 transport adapter는 다음을 강제해야 한다.
+
+1. Handoff 발급은 filesystem socket/Windows named pipe 등 peer identity와 file ACL을 검증할 수 있는
+   local IPC에서만 허용한다. TCP loopback만으로 trusted caller를 판단하지 않는다.
+2. Native launcher가 browser를 열 때 handoff는 query가 아니라 URL fragment로 전달하고, UI는 즉시
+   `history.replaceState`로 제거한 후 동일 origin POST body에서 한 번만 교환한다. access log,
+   `Referer`, browser history, clipboard와 `localStorage`에 남기지 않는다.
+3. 교환 결과 session은 host-only `HttpOnly`, `SameSite=Strict`, 제한된 `Path`, 짧은 `Max-Age` cookie로
+   전달한다. HTTPS/PWA 배포에서는 `Secure`를 강제하고 state-changing endpoint는 `Origin` 검증을
+   추가한다.
+4. 기본 조립값은 handoff TTL 30초·pending 8개, session TTL 15분·active 8개로 시작하고 운영 telemetry
+   근거가 있을 때만 확장한다. raw secret 또는 digest를 log/metric label에 기록하지 않는다.
+
+현재 단계는 command와 application session boundary까지 구현했다. Protected IPC transport, browser
+launch, cookie/CSRF HTTP adapter는 아직 연결하지 않았으므로 server의 public route에는 변화가 없다.
+
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
 
@@ -246,8 +283,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 9. 완료: 별도 OS credential namespace의 create-only local authentication token bootstrap
 10. 완료: active identity와 lazy token store를 별도 composition root에서 `AppState`에 조립
 11. 완료: bounded blocking worker 기반 lazy local token authentication runtime
-12. 다음: token을 출력하지 않는 trusted local bootstrap command와 session handoff 설계
-13. 이후: local-only challenge/provisioning API와 lifecycle service 조립
+12. 완료: token을 출력하지 않는 trusted local bootstrap command와 bounded session handoff contract
+13. 다음: protected IPC, handoff exchange/cookie와 local-only challenge API 조립
+14. 이후: authenticated approval을 key lifecycle service에 연결
 
 ## 중간 리팩터링 점검
 
@@ -256,7 +294,10 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 후속: 여러 SQLite/identity adapter에 반복된 state-root·symlink·private-file guard 공통화
 - 완료: active identity와 token store composition root를 `AppState` 구현에서 분리
 - 완료: challenge service와 bounded blocking runtime을 composition root에 추가
-- 제외: API 노출, 실제 credential 생성, Vault rebind, key provisioning 동작 변경
+- 완료: 명시적 trusted command만 credential bootstrap을 실행하고 secret 없는 receipt를 반환
+- 완료: native issuer와 HTTP gateway 권한을 분리한 one-time session handoff application contract
+- 제외: public API 노출, HTTP-triggered credential 생성, IPC/browser transport, Vault rebind, key
+  provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.

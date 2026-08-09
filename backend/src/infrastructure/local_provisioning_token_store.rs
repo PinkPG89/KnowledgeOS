@@ -6,12 +6,14 @@ use zeroize::Zeroizing;
 use crate::{
     application::{
         key_lifecycle_service::KeyMaterialGenerator,
+        local_provisioning_bootstrap::LocalProvisioningTokenBootstrap,
         local_provisioning_token::LocalProvisioningTokenSource,
     },
     domain::knowledge_object::identity::{KeyId, VaultId},
 };
 
 use super::guarded_os_keyring_store::{GuardedOsSecretStore, GuardedOsSecretStoreError};
+use super::os_random_key_generator::OsRandomKeyGenerator;
 
 const SERVICE_NAME: &str = "io.knowledgeos.local-provisioning";
 
@@ -118,6 +120,17 @@ impl LocalProvisioningTokenSource for LocalProvisioningTokenStore {
 
     fn load(&self) -> Result<Zeroizing<[u8; 32]>, Self::Error> {
         self.secure_store.read(self.vault_id, self.token_id)
+    }
+}
+
+impl LocalProvisioningTokenBootstrap for LocalProvisioningTokenStore {
+    type Error =
+        LocalProvisioningTokenStoreError<<OsRandomKeyGenerator as KeyMaterialGenerator>::Error>;
+
+    fn ensure_initialized(&self) -> Result<(), Self::Error> {
+        let token = self.load_or_create(&OsRandomKeyGenerator)?;
+        drop(token);
+        Ok(())
     }
 }
 

@@ -1,8 +1,21 @@
+use std::{env, ffi::OsString};
+
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use knowledgeos_backend::{build_router, config::AppConfig, error::AppError};
+use knowledgeos_backend::{
+    build_router, config::AppConfig, error::AppError, infrastructure::vault::VaultRoot,
+    native_provisioning::NativeProvisioningResources,
+};
+
+const BOOTSTRAP_LOCAL_AUTH_COMMAND: &str = "bootstrap-local-auth";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RunMode {
+    Serve,
+    BootstrapLocalAuth,
+}
 
 /// `KnowledgeOS` 백엔드 서버의 메인 진입점(Entry Point)입니다.
 ///
@@ -11,12 +24,17 @@ use knowledgeos_backend::{build_router, config::AppConfig, error::AppError};
 /// 이 함수는 에러 발생 시 `Result` 타입의 에러(`AppError`)를 반환합니다.
 #[tokio::main]
 async fn main() -> Result<(), AppError> {
+    let run_mode = parse_run_mode(env::args_os().skip(1))?;
     // 1. 환경 변수로부터 서버 설정을 읽어옵니다. (기본값 설정 제공)
     // `?` 연산자는 에러 발생 시 즉시 에러를 반환(early return)하는 Rust의 문법입니다.
     let config = AppConfig::from_env()?;
 
     // 2. 디버깅 및 분석용 로깅(Tracing) 시스템을 초기화합니다.
     init_tracing(&config.log_filter)?;
+
+    if run_mode == RunMode::BootstrapLocalAuth {
+        return bootstrap_local_auth(&config).await;
+    }
 
     // `SocketAddr`는 Copy 타입이므로 설정 전체의 소유권을 옮기기 전에 값만 복사합니다.
     let bind_address = config.bind_address;
@@ -43,6 +61,36 @@ async fn main() -> Result<(), AppError> {
         .await?;
 
     // 에러 없이 정상 실행 및 종료되었음을 반환합니다.
+    Ok(())
+}
+
+fn parse_run_mode(arguments: impl IntoIterator<Item = OsString>) -> Result<RunMode, AppError> {
+    let mut arguments = arguments.into_iter();
+    match (arguments.next(), arguments.next()) {
+        (None, None) => Ok(RunMode::Serve),
+        (Some(command), None) if command == BOOTSTRAP_LOCAL_AUTH_COMMAND => {
+            Ok(RunMode::BootstrapLocalAuth)
+        }
+        _ => Err(AppError::UnsupportedCommand),
+    }
+}
+
+/// Active Vault의 local provisioning credential을 create-only로 준비합니다.
+///
+/// Token은 return value, stdout, tracing field 또는 process argument로 전달하지 않습니다.
+async fn bootstrap_local_auth(config: &AppConfig) -> Result<(), AppError> {
+    let vault = VaultRoot::open(&config.knowledge_root)?;
+    let resources = NativeProvisioningResources::prepare(&config.state_root, &vault)
+        .map_err(|_| AppError::LocalProvisioningBootstrapUnavailable)?;
+    let receipt = resources
+        .trusted_bootstrap()
+        .ensure_initialized()
+        .await
+        .map_err(|_| AppError::LocalProvisioningBootstrapUnavailable)?;
+    info!(
+        vault_id = %receipt.vault_id(),
+        "local provisioning credential initialized without secret output"
+    );
     Ok(())
 }
 
@@ -110,4 +158,28 @@ async fn shutdown_signal() {
 
     // 신호가 감지되면 종료 로그를 찍고 함수를 마쳐, 호출한 메인 함수가 우아하게 종료되도록 합니다.
     info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::{RunMode, parse_run_mode};
+
+    #[test]
+    fn defaults_to_server_and_accepts_only_exact_bootstrap_command() {
+        assert_eq!(parse_run_mode([]).expect("serve"), RunMode::Serve);
+        assert_eq!(
+            parse_run_mode([OsString::from("bootstrap-local-auth")]).expect("bootstrap"),
+            RunMode::BootstrapLocalAuth
+        );
+        assert!(parse_run_mode([OsString::from("unknown")]).is_err());
+        assert!(
+            parse_run_mode([
+                OsString::from("bootstrap-local-auth"),
+                OsString::from("unexpected-secret")
+            ])
+            .is_err()
+        );
+    }
 }

@@ -96,8 +96,19 @@
   authenticator만 process 수명 동안 한 번 cache한다. runtime은 active `VaultId`에 결합되어 caller가
   action/purpose만 선택할 수 있고 challenge TTL 2분, 최대 32개를 적용한다. token이 없으면 생성하지
   않아 unauthenticated 요청이 credential bootstrap을 유발할 수 없다.
-- 다음 구현 단위는 token 원문을 terminal/log에 출력하지 않는 trusted local bootstrap command와
-  local UI/API session handoff 설계다. 이후 challenge/provisioning API와 lifecycle service를 연결한다.
+- `knowledgeos-backend bootstrap-local-auth` trusted command를 추가했다. command는 추가 인자를 받지
+  않아 token을 process argument로 전달할 수 없고, active Vault에 결합된 credential을 최대 2개의
+  bounded blocking permit에서 create-only로 준비한다. 반환·stdout·tracing에는 token을 포함하지 않고
+  non-secret `VaultId` receipt만 남긴다. 일반 server startup과 unauthenticated HTTP request는 이
+  bootstrap port를 호출하지 않는다.
+- 장기 provisioning token을 browser에 전달하지 않는 `LocalSessionHandoff` application contract를
+  추가했다. protected native adapter만 `TrustedLocalSessionHandoffIssuer`를 소유하고 HTTP adapter에는
+  발급 기능이 없는 `LocalSessionGateway`만 제공한다. handoff와 session은 서로 다른 32-byte CSPRNG
+  bearer와 domain-separated SHA-256 digest를 사용한다. handoff는 single-use이며 session은 bounded
+  in-memory registry에서 만료·logout 시 제거된다. secret-bearing 타입은 `Debug`, `Clone`, serialization을
+  구현하지 않고 `Zeroizing`으로 반환한다.
+- 다음 구현 단위는 protected local IPC transport와 handoff exchange endpoint, `HttpOnly` session cookie를
+  조립한 뒤 challenge/provisioning API와 lifecycle service를 연결하는 것이다.
 
 ## 실행 원칙
 

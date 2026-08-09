@@ -4,6 +4,7 @@ use thiserror::Error;
 use time::Duration;
 
 use crate::{
+    application::local_provisioning_bootstrap::TrustedLocalProvisioningBootstrap,
     domain::knowledge_object::identity::{KeyId, VaultId},
     infrastructure::{
         guarded_os_keyring_store::GuardedOsSecretStoreError,
@@ -28,6 +29,7 @@ const DEFAULT_MAX_OUTSTANDING_CHALLENGES: usize = 32;
 pub struct NativeProvisioningResources {
     identity: ActiveVaultIdentity,
     token_store: LocalProvisioningTokenStore,
+    trusted_bootstrap: TrustedLocalProvisioningBootstrap<LocalProvisioningTokenStore>,
     runtime: OsNativeProvisioningRuntime,
 }
 
@@ -57,9 +59,15 @@ impl NativeProvisioningResources {
             DEFAULT_CHALLENGE_TTL,
             DEFAULT_MAX_OUTSTANDING_CHALLENGES,
         )?;
+        let trusted_bootstrap = TrustedLocalProvisioningBootstrap::new(
+            identity.vault_id(),
+            token_store.clone(),
+            DEFAULT_BLOCKING_LIMIT,
+        )?;
         Ok(Self {
             identity,
             token_store,
+            trusted_bootstrap,
             runtime,
         })
     }
@@ -79,6 +87,14 @@ impl NativeProvisioningResources {
         &self.token_store
     }
 
+    /// Trusted native command 전용 bootstrap service입니다. HTTP adapter에서 호출하지 않습니다.
+    #[must_use]
+    pub const fn trusted_bootstrap(
+        &self,
+    ) -> &TrustedLocalProvisioningBootstrap<LocalProvisioningTokenStore> {
+        &self.trusted_bootstrap
+    }
+
     #[must_use]
     pub const fn runtime(&self) -> &OsNativeProvisioningRuntime {
         &self.runtime
@@ -92,6 +108,7 @@ impl fmt::Debug for NativeProvisioningResources {
             .field("vault_id", &self.vault_id())
             .field("provisioning_token_id", &self.provisioning_token_id())
             .field("credential", &"[LAZY; REDACTED]")
+            .field("trusted_bootstrap", &self.trusted_bootstrap)
             .field("runtime", &self.runtime)
             .finish_non_exhaustive()
     }
@@ -105,6 +122,8 @@ pub enum NativeProvisioningResourcesError {
     Credential(#[from] GuardedOsSecretStoreError),
     #[error("native provisioning runtime configuration is invalid")]
     Runtime(#[from] NativeProvisioningRuntimeConfigurationError),
+    #[error("native provisioning bootstrap configuration is invalid")]
+    Bootstrap(#[from] crate::application::local_provisioning_bootstrap::TrustedLocalProvisioningBootstrapConfigurationError),
 }
 
 #[cfg(test)]
@@ -140,6 +159,8 @@ mod tests {
             first.provisioning_token_id()
         );
         assert_eq!(first.runtime().blocking_limit(), 2);
+        assert_eq!(first.trusted_bootstrap().blocking_limit(), 2);
+        assert_eq!(first.trusted_bootstrap().vault_id(), first.vault_id());
         assert_eq!(first.runtime().vault_id(), first.vault_id());
         assert_eq!(first.runtime().challenge_ttl(), Duration::minutes(2));
         assert_eq!(first.runtime().max_outstanding_challenges(), 32);
