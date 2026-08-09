@@ -48,6 +48,9 @@ pub mod protected_payload;
 /// Windows Credential Manager와 Linux Secret Service에서 Vault key를 읽는 provider입니다.
 pub mod os_keyring;
 
+/// `KnowledgeOS` 프로세스 간 file lock으로 keyring write를 직렬화하는 create-only adapter입니다.
+pub mod guarded_os_keyring_store;
+
 /// OS CSPRNG에서 zeroizing 256-bit key material을 생성합니다.
 pub mod os_random_key_generator;
 

@@ -68,9 +68,12 @@
   추가했다. lifecycle service의 public provision/rotate는 approval 없이는 호출할 수 없다. 이
   capability는 startup, HTTP route, remote client에 아직 연결하지 않았다.
 - `keyring 3.6.3`의 write는 Linux와 Windows에서 기존 credential을 교체하므로 create-only adapter로
-  직접 사용하지 않는다. 다음 구현 단위는 platform별 non-overwriting create 또는 cross-process
-  single-writer 보장을 확정한 native secure store adapter다. 그 뒤 authenticated server-side
-  one-time challenge를 사용하는 local command/API를 연결한다.
+  직접 사용하지 않는다. `GuardedOsKeyringStore`는 canonical state root의 cross-process file lock
+  안에서 존재 확인, write, read-back 검증을 수행한다. 같은 state root를 사용하는 KnowledgeOS
+  프로세스 간에는 동일 key write가 하나만 성공하고 기존 key는 overwrite backend에 전달되지
+  않는다. 외부 credential editor와 서로 다른 state root는 advisory lock의 보호 범위 밖이다.
+- 다음 구현 단위는 authenticated server-side one-time challenge를 사용하는 local command/API다.
+  blocking keyring 작업은 bounded blocking worker에서 실행하고 startup에는 자동 연결하지 않는다.
 
 ## 실행 원칙
 

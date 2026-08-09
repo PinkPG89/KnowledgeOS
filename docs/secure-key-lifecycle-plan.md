@@ -11,8 +11,8 @@ backend host key, Android offline capture key와 container secret을 하나의 �
 
 | 실행 환경 | key 경계 | 현재 상태 |
 |---|---|---|
-| Windows native backend | Windows Credential Manager | read-only provider 구현 |
-| Linux desktop backend | Secret Service | read-only provider 구현 |
+| Windows native backend | Windows Credential Manager | guarded create adapter, API 미연결 |
+| Linux desktop backend | Secret Service | guarded create adapter, API 미연결 |
 | Android PWA | Web Crypto + IndexedDB | 설계 경계만 확정 |
 | Docker/headless Linux | explicit unseal 또는 external secret provider | 미결정, fail closed |
 
@@ -26,6 +26,9 @@ backing을 보장하지는 않는다.
 - [Android Keystore system](https://developer.android.com/privacy-and-security/keystore)
 - [Web Cryptography Level 2 — Key Storage](https://www.w3.org/TR/webcrypto/#concepts-key-storage)
 - [keyring 3.6.3](https://docs.rs/keyring/3.6.3/keyring/)
+- [fs4 1.1.0](https://docs.rs/fs4/1.1.0/fs4/)
+- [Microsoft CredWriteW](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credwritew)
+- [Secret Service CreateItem](https://specifications.freedesktop.org/secret-service/latest-single/#org.freedesktop.Secret.Collection.CreateItem)
 
 ## 현재 구현 경계
 
@@ -71,7 +74,20 @@ authenticated server-side one-time challenge가 이 capability를 생성해야 �
 `keyring 3.6.3`의 native `set_secret`은 Linux Secret Service에서 기존 matching item을 갱신하거나
 `replace=true`로 생성하고, Windows Credential Manager에서도 같은 target을 교체한다. 따라서
 preflight read만 추가한 read-then-write는 process 간 TOCTOU를 해결하지 못하며 create-only port의
-구현으로 채택하지 않는다. `OsKeyringProvider`는 계속 read-only로 유지한다.
+구현으로 채택하지 않는다. `OsKeyringProvider`는 계속 read-only retrieval provider로 유지한다.
+
+`GuardedOsKeyringStore`는 동일 canonical state root의 `keyring-write.lock`에 cross-process exclusive
+file lock을 획득한 뒤 존재 확인, `keyring` write, 즉시 read-back identity 검증을 수행한다. lock은
+`fs4 1.1.0` sync API를 사용하며 Linux와 Windows를 지원하고 crate MSRV는 1.75다. lock file은
+symlink와 non-regular file을 거부하고 Unix에서 `0600`으로 제한한다. 서로 다른 store instance가
+같은 key를 동시에 생성해도 하나만 write되며 나머지는 `KeyAlreadyExists`로 종료된다.
+
+보장 범위는 같은 state root lock protocol에 참여하는 KnowledgeOS backend/local command 간
+single-writer다. 다른 state root를 사용하거나 OS credential store를 직접 수정하는 외부 프로그램은
+advisory lock에 참여하지 않으므로 보호 범위 밖이다. local command/API는 반드시 active
+`key-metadata.sqlite`와 동일한 canonical state root를 사용해야 한다. adapter 생성은 lock file만
+준비하고 credential read/write는 수행하지 않으며, lifecycle service도 아직 startup/API에 연결하지
+않았다.
 
 backend의 Rust 1.85 MSRV를 유지하기 위해 `keyring`은 `3.6.3`으로 고정한다. 4.x 계열 전환은
 backend MSRV를 1.88 이상으로 올리는 별도 dependency upgrade에서 검토한다.
@@ -161,9 +177,8 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 3. 완료: fake secure store를 사용하는 create-only provision과 compare-and-swap rotation service
 4. 완료: read-back/insert/publish/retirement fault injection과 concurrent rotation test
 5. 부분 완료: OS CSPRNG와 single-use 명시 승인 capability; startup/API에는 미연결
-6. 다음: platform별 non-overwriting create 또는 cross-process single-writer가 보장되는 native
-   secure store adapter
-7. authenticated one-time challenge를 사용하는 local provisioning command/API
+6. 완료: canonical state root file lock 기반 cross-process guarded native secure store adapter
+7. 다음: authenticated one-time challenge를 사용하는 local provisioning command/API
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.
