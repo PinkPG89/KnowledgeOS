@@ -15,6 +15,7 @@ use crate::state::AppState;
 pub mod error;
 pub mod files;
 pub mod health;
+pub mod native_provisioning;
 pub mod native_session;
 pub mod search;
 pub mod tree;
@@ -23,6 +24,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(health::router())
         .merge(native_session::router())
+        .merge(native_provisioning::router())
         .merge(search::router())
         .merge(tree::router())
         .route("/files", post(files::create_file))

@@ -72,8 +72,17 @@ impl IssuedKeyProvisioningChallenge {
 
 #[derive(Clone)]
 pub struct KeyProvisioningChallengeService<G> {
-    generator: G,
     authority_digest: [u8; 32],
+    registry: KeyProvisioningChallengeRegistry<G>,
+}
+
+/// 인증 방식과 분리된 bounded one-time challenge registry입니다.
+///
+/// 장기 token과 native browser session이 동일한 pending challenge 집합을 사용하도록 하되,
+/// 이 타입의 issue/consume 연산은 crate 내부의 인증 adapter만 호출할 수 있습니다.
+#[derive(Clone)]
+pub struct KeyProvisioningChallengeRegistry<G> {
+    generator: G,
     ttl: Duration,
     max_outstanding: usize,
     state: Arc<Mutex<ChallengeState>>,
@@ -84,6 +93,15 @@ impl<G> fmt::Debug for KeyProvisioningChallengeService<G> {
         formatter
             .debug_struct("KeyProvisioningChallengeService")
             .field("authentication", &"[REDACTED]")
+            .field("registry", &self.registry)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<G> fmt::Debug for KeyProvisioningChallengeRegistry<G> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("KeyProvisioningChallengeRegistry")
             .field("ttl_seconds", &self.ttl.whole_seconds())
             .field("max_outstanding", &self.max_outstanding)
             .finish_non_exhaustive()
@@ -114,22 +132,25 @@ impl<G> KeyProvisioningChallengeService<G> {
         max_outstanding: usize,
         generator: G,
     ) -> Result<Self, KeyProvisioningChallengeConfigurationError> {
+        let registry = KeyProvisioningChallengeRegistry::new(ttl, max_outstanding, generator)?;
+        Self::with_registry(authentication_token, registry)
+    }
+
+    /// 이미 조립된 registry에 장기 token authenticator를 결합합니다.
+    ///
+    /// # Errors
+    ///
+    /// token이 256-bit보다 짧으면 fail-closed합니다.
+    pub fn with_registry(
+        authentication_token: &[u8],
+        registry: KeyProvisioningChallengeRegistry<G>,
+    ) -> Result<Self, KeyProvisioningChallengeConfigurationError> {
         if authentication_token.len() < MIN_AUTH_TOKEN_BYTES {
             return Err(KeyProvisioningChallengeConfigurationError::AuthenticationTokenTooShort);
         }
-        if !ttl.is_positive() {
-            return Err(KeyProvisioningChallengeConfigurationError::InvalidTimeToLive);
-        }
-        if max_outstanding == 0 {
-            return Err(KeyProvisioningChallengeConfigurationError::ZeroCapacity);
-        }
-
         Ok(Self {
-            generator,
             authority_digest: authentication_digest(authentication_token),
-            ttl,
-            max_outstanding,
-            state: Arc::new(Mutex::new(ChallengeState::default())),
+            registry,
         })
     }
 
@@ -164,6 +185,42 @@ impl<G> KeyProvisioningChallengeService<G> {
     }
 }
 
+impl<G> KeyProvisioningChallengeRegistry<G> {
+    /// 인증 adapter가 공유할 bounded registry를 만듭니다.
+    ///
+    /// # Errors
+    ///
+    /// TTL/capacity가 유효하지 않으면 fail-closed합니다.
+    pub fn new(
+        ttl: Duration,
+        max_outstanding: usize,
+        generator: G,
+    ) -> Result<Self, KeyProvisioningChallengeConfigurationError> {
+        if !ttl.is_positive() {
+            return Err(KeyProvisioningChallengeConfigurationError::InvalidTimeToLive);
+        }
+        if max_outstanding == 0 {
+            return Err(KeyProvisioningChallengeConfigurationError::ZeroCapacity);
+        }
+        Ok(Self {
+            generator,
+            ttl,
+            max_outstanding,
+            state: Arc::new(Mutex::new(ChallengeState::default())),
+        })
+    }
+
+    #[must_use]
+    pub const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    #[must_use]
+    pub const fn max_outstanding(&self) -> usize {
+        self.max_outstanding
+    }
+}
+
 impl<G> KeyProvisioningChallengeService<G>
 where
     G: ProvisioningChallengeGenerator,
@@ -181,6 +238,37 @@ where
         issued_at: Timestamp,
     ) -> Result<IssuedKeyProvisioningChallenge, KeyProvisioningChallengeError<G::Error>> {
         self.validate_authentication(authentication)?;
+        self.registry.issue(request, issued_at)
+    }
+
+    /// 인증된 local caller의 challenge를 한 번만 소비해 lifecycle approval로 변환합니다.
+    ///
+    /// # Errors
+    ///
+    /// 인증, challenge 존재 여부, 만료 또는 exact confirmation 검증이 실패하면 approval을 만들지
+    /// 않습니다.
+    pub fn consume(
+        &self,
+        authentication: AuthenticatedLocalProvisioningRequest,
+        challenge_id: &str,
+        supplied_confirmation: &str,
+        consumed_at: Timestamp,
+    ) -> Result<ExplicitKeyProvisioningApproval, KeyProvisioningChallengeError<G::Error>> {
+        self.validate_authentication(authentication)?;
+        self.registry
+            .consume(challenge_id, supplied_confirmation, consumed_at)
+    }
+}
+
+impl<G> KeyProvisioningChallengeRegistry<G>
+where
+    G: ProvisioningChallengeGenerator,
+{
+    pub(crate) fn issue(
+        &self,
+        request: KeyProvisioningRequest,
+        issued_at: Timestamp,
+    ) -> Result<IssuedKeyProvisioningChallenge, KeyProvisioningChallengeError<G::Error>> {
         let expires_at = issued_at
             .as_datetime()
             .checked_add(self.ttl)
@@ -231,14 +319,12 @@ where
     ///
     /// 인증, challenge 존재 여부, 만료 또는 exact confirmation 검증이 실패하면 approval을 만들지
     /// 않습니다.
-    pub fn consume(
+    pub(crate) fn consume(
         &self,
-        authentication: AuthenticatedLocalProvisioningRequest,
         challenge_id: &str,
         supplied_confirmation: &str,
         consumed_at: Timestamp,
     ) -> Result<ExplicitKeyProvisioningApproval, KeyProvisioningChallengeError<G::Error>> {
-        self.validate_authentication(authentication)?;
         let challenge = self
             .state
             .lock()

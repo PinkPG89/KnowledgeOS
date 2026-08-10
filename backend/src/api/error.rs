@@ -341,6 +341,46 @@ impl ApiError {
         )
     }
 
+    #[must_use]
+    pub fn invalid_local_session() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_local_session",
+            "Local session is invalid or expired",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn invalid_provisioning_challenge_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_provisioning_challenge_request",
+            "Provisioning action or key purpose is invalid",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn provisioning_challenge_capacity_reached() -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "provisioning_challenge_capacity_reached",
+            "Too many provisioning confirmations are pending",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn provisioning_challenge_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provisioning_challenge_unavailable",
+            "Provisioning confirmation service is unavailable",
+            None,
+        )
+    }
+
     /// 저장소 경계 관리(Vault) 에러를 수신하여 적절한 HTTP 코드로 분기합니다.
     fn from_read_vault(error: VaultError) -> Self {
         match error {

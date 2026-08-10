@@ -90,6 +90,27 @@ impl Fixture {
             .body(Body::from(body))
             .expect("request")
     }
+
+    async fn exchange_cookie(&self) -> String {
+        let handoff = self.issue_handoff().await;
+        let response = self
+            .application
+            .clone()
+            .oneshot(Self::exchange_request(&self.origin, &handoff))
+            .await
+            .expect("exchange response");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        response
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("session cookie")
+            .to_str()
+            .expect("ASCII cookie")
+            .split(';')
+            .next()
+            .expect("cookie pair")
+            .to_owned()
+    }
 }
 
 #[tokio::test]
@@ -232,4 +253,92 @@ async fn unavailable_native_resources_return_service_unavailable() {
 
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(response.headers().get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn authenticated_cookie_issues_vault_bound_provisioning_challenge() {
+    let fixture = Fixture::new();
+    let cookie = fixture.exchange_cookie().await;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/challenges")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, cookie)
+        .body(Body::from(
+            r#"{"action":"provision","purpose":"protected_index"}"#,
+        ))
+        .expect("request");
+
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .expect("cache control"),
+        "no-store, private"
+    );
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+    let challenge_id = payload["challenge_id"].as_str().expect("challenge ID");
+    assert_eq!(challenge_id.len(), 64);
+    assert!(
+        challenge_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
+    assert!(
+        payload["required_confirmation"]
+            .as_str()
+            .expect("confirmation")
+            .starts_with("PROVISION ")
+    );
+    assert!(payload["expires_at"].is_string());
+}
+
+#[tokio::test]
+async fn provisioning_challenge_rejects_missing_session_and_wrong_origin() {
+    let fixture = Fixture::new();
+    let body = r#"{"action":"rotate","purpose":"vault_key_encryption"}"#;
+    let missing_session = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/challenges")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .body(Body::from(body))
+        .expect("request");
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(missing_session)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let cookie = fixture.exchange_cookie().await;
+    let wrong_origin = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/challenges")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "https://attacker.example")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body))
+        .expect("request");
+    let response = fixture
+        .application
+        .oneshot(wrong_origin)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

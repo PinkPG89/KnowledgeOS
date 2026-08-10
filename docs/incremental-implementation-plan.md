@@ -124,7 +124,15 @@
   HTTPS origin에는 `Secure`를 붙인다. Non-loopback bind는 명시적인
   `KNOWLEDGEOS_TRUSTED_ORIGIN`이 필요하며 HTTPS 또는 container가 loopback에만 publish하는 명시적
   loopback HTTP origin이 아니면 startup을 거부한다.
-- 다음 구현 단위는 cookie session authentication extractor와 local-only provisioning challenge API다.
+- Challenge registry를 장기 token authenticator와 분리해 trusted token caller와 native browser session이
+  동일한 bounded pending set을 사용하게 했다. Browser 경로는 검증된 `AuthenticatedLocalSession`의
+  `VaultId`를 runtime identity와 다시 비교하며 장기 token을 읽지 않는다.
+- Protected native HTTP extractor는 exact `Origin`, 단일 lowercase 32-byte session cookie, server-side
+  expiry를 검증한다. `POST /api/native/provisioning/challenges`는 caller가 `VaultId`나 장기 token을
+  전달하지 않고 strict action/purpose만 선택해 exact confirmation phrase와 expiry를 발급하며 response는
+  `no-store`다.
+- 다음 구현 단위는 challenge consume과 `KeyLifecycleService` 실행을 한 요청에 결합하는 authenticated
+  lifecycle API다. Approval만 생성하고 버리는 독립 consume endpoint는 만들지 않는다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

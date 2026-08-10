@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequestParts, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -10,7 +10,10 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::{
-    api::error::ApiError, application::local_session_handoff::LocalSessionHandoffError,
+    api::error::ApiError,
+    application::local_session_handoff::{
+        AuthenticatedLocalSession, LocalSessionAuthenticationError, LocalSessionHandoffError,
+    },
     domain::knowledge_object::manifest::Timestamp,
     infrastructure::os_random_challenge_generator::OsRandomChallengeGeneratorError,
     state::AppState,
@@ -23,6 +26,29 @@ const MAX_EXCHANGE_BODY_BYTES: usize = 256;
 #[serde(deny_unknown_fields)]
 pub struct HandoffExchangeRequest {
     handoff: String,
+}
+
+impl FromRequestParts<AppState> for AuthenticatedLocalSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        enforce_trusted_origin(state, &parts.headers)?;
+        let resources = state
+            .native_provisioning
+            .as_ref()
+            .ok_or_else(ApiError::native_session_unavailable)?;
+        let secret =
+            session_cookie_secret(&parts.headers).ok_or_else(ApiError::invalid_local_session)?;
+        let authenticated_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc())
+            .map_err(|_| ApiError::native_session_unavailable())?;
+        resources
+            .session_gateway()
+            .authenticate(secret, authenticated_at)
+            .map_err(map_session_authentication_error)
+    }
 }
 
 pub fn router() -> Router<AppState> {
@@ -86,7 +112,10 @@ pub async fn exchange_handoff(
     Ok(response)
 }
 
-fn enforce_trusted_origin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(crate) fn enforce_trusted_origin(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -95,6 +124,20 @@ fn enforce_trusted_origin(state: &AppState, headers: &HeaderMap) -> Result<(), A
         return Err(ApiError::native_origin_not_allowed());
     }
     Ok(())
+}
+
+fn session_cookie_secret(headers: &HeaderMap) -> Option<Zeroizing<[u8; 32]>> {
+    let mut encoded = None;
+    for header_value in headers.get_all(header::COOKIE) {
+        let cookie_header = header_value.to_str().ok()?;
+        for pair in cookie_header.split(';') {
+            let (name, value) = pair.trim().split_once('=')?;
+            if name == SESSION_COOKIE_NAME && encoded.replace(value).is_some() {
+                return None;
+            }
+        }
+    }
+    decode_secret(encoded?)
 }
 
 fn decode_secret(encoded: &str) -> Option<Zeroizing<[u8; 32]>> {
@@ -129,9 +172,15 @@ fn map_exchange_error(
     }
 }
 
+fn map_session_authentication_error(_error: LocalSessionAuthenticationError) -> ApiError {
+    ApiError::invalid_local_session()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::decode_secret;
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    use super::{SESSION_COOKIE_NAME, decode_secret, session_cookie_secret};
 
     #[test]
     fn accepts_only_exact_lowercase_32_byte_hex() {
@@ -142,5 +191,29 @@ mod tests {
         assert!(decode_secret(&"AB".repeat(32)).is_none());
         assert!(decode_secret(&"a".repeat(63)).is_none());
         assert!(decode_secret(&"g0".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn extracts_one_exact_session_cookie_and_rejects_duplicates() {
+        let encoded = "ab".repeat(32);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("theme=dark; {SESSION_COOKIE_NAME}={encoded}"))
+                .expect("cookie"),
+        );
+        assert_eq!(
+            &*session_cookie_secret(&headers).expect("session"),
+            &[0xab; 32]
+        );
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!(
+                "{SESSION_COOKIE_NAME}={encoded}; {SESSION_COOKIE_NAME}={encoded}"
+            ))
+            .expect("duplicate cookie"),
+        );
+        assert!(session_cookie_secret(&headers).is_none());
     }
 }
