@@ -1,0 +1,235 @@
+#![cfg(unix)]
+
+use std::fs;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use tokio::{io::AsyncReadExt, net::UnixStream};
+use tower::ServiceExt;
+use zeroize::Zeroizing;
+
+use knowledgeos_backend::{
+    build_router_from_state,
+    config::AppConfig,
+    domain::knowledge_object::manifest::Timestamp,
+    infrastructure::{
+        local_session_handoff_ipc::UnixLocalSessionHandoffServer,
+        os_random_challenge_generator::OsRandomChallengeGenerator,
+    },
+    state::AppState,
+};
+
+const HANDOFF_FRAME_BYTES: usize = 41;
+
+struct Fixture {
+    _directory: TempDir,
+    application: axum::Router,
+    ipc: UnixLocalSessionHandoffServer<OsRandomChallengeGenerator>,
+    origin: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_origin(None)
+    }
+
+    fn with_origin(trusted_origin: Option<&str>) -> Self {
+        let directory = TempDir::new().expect("root");
+        let vault = directory.path().join("vault");
+        fs::create_dir(&vault).expect("Vault");
+        let mut config = AppConfig::for_test(&vault);
+        config.state_root = directory.path().join("state");
+        if let Some(trusted_origin) = trusted_origin {
+            trusted_origin.clone_into(&mut config.trusted_origin);
+        }
+        let origin = config.trusted_origin.clone();
+        let state = AppState::initialize(config).expect("state");
+        let ipc = state
+            .native_provisioning
+            .as_ref()
+            .expect("native resources")
+            .bind_local_session_ipc()
+            .expect("IPC");
+        let application = build_router_from_state(state);
+        Self {
+            _directory: directory,
+            application,
+            ipc,
+            origin,
+        }
+    }
+
+    async fn issue_handoff(&self) -> Zeroizing<[u8; 32]> {
+        let socket_path = self.ipc.socket_path().to_path_buf();
+        let issued_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc()).expect("timestamp");
+        let serve = self.ipc.serve_one(issued_at);
+        let client = async {
+            let mut stream = UnixStream::connect(socket_path).await.expect("connect");
+            let mut frame = Zeroizing::new([0_u8; HANDOFF_FRAME_BYTES]);
+            stream.read_exact(&mut frame[..]).await.expect("frame");
+            frame
+        };
+        let (serve_result, frame) = tokio::join!(serve, client);
+        serve_result.expect("serve");
+        assert_eq!(frame[0], 1);
+        Zeroizing::new(frame[1..33].try_into().expect("handoff"))
+    }
+
+    fn exchange_request(origin: &str, handoff: &[u8; 32]) -> Request<Body> {
+        let body = format!(r#"{{"handoff":"{}"}}"#, hex::encode(handoff));
+        Request::builder()
+            .method("POST")
+            .uri("/api/native/session/exchange")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, origin)
+            .body(Body::from(body))
+            .expect("request")
+    }
+}
+
+#[tokio::test]
+async fn https_origin_adds_secure_cookie_attribute() {
+    let fixture = Fixture::with_origin(Some("https://knowledge.example"));
+    let handoff = fixture.issue_handoff().await;
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(Fixture::exchange_request(&fixture.origin, &handoff))
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        response
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("cookie")
+            .to_str()
+            .expect("ASCII")
+            .contains("; Secure")
+    );
+}
+
+#[tokio::test]
+async fn exchanges_same_origin_handoff_once_into_http_only_cookie() {
+    let fixture = Fixture::new();
+    let handoff = fixture.issue_handoff().await;
+
+    let forbidden = fixture
+        .application
+        .clone()
+        .oneshot(Fixture::exchange_request(
+            "https://attacker.example",
+            &handoff,
+        ))
+        .await
+        .expect("response");
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(Fixture::exchange_request(&fixture.origin, &handoff))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .expect("cache control"),
+        "no-store, private"
+    );
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("cookie")
+        .to_str()
+        .expect("ASCII cookie");
+    assert!(cookie.starts_with("knowledgeos_local_session="));
+    assert!(cookie.contains("; HttpOnly"));
+    assert!(cookie.contains("; SameSite=Strict"));
+    assert!(cookie.contains("; Path=/api/native"));
+    assert!(cookie.contains("; Max-Age=900"));
+    assert!(!cookie.contains("; Secure"));
+    assert!(!cookie.contains(&hex::encode(&handoff[..])));
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert!(body.is_empty());
+
+    let replay_request = Fixture::exchange_request(&fixture.origin, &handoff);
+    let replay = fixture
+        .application
+        .oneshot(replay_request)
+        .await
+        .expect("response");
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn rejects_missing_origin_and_malformed_handoff_without_cookie() {
+    let fixture = Fixture::new();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/native/session/exchange")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"handoff":"ABC"}"#))
+        .expect("request");
+
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    let malformed = Request::builder()
+        .method("POST")
+        .uri("/api/native/session/exchange")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .body(Body::from(r#"{"handoff":"ABC"}"#))
+        .expect("request");
+    let response = fixture
+        .application
+        .oneshot(malformed)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn unavailable_native_resources_return_service_unavailable() {
+    let directory = TempDir::new().expect("root");
+    let vault = directory.path().join("vault");
+    let state_file = directory.path().join("state-file");
+    fs::create_dir(&vault).expect("Vault");
+    fs::write(&state_file, b"not a directory").expect("state fixture");
+    let mut config = AppConfig::for_test(&vault);
+    config.state_root = state_file;
+    let origin = config.trusted_origin.clone();
+    let state = AppState::initialize(config).expect("degraded state");
+    assert!(state.native_provisioning.is_none());
+    let application = build_router_from_state(state);
+
+    let response = application
+        .oneshot(Fixture::exchange_request(&origin, &[0_u8; 32]))
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+}

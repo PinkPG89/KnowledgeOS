@@ -27,6 +27,20 @@ pub enum AppError {
     #[error("Markdown size limit must be greater than zero")]
     ZeroMaxMarkdownBytes,
 
+    /// Non-loopback bind는 browser origin을 안전하게 추론할 수 없으므로 명시 설정이 필요합니다.
+    #[error("KNOWLEDGEOS_TRUSTED_ORIGIN is required for non-loopback bind addresses")]
+    TrustedOriginRequired,
+
+    /// Trusted origin은 path 없는 exact HTTP(S) origin이어야 합니다.
+    #[error("KNOWLEDGEOS_TRUSTED_ORIGIN must be an exact HTTP or HTTPS origin without a path")]
+    InvalidTrustedOrigin,
+
+    /// Network-exposed bind에서 session cookie를 평문 HTTP로 전달하지 않습니다.
+    #[error(
+        "non-loopback bind addresses require HTTPS or an explicit loopback HTTP trusted origin"
+    )]
+    InsecureTrustedOrigin,
+
     /// 실행 파일에 지원하지 않는 command 또는 추가 인자가 전달됐습니다.
     #[error("unsupported KnowledgeOS command")]
     UnsupportedCommand,

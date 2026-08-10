@@ -5,8 +5,8 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use knowledgeos_backend::{
-    build_router, config::AppConfig, error::AppError, infrastructure::vault::VaultRoot,
-    native_provisioning::NativeProvisioningResources,
+    build_router_from_state, config::AppConfig, error::AppError, infrastructure::vault::VaultRoot,
+    native_provisioning::NativeProvisioningResources, state::AppState,
 };
 
 const BOOTSTRAP_LOCAL_AUTH_COMMAND: &str = "bootstrap-local-auth";
@@ -39,8 +39,32 @@ async fn main() -> Result<(), AppError> {
     // `SocketAddr`는 Copy 타입이므로 설정 전체의 소유권을 옮기기 전에 값만 복사합니다.
     let bind_address = config.bind_address;
 
-    // 3. socket을 열기 전에 단일 활성 Vault를 검증합니다.
-    let application = build_router(config)?;
+    // 3. socket을 열기 전에 단일 활성 Vault를 검증하고 HTTP/IPC가 공유할 state를 조립합니다.
+    let mut state = AppState::initialize(config)?;
+
+    #[cfg(unix)]
+    let local_session_ipc = state
+        .native_provisioning
+        .as_ref()
+        .and_then(|resources| match resources.bind_local_session_ipc() {
+            Ok(server) => Some(server),
+            Err(error) => {
+                tracing::error!(%error, "native session IPC unavailable; disabling native provisioning");
+                None
+            }
+        });
+    #[cfg(unix)]
+    if local_session_ipc.is_none() {
+        state.native_provisioning = None;
+    }
+    #[cfg(not(unix))]
+    if state.native_provisioning.take().is_some() {
+        tracing::warn!(
+            "native session transport is unavailable on this platform; disabling native provisioning"
+        );
+    }
+
+    let application = build_router_from_state(state);
 
     // 4. 지정된 IP 주소와 포트(예: 127.0.0.1:3000)로 TCP 리스너를 결합(Bind)하여 대기합니다.
     // `.await`는 비동기 작업이 끝날 때까지 대기함을 의미합니다.
@@ -53,15 +77,48 @@ async fn main() -> Result<(), AppError> {
     // `%local_address`는 변수의 포맷팅 표현 방식입니다.
     info!(address = %local_address, "KnowledgeOS backend started");
 
+    let (shutdown_sender, shutdown_receiver) = tokio::sync::watch::channel(false);
+    let signal_sender = shutdown_sender.clone();
+    let signal_task = tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = signal_sender.send(true);
+    });
+
+    #[cfg(unix)]
+    let ipc_task = local_session_ipc.map(|server| {
+        let receiver = shutdown_receiver.clone();
+        tokio::spawn(async move {
+            if let Err(error) = server.run_until_shutdown(receiver).await {
+                tracing::error!(%error, "native session IPC stopped");
+            }
+        })
+    });
+
     // 7. Axum 웹 프레임워크를 사용해 HTTP 서버를 구동(Serve)합니다.
-    // `.with_graceful_shutdown(...)`은 종료 신호가 들어왔을 때
-    // 처리 중이던 연결을 안전하게 마친 후 종료(우아한 종료)할 수 있게 해줍니다.
-    axum::serve(listener, application)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let http_result = axum::serve(listener, application)
+        .with_graceful_shutdown(wait_for_shutdown(shutdown_receiver))
+        .await;
+    let _ = shutdown_sender.send(true);
+
+    #[cfg(unix)]
+    if let Some(task) = ipc_task {
+        if let Err(error) = task.await {
+            tracing::error!(%error, "native session IPC task failed");
+        }
+    }
+    signal_task.abort();
+    http_result?;
 
     // 에러 없이 정상 실행 및 종료되었음을 반환합니다.
     Ok(())
+}
+
+async fn wait_for_shutdown(mut receiver: tokio::sync::watch::Receiver<bool>) {
+    while !*receiver.borrow() {
+        if receiver.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 fn parse_run_mode(arguments: impl IntoIterator<Item = OsString>) -> Result<RunMode, AppError> {

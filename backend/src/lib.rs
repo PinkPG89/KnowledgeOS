@@ -38,10 +38,15 @@ use crate::{config::AppConfig, infrastructure::vault::VaultError, state::AppStat
 ///
 /// 설정된 단일 활성 Vault를 초기화할 수 없으면 [`VaultError`]를 반환합니다.
 pub fn build_router(config: AppConfig) -> Result<Router, VaultError> {
-    let state = AppState::initialize(config)?;
-    Ok(Router::new()
+    Ok(build_router_from_state(AppState::initialize(config)?))
+}
+
+/// 이미 조립된 state를 HTTP router에 주입합니다. Native IPC와 HTTP가 동일한 session registry를
+/// 공유해야 하는 production composition과 contract test에서 사용합니다.
+pub fn build_router_from_state(state: AppState) -> Router {
+    Router::new()
         // `/api` 하위 경로로 들어오는 요청을 `health::router()`가 정의한 라우터 모듈로 전달(nesting)합니다.
         .nest("/api", api::router())
         // 모든 handler가 검증된 Vault와 설정을 공유하도록 `AppState`를 주입합니다.
-        .with_state(state))
+        .with_state(state)
 }

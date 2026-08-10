@@ -301,6 +301,46 @@ impl ApiError {
         )
     }
 
+    #[must_use]
+    pub fn invalid_native_session_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_native_session_request",
+            "Request body must contain one lowercase hexadecimal handoff",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn native_origin_not_allowed() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "native_origin_not_allowed",
+            "Request origin is not allowed for native session exchange",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn invalid_local_handoff() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_local_handoff",
+            "Local session handoff is invalid or expired",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn native_session_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native_session_unavailable",
+            "Native session service is unavailable",
+            None,
+        )
+    }
+
     /// 저장소 경계 관리(Vault) 에러를 수신하여 적절한 HTTP 코드로 분기합니다.
     fn from_read_vault(error: VaultError) -> Self {
         match error {

@@ -24,6 +24,8 @@ pub struct AppConfig {
     pub log_filter: String,
     /// API가 한 번에 읽을 수 있는 Markdown file의 최대 byte 수
     pub max_markdown_bytes: u64,
+    /// Native session exchange에서 허용할 exact browser origin입니다.
+    pub trusted_origin: String,
 }
 
 impl AppConfig {
@@ -51,7 +53,7 @@ impl AppConfig {
         // KNOWLEDGEOS_BIND_ADDRESS 환경 변수를 조회하고, 없으면 기본 주소값을 사용합니다.
         // `.parse()?`를 호출하여 String을 SocketAddr 타입으로 변환합니다.
         // 변환 실패 시 `?` 연산자에 의해 이 함수는 즉시 에러를 호출자에게 던집니다.
-        let bind_address = env::var("KNOWLEDGEOS_BIND_ADDRESS")
+        let bind_address: SocketAddr = env::var("KNOWLEDGEOS_BIND_ADDRESS")
             .unwrap_or_else(|_| Self::DEFAULT_BIND_ADDRESS.to_owned())
             .parse()?;
 
@@ -66,6 +68,15 @@ impl AppConfig {
         );
         let max_markdown_value = env::var("KNOWLEDGEOS_MAX_MARKDOWN_BYTES").ok();
         let max_markdown_bytes = parse_max_markdown_bytes(max_markdown_value.as_deref())?;
+        let trusted_origin = match env::var("KNOWLEDGEOS_TRUSTED_ORIGIN") {
+            Ok(value) => validate_trusted_origin(&value)?.to_owned(),
+            Err(env::VarError::NotPresent) if bind_address.ip().is_loopback() => {
+                format!("http://{bind_address}")
+            }
+            Err(env::VarError::NotPresent) => return Err(AppError::TrustedOriginRequired),
+            Err(env::VarError::NotUnicode(_)) => return Err(AppError::InvalidTrustedOrigin),
+        };
+        validate_trusted_origin_for_bind(bind_address, &trusted_origin)?;
 
         // 생성된 값을 가진 설정 구조체를 감싸서 반환(Ok)합니다.
         Ok(Self {
@@ -76,6 +87,7 @@ impl AppConfig {
             log_filter: env::var("KNOWLEDGEOS_LOG")
                 .unwrap_or_else(|_| Self::DEFAULT_LOG_FILTER.to_owned()),
             max_markdown_bytes,
+            trusted_origin,
         })
     }
 
@@ -96,7 +108,13 @@ impl AppConfig {
             // 디버그 출력 로그 필터를 설정합니다.
             log_filter: Self::DEFAULT_LOG_FILTER.to_owned(),
             max_markdown_bytes: Self::DEFAULT_MAX_MARKDOWN_BYTES,
+            trusted_origin: "http://127.0.0.1:3000".to_owned(),
         }
+    }
+
+    #[must_use]
+    pub fn secure_session_cookie(&self) -> bool {
+        self.trusted_origin.starts_with("https://")
     }
 }
 
@@ -111,9 +129,80 @@ fn parse_max_markdown_bytes(value: Option<&str>) -> Result<u64, AppError> {
     Ok(maximum)
 }
 
+fn validate_trusted_origin(value: &str) -> Result<&str, AppError> {
+    if value.is_empty() || value.len() > 2048 || value.trim() != value {
+        return Err(AppError::InvalidTrustedOrigin);
+    }
+    let authority = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .ok_or(AppError::InvalidTrustedOrigin)?;
+    if authority.is_empty()
+        || authority
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+        || authority.contains(['/', '?', '#', '@'])
+    {
+        return Err(AppError::InvalidTrustedOrigin);
+    }
+    Ok(value)
+}
+
+fn validate_trusted_origin_for_bind(
+    bind_address: SocketAddr,
+    trusted_origin: &str,
+) -> Result<(), AppError> {
+    if !bind_address.ip().is_loopback()
+        && !trusted_origin.starts_with("https://")
+        && !is_loopback_http_origin(trusted_origin)
+    {
+        return Err(AppError::InsecureTrustedOrigin);
+    }
+    Ok(())
+}
+
+fn is_loopback_http_origin(origin: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let host = if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return false;
+        };
+        let remainder = &authority[end + 1..];
+        if !valid_optional_port(remainder) {
+            return false;
+        }
+        &authority[..=end]
+    } else {
+        match authority.split_once(':') {
+            Some((host, port))
+                if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                host
+            }
+            Some(_) => return false,
+            None => authority,
+        }
+    };
+    matches!(host, "127.0.0.1" | "[::1]" | "localhost")
+}
+
+fn valid_optional_port(value: &str) -> bool {
+    value.is_empty()
+        || value
+            .strip_prefix(':')
+            .is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, parse_max_markdown_bytes};
+    use std::net::SocketAddr;
+
+    use super::{
+        AppConfig, parse_max_markdown_bytes, validate_trusted_origin,
+        validate_trusted_origin_for_bind,
+    };
     use crate::error::AppError;
 
     #[test]
@@ -143,5 +232,40 @@ mod tests {
             parse_max_markdown_bytes(Some("invalid")),
             Err(AppError::InvalidMaxMarkdownBytes(_))
         ));
+    }
+
+    #[test]
+    fn trusted_origin_requires_exact_http_or_https_origin_without_path() {
+        assert_eq!(
+            validate_trusted_origin("https://knowledge.example:8443").expect("origin"),
+            "https://knowledge.example:8443"
+        );
+        assert_eq!(
+            validate_trusted_origin("http://127.0.0.1:3000").expect("origin"),
+            "http://127.0.0.1:3000"
+        );
+        for invalid in [
+            "",
+            "127.0.0.1:3000",
+            "ftp://example.test",
+            "https://example.test/",
+            "https://user@example.test",
+            " https://example.test",
+        ] {
+            assert!(validate_trusted_origin(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn non_loopback_bind_requires_https_origin() {
+        let loopback: SocketAddr = "127.0.0.1:3000".parse().expect("loopback");
+        let network: SocketAddr = "0.0.0.0:3000".parse().expect("network");
+        assert!(validate_trusted_origin_for_bind(loopback, "http://127.0.0.1:3000").is_ok());
+        assert!(validate_trusted_origin_for_bind(network, "https://knowledge.example").is_ok());
+        assert!(validate_trusted_origin_for_bind(network, "http://127.0.0.1:3030").is_ok());
+        assert!(validate_trusted_origin_for_bind(network, "http://[::1]:3030").is_ok());
+        assert!(validate_trusted_origin_for_bind(network, "http://localhost.evil:3030").is_err());
+        assert!(validate_trusted_origin_for_bind(network, "http://[::1].evil:3030").is_err());
+        assert!(validate_trusted_origin_for_bind(network, "http://knowledge.example").is_err());
     }
 }

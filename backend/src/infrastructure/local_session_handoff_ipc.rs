@@ -9,6 +9,7 @@ use std::{
 };
 
 use thiserror::Error;
+use time::OffsetDateTime;
 use tokio::{io::AsyncWriteExt, net::UnixListener};
 use zeroize::Zeroizing;
 
@@ -114,7 +115,7 @@ impl<G> UnixLocalSessionHandoffServer<G> {
 
 impl<G> UnixLocalSessionHandoffServer<G>
 where
-    G: ProvisioningChallengeGenerator,
+    G: ProvisioningChallengeGenerator + Send + Sync + 'static,
 {
     /// 한 연결을 수락하고 peer UID를 검증한 뒤 versioned 41-byte binary frame을 반환합니다.
     ///
@@ -129,11 +130,53 @@ where
         &self,
         issued_at: Timestamp,
     ) -> Result<(), UnixLocalSessionHandoffServeError<G::Error>> {
-        let (mut stream, _) = self
+        let (stream, _) = self
             .listener
             .accept()
             .await
             .map_err(UnixLocalSessionHandoffServeError::Accept)?;
+        self.respond(stream, issued_at).await
+    }
+
+    /// Shutdown watch가 활성화될 때까지 연결을 순차적으로 처리합니다.
+    ///
+    /// 개별 peer/auth/write 실패는 redacted warning 후 다음 연결을 받습니다. Listener accept 또는 system
+    /// clock 실패만 daemon lifecycle 오류로 반환합니다.
+    ///
+    /// # Errors
+    ///
+    /// Listener accept가 실패하거나 현재 시각을 manifest timestamp로 표현할 수 없으면 종료합니다.
+    pub async fn run_until_shutdown(
+        self,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), UnixLocalSessionHandoffRunError> {
+        loop {
+            if *shutdown.borrow() {
+                return Ok(());
+            }
+            let accepted = tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                accepted = self.listener.accept() => accepted,
+            }
+            .map_err(UnixLocalSessionHandoffRunError::Accept)?;
+            let issued_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc())
+                .map_err(|_| UnixLocalSessionHandoffRunError::ClockUnavailable)?;
+            if let Err(error) = self.respond(accepted.0, issued_at).await {
+                tracing::warn!(%error, "local session IPC request rejected");
+            }
+        }
+    }
+
+    async fn respond(
+        &self,
+        mut stream: tokio::net::UnixStream,
+        issued_at: Timestamp,
+    ) -> Result<(), UnixLocalSessionHandoffServeError<G::Error>> {
         let peer = stream
             .peer_cred()
             .map_err(UnixLocalSessionHandoffServeError::PeerCredentials)?;
@@ -348,6 +391,14 @@ where
     Shutdown(#[source] io::Error),
 }
 
+#[derive(Debug, Error)]
+pub enum UnixLocalSessionHandoffRunError {
+    #[error("local session IPC listener failed")]
+    Accept(#[source] io::Error),
+    #[error("local session IPC system clock is unavailable")]
+    ClockUnavailable,
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -516,5 +567,34 @@ mod tests {
             UnixLocalSessionHandoffServer::bind(root.path(), issuer),
             Err(UnixLocalSessionHandoffBindError::UnsafeIpcDirectoryPermissions)
         ));
+    }
+
+    #[tokio::test]
+    async fn accept_loop_stops_on_shutdown_and_removes_its_socket() {
+        let root = TempDir::new().expect("root");
+        let (issuer, _) = local_session_handoff_pair(
+            VaultId::generate(),
+            SharedSequenceGenerator {
+                values: Arc::new(Mutex::new(VecDeque::from([[3; 32]]))),
+            },
+            Duration::seconds(30),
+            Duration::minutes(15),
+            1,
+            1,
+        )
+        .expect("pair");
+        let server = UnixLocalSessionHandoffServer::bind(root.path(), issuer).expect("server");
+        let socket_path = server.socket_path().to_path_buf();
+        let (shutdown_sender, shutdown_receiver) = tokio::sync::watch::channel(false);
+        let daemon = tokio::spawn(server.run_until_shutdown(shutdown_receiver));
+
+        let mut stream = UnixStream::connect(&socket_path).await.expect("connect");
+        let mut frame = Zeroizing::new([0_u8; HANDOFF_FRAME_BYTES]);
+        stream.read_exact(&mut frame[..]).await.expect("frame");
+        assert_eq!(&frame[1..33], &[3; 32]);
+        shutdown_sender.send(true).expect("shutdown");
+        daemon.await.expect("task").expect("daemon");
+
+        assert!(!socket_path.exists());
     }
 }

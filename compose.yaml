@@ -15,8 +15,9 @@ services:
       KNOWLEDGEOS_STATE_ROOT: /data/state
       KNOWLEDGEOS_LOG: ${KNOWLEDGEOS_LOG:-knowledgeos_backend=info}
       KNOWLEDGEOS_MAX_MARKDOWN_BYTES: ${KNOWLEDGEOS_MAX_MARKDOWN_BYTES:-5242880}
+      KNOWLEDGEOS_TRUSTED_ORIGIN: ${KNOWLEDGEOS_TRUSTED_ORIGIN:-http://127.0.0.1:3000}
     ports:
-      - "${KNOWLEDGEOS_PORT:-3000}:3000"
+      - "127.0.0.1:${KNOWLEDGEOS_PORT:-3000}:3000"
     volumes:
       - type: bind
         source: ./knowledge

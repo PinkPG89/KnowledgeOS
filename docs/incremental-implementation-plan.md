@@ -114,9 +114,19 @@
   `0600`을 강제하고 directory/socket owner 일치와 Tokio `peer_cred()` UID를 검증한 뒤에만 handoff를
   발급한다. 응답은 secret 문자열/JSON을 만들지 않는 고정 41-byte binary frame이며 drop 시 생성한
   socket inode가 그대로일 때만 제거한다. 기존 endpoint는 stale 여부를 추측해 자동 삭제하지 않는다.
-- 다음 구현 단위는 Unix IPC accept loop의 startup/shutdown lifecycle과 handoff exchange endpoint,
-  `HttpOnly` session cookie를 조립하는 것이다. Windows named pipe ACL adapter와 Android Keystore
-  adapter는 같은 application contract의 별도 platform 단위로 진행한다.
+- Unix IPC accept loop를 production server startup/shutdown watch에 연결했다. Bind 실패는 Markdown
+  server를 중단하지 않지만 native provisioning resource 전체를 비활성화한다. 개별 peer/write 실패는
+  redacted warning 후 다음 연결을 받고 listener/clock 실패는 daemon을 종료한다. 정상 shutdown은
+  HTTP graceful shutdown과 IPC socket cleanup을 함께 수행한다.
+- `POST /api/native/session/exchange`는 configured exact `Origin`과 lowercase 32-byte handoff만 받아
+  single-use session으로 교환한다. Session bearer는 body에 반환하지 않고 host-only `HttpOnly`,
+  `SameSite=Strict`, `Path=/api/native`, `Max-Age=900` cookie로 전달하며 response는 `no-store`다.
+  HTTPS origin에는 `Secure`를 붙인다. Non-loopback bind는 명시적인
+  `KNOWLEDGEOS_TRUSTED_ORIGIN`이 필요하며 HTTPS 또는 container가 loopback에만 publish하는 명시적
+  loopback HTTP origin이 아니면 startup을 거부한다.
+- 다음 구현 단위는 cookie session authentication extractor와 local-only provisioning challenge API다.
+  Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
+  platform 단위로 진행한다.
 
 ## 실행 원칙
 

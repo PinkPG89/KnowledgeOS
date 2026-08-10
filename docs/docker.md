@@ -27,7 +27,8 @@ docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml ps
 다른 localhost UI port가 필요하면 `KNOWLEDGEOS_PORT`를 지정합니다.
 
 ```bash
-KNOWLEDGEOS_PORT=3035 docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml up --build --detach
+KNOWLEDGEOS_PORT=3035 KNOWLEDGEOS_TRUSTED_ORIGIN=http://127.0.0.1:3035 \
+  docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml up --build --detach
 ```
 
 ## Smoke Test
@@ -56,3 +57,6 @@ docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml down
 - frontend만 external `frontend` network에 연결해 Nginx Proxy Manager가 접근합니다.
 - Many Notes와 SilverBullet이 같은 Vault를 사용하므로 external watcher와 conflict UX 완성 전에는 동시 편집을 피합니다.
 - TLS와 외부 인증은 Nginx Proxy Manager에서 별도로 구성합니다.
+- Native session exchange는 browser `Origin`을 exact match하므로 외부 URL과 port를 바꾸면
+  `KNOWLEDGEOS_TRUSTED_ORIGIN`도 함께 변경합니다. Network-exposed origin은 HTTPS만 허용하고,
+  repository 개발 Compose의 평문 HTTP port는 `127.0.0.1`에만 publish합니다.

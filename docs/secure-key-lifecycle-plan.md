@@ -202,10 +202,27 @@ JSON/hex `String`을 만들지 않고 frame 자체도 `Zeroizing`으로 관리�
 device/inode를 기억해 정상 drop 시 같은 socket일 때만 제거하며, 기존 endpoint는 다른 process나
 symlink를 오인해 삭제하지 않도록 stale이어도 자동 제거하지 않는다.
 
-현재 adapter는 한 connection을 검증·응답하는 primitive까지 구현했다. Accept loop의
-startup/shutdown lifecycle, native browser launch, cookie/CSRF HTTP adapter는 아직 연결하지 않았으므로
-server public route와 실제 실행 socket에는 변화가 없다. Windows는 named pipe DACL과 client token
-검증 adapter가 필요하고, Android는 IPC와 별도로 Android Keystore credential adapter가 필요하다.
+Unix production server는 IPC accept loop와 HTTP server가 하나의 shutdown watch를 공유한다. IPC bind가
+실패하면 Markdown server는 계속 실행하지만 `AppState::native_provisioning`을 `None`으로 바꿔 session
+endpoint가 `503`으로 fail-closed하게 한다. 개별 unauthorized peer, handoff capacity, client write
+실패는 secret·UID 없이 redacted warning만 남기고 다음 연결을 처리한다. Listener accept 또는 system
+clock 실패만 daemon을 종료하며 정상 shutdown은 생성한 socket을 inode 검증 후 제거한다.
+
+`POST /api/native/session/exchange`는 request `Origin`이 configured exact trusted origin과 일치하고 JSON
+body의 handoff가 정확히 64 lowercase hex character일 때만 gateway를 호출한다. Origin 실패는 handoff를
+소비하지 않으며 성공·만료·잘못된 handoff는 모두 single-use/generic `401` 계약을 따른다. Session
+bearer는 response body에 포함하지 않고 `knowledgeos_local_session` host-only cookie에만 기록한다.
+Cookie는 `HttpOnly; SameSite=Strict; Path=/api/native; Max-Age=900`이며 HTTPS trusted origin에는
+`Secure`를 추가한다. Response는 `204`와 `Cache-Control: no-store, private`만 반환한다.
+
+Loopback bind의 기본 trusted origin은 해당 `http://<bind-address>`다. Non-loopback bind는 exact
+`KNOWLEDGEOS_TRUSTED_ORIGIN`을 반드시 지정해야 한다. HTTPS 또는 container port가 host loopback에만
+publish되는 명시적 loopback HTTP origin이 아니면 startup을 거부한다. 이 정책은 평문 LAN cookie와
+임의 `Origin` 허용을 방지한다.
+
+Native browser launch와 URL fragment 제거 frontend는 아직 연결하지 않았다. Windows는 named pipe
+DACL과 client token 검증 adapter가 필요하고, Android는 IPC와 별도로 Android Keystore credential
+adapter가 필요하다.
 macOS도 Unix IPC layer는 재사용하지만 현재 `GuardedOsSecretStore`가 macOS를 지원하지 않으므로
 Keychain adapter가 추가되기 전에는 전체 native provisioning resource가 활성화되지 않는다.
 
@@ -305,8 +322,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 11. 완료: bounded blocking worker 기반 lazy local token authentication runtime
 12. 완료: token을 출력하지 않는 trusted local bootstrap command와 bounded session handoff contract
 13. 완료: native session pair composition과 Unix private socket/peer UID handoff primitive
-14. 다음: IPC accept lifecycle, handoff exchange/cookie와 local-only challenge API 조립
-15. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
+14. 완료: IPC accept lifecycle과 same-origin handoff exchange/HttpOnly cookie 조립
+15. 다음: cookie session authentication과 local-only challenge API 조립
+16. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
 
 ## 중간 리팩터링 점검
 
@@ -318,8 +336,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 완료: 명시적 trusted command만 credential bootstrap을 실행하고 secret 없는 receipt를 반환
 - 완료: native issuer와 HTTP gateway 권한을 분리한 one-time session handoff application contract
 - 완료: Unix private directory/socket permission, owner/peer UID와 fixed binary frame adapter
-- 제외: public API 노출, HTTP-triggered credential 생성, IPC accept daemon/browser launch, Windows named
-  pipe, Android Keystore, Vault rebind, key provisioning 동작 변경
+- 완료: Unix accept/shutdown daemon과 exact-origin handoff exchange/HttpOnly session cookie
+- 제외: challenge/key-operation API, HTTP-triggered credential 생성, native browser launch, Windows named
+  pipe, Android Keystore/Keychain, Vault rebind, key provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위
 lifecycle contract가 통과한 뒤 각각 독립된 구현 단위로 진행한다.
