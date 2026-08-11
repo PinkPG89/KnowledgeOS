@@ -17,6 +17,7 @@ pub mod config;
 pub mod domain;
 pub mod error;
 pub mod infrastructure;
+pub mod native_key_lifecycle_runtime;
 pub mod native_provisioning;
 pub mod native_provisioning_runtime;
 pub mod state;

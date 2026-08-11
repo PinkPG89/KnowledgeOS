@@ -159,6 +159,29 @@ where
             .map_err(NativeProvisioningRuntimeError::Challenge)
     }
 
+    /// 검증된 native browser session으로 challenge를 소비해 단발성 approval로 변환합니다.
+    ///
+    /// # Errors
+    ///
+    /// session Vault, challenge, expiry 또는 exact confirmation이 유효하지 않으면 approval을 만들지
+    /// 않습니다.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn consume_challenge_for_session(
+        &self,
+        session: AuthenticatedLocalSession,
+        challenge_id: &str,
+        supplied_confirmation: &str,
+        consumed_at: Timestamp,
+    ) -> Result<ExplicitKeyProvisioningApproval, NativeProvisioningRuntimeError<S::Error, G::Error>>
+    {
+        if session.vault_id() != self.vault_id {
+            return Err(NativeProvisioningRuntimeError::SessionVaultMismatch);
+        }
+        self.challenge_registry
+            .consume(challenge_id, supplied_confirmation, consumed_at)
+            .map_err(NativeProvisioningRuntimeError::Challenge)
+    }
+
     /// challenge를 한 번 소비해 lifecycle service 전용 approval capability로 변환합니다.
     ///
     /// # Errors

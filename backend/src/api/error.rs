@@ -381,6 +381,56 @@ impl ApiError {
         )
     }
 
+    #[must_use]
+    pub fn invalid_provisioning_execution_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_provisioning_execution_request",
+            "Challenge ID and confirmation must use the required format",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn provisioning_confirmation_mismatch() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "provisioning_confirmation_mismatch",
+            "Provisioning confirmation did not match",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn provisioning_challenge_not_active() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "provisioning_challenge_not_active",
+            "Provisioning challenge is unavailable or expired",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn key_lifecycle_conflict() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "key_lifecycle_conflict",
+            "Requested key operation conflicts with the active key state",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn key_operation_review_required() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "key_operation_review_required",
+            "Key operation did not complete cleanly; inspect lifecycle state before retrying",
+            None,
+        )
+    }
+
     /// 저장소 경계 관리(Vault) 에러를 수신하여 적절한 HTTP 코드로 분기합니다.
     fn from_read_vault(error: VaultError) -> Self {
         match error {

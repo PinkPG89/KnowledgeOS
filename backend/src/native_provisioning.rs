@@ -8,6 +8,7 @@ use time::Duration;
 
 use crate::{
     application::{
+        key_lifecycle_service::KeyLifecycleService,
         local_provisioning_bootstrap::TrustedLocalProvisioningBootstrap,
         local_session_handoff::{
             LocalSessionGateway, LocalSessionHandoffConfigurationError,
@@ -16,12 +17,15 @@ use crate::{
     },
     domain::knowledge_object::identity::{KeyId, VaultId},
     infrastructure::{
-        guarded_os_keyring_store::GuardedOsSecretStoreError,
+        guarded_os_keyring_store::{GuardedOsKeyringStore, GuardedOsSecretStoreError},
+        key_metadata_store::{KeyMetadataStore, KeyMetadataStoreError},
         local_provisioning_token_store::LocalProvisioningTokenStore,
         os_random_challenge_generator::OsRandomChallengeGenerator,
+        os_random_key_generator::OsRandomKeyGenerator,
         vault::VaultRoot,
         vault_identity_store::{ActiveVaultIdentity, VaultIdentityStore, VaultIdentityStoreError},
     },
+    native_key_lifecycle_runtime::{NativeKeyLifecycleRuntime, OsNativeKeyLifecycleRuntime},
     native_provisioning_runtime::{
         NativeProvisioningRuntimeConfigurationError, OsNativeProvisioningRuntime,
     },
@@ -51,6 +55,7 @@ pub struct NativeProvisioningResources {
     token_store: LocalProvisioningTokenStore,
     trusted_bootstrap: TrustedLocalProvisioningBootstrap<LocalProvisioningTokenStore>,
     runtime: OsNativeProvisioningRuntime,
+    key_lifecycle_runtime: OsNativeKeyLifecycleRuntime,
     trusted_session_issuer: OsTrustedLocalSessionHandoffIssuer,
     session_gateway: OsLocalSessionGateway,
 }
@@ -81,6 +86,14 @@ impl NativeProvisioningResources {
             DEFAULT_CHALLENGE_TTL,
             DEFAULT_MAX_OUTSTANDING_CHALLENGES,
         )?;
+        let key_metadata = KeyMetadataStore::open(identity_store.state_root())?;
+        let key_store =
+            GuardedOsKeyringStore::new(identity.vault_id(), identity_store.state_root())?;
+        let key_lifecycle_runtime = NativeKeyLifecycleRuntime::new(
+            KeyLifecycleService::new(key_metadata, key_store, OsRandomKeyGenerator),
+            DEFAULT_BLOCKING_LIMIT,
+        )
+        .map_err(NativeProvisioningResourcesError::LifecycleRuntime)?;
         let trusted_bootstrap = TrustedLocalProvisioningBootstrap::new(
             identity.vault_id(),
             token_store.clone(),
@@ -101,6 +114,7 @@ impl NativeProvisioningResources {
             token_store,
             trusted_bootstrap,
             runtime,
+            key_lifecycle_runtime,
             trusted_session_issuer,
             session_gateway,
         })
@@ -132,6 +146,11 @@ impl NativeProvisioningResources {
     #[must_use]
     pub const fn runtime(&self) -> &OsNativeProvisioningRuntime {
         &self.runtime
+    }
+
+    #[must_use]
+    pub const fn key_lifecycle_runtime(&self) -> &OsNativeKeyLifecycleRuntime {
+        &self.key_lifecycle_runtime
     }
 
     /// HTTP adapter가 handoff 교환과 session 인증에 사용할 수 있는 제한된 facade입니다.
@@ -170,6 +189,7 @@ impl fmt::Debug for NativeProvisioningResources {
             .field("credential", &"[LAZY; REDACTED]")
             .field("trusted_bootstrap", &self.trusted_bootstrap)
             .field("runtime", &self.runtime)
+            .field("key_lifecycle_runtime", &self.key_lifecycle_runtime)
             .field("session_gateway", &self.session_gateway)
             .field("trusted_session_issuer", &"[PRIVATE IPC ONLY]")
             .finish_non_exhaustive()
@@ -182,8 +202,15 @@ pub enum NativeProvisioningResourcesError {
     Identity(#[from] VaultIdentityStoreError),
     #[error("native provisioning credential adapter is unavailable")]
     Credential(#[from] GuardedOsSecretStoreError),
+    #[error("native key lifecycle metadata is unavailable")]
+    KeyMetadata(#[from] KeyMetadataStoreError),
     #[error("native provisioning runtime configuration is invalid")]
     Runtime(#[from] NativeProvisioningRuntimeConfigurationError),
+    #[error("native key lifecycle runtime configuration is invalid")]
+    LifecycleRuntime(
+        #[source]
+        crate::bounded_blocking::BoundedBlockingExecutorConfigurationError,
+    ),
     #[error("native provisioning bootstrap configuration is invalid")]
     Bootstrap(#[from] crate::application::local_provisioning_bootstrap::TrustedLocalProvisioningBootstrapConfigurationError),
     #[error("native local session configuration is invalid")]
@@ -223,6 +250,7 @@ mod tests {
             first.provisioning_token_id()
         );
         assert_eq!(first.runtime().blocking_limit(), 2);
+        assert_eq!(first.key_lifecycle_runtime().blocking_limit(), 2);
         assert_eq!(first.trusted_bootstrap().blocking_limit(), 2);
         assert_eq!(first.trusted_bootstrap().vault_id(), first.vault_id());
         assert_eq!(first.runtime().vault_id(), first.vault_id());
@@ -241,6 +269,7 @@ mod tests {
         assert!(!debug.contains("io.knowledgeos.local-provisioning"));
         assert!(state_root.join("vault-identity.json").is_file());
         assert!(state_root.join("keyring-write.lock").is_file());
+        assert!(state_root.join("key-metadata.sqlite").is_file());
     }
 
     #[test]

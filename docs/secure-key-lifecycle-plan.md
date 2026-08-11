@@ -231,6 +231,23 @@ response는 non-secret challenge ID, exact confirmation phrase, expiry와 `Cache
 private`만 포함한다. Confirmation consume endpoint는 approval을 버리지 않도록 lifecycle operation과
 한 요청 안에서 결합할 때 추가한다.
 
+`POST /api/native/provisioning/execute`는 같은 session/Origin 경계를 다시
+검증하고 exact confirmation을 consume-before-verify 정책으로 단 한 번 소비한다. 생성된
+`ExplicitKeyProvisioningApproval`은 response나 다른 registry에 저장하지 않고 즉시 bounded blocking
+`NativeKeyLifecycleRuntime`으로 이동해 `KeyLifecycleService::provision/rotate`가 소유권을 소비한다.
+SQLite metadata와 OS keyring 작업은 async runtime thread에서 직접 실행하지 않으며 기본 동시성은 2다.
+
+정상 완료는 non-secret key ID, purpose, pointer generation을 `200`과 `no-store`로 반환한다. Rotation의
+active pointer publish 뒤 이전 key retirement만 실패한 `RotationCommitted` 상태는 재시도하면 추가
+rotation이 발생하므로 실패로 숨기지 않고 `202`, `retirement_pending=true`, 이전 key ID를 반환한다.
+그 밖의 secure create/read-back/metadata publish 실패와 blocking task 결과 불명확 상태는
+`key_operation_review_required`로 반환하며 lifecycle metadata를 점검하기 전 자동 재시도하지 않는다.
+Client disconnect로 response를 받지 못해도 blocking 작업은 계속될 수 있으므로 향후 status endpoint가
+복구 기준이 된다.
+
+Challenge ID는 URL path/query가 아니라 strict JSON body에서만 받는다. Reverse proxy access log와
+browser history에 one-time locator가 남지 않게 하기 위한 정책이다.
+
 Loopback bind의 기본 trusted origin은 해당 `http://<bind-address>`다. Non-loopback bind는 exact
 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 반드시 지정해야 한다. HTTPS 또는 container port가 host loopback에만
 publish되는 명시적 loopback HTTP origin이 아니면 startup을 거부한다. 이 정책은 평문 LAN cookie와
@@ -340,8 +357,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 13. 완료: native session pair composition과 Unix private socket/peer UID handoff primitive
 14. 완료: IPC accept lifecycle과 same-origin handoff exchange/HttpOnly cookie 조립
 15. 완료: cookie session authentication과 local-only challenge issue API 조립
-16. 다음: challenge consume과 `KeyLifecycleService` 실행을 한 요청에 원자적으로 연결
-17. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
+16. 완료: challenge consume과 `KeyLifecycleService` 실행을 한 요청에 원자적으로 연결
+17. 다음: non-secret lifecycle status/readiness API와 review-required 복구 흐름
+18. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
 
 ## 중간 리팩터링 점검
 
@@ -355,7 +373,8 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 완료: Unix private directory/socket permission, owner/peer UID와 fixed binary frame adapter
 - 완료: Unix accept/shutdown daemon과 exact-origin handoff exchange/HttpOnly session cookie
 - 완료: token authenticator와 registry 분리, cookie extractor와 session 기반 challenge issue API
-- 제외: challenge consume/key-operation API, HTTP-triggered credential 생성, native browser launch, Windows named
+- 완료: bounded lifecycle runtime과 session challenge consume/execute API, committed rotation receipt
+- 제외: lifecycle status/recovery API, HTTP-triggered credential 생성, native browser launch, Windows named
   pipe, Android Keystore/Keychain, Vault rebind, key provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위

@@ -131,8 +131,18 @@
   expiry를 검증한다. `POST /api/native/provisioning/challenges`는 caller가 `VaultId`나 장기 token을
   전달하지 않고 strict action/purpose만 선택해 exact confirmation phrase와 expiry를 발급하며 response는
   `no-store`다.
-- 다음 구현 단위는 challenge consume과 `KeyLifecycleService` 실행을 한 요청에 결합하는 authenticated
-  lifecycle API다. Approval만 생성하고 버리는 독립 consume endpoint는 만들지 않는다.
+- Challenge consume과 `KeyLifecycleService` 실행을 한 요청에 결합했으며, approval만 생성하고 버리는
+  독립 consume endpoint는 만들지 않았다.
+- `POST /api/native/provisioning/execute`가 이 경계를 구현한다. Challenge ID는 access log에 남는 URL이
+  아니라 strict JSON body에서만 받는다. Exact
+  confirmation은 consume-before-verify로 단 한 번 사용하며 approval capability는 즉시 bounded blocking
+  lifecycle runtime으로 이동한다. 성공 receipt는 key ID/purpose/generation만 반환하고 key material은
+  노출하지 않는다.
+- Rotation pointer commit 뒤 이전 key retirement만 실패한 상태는 blind retry를 막기 위해 `202`와
+  `retirement_pending=true`로 명시한다. 그 밖의 부분 실패나 task 결과 불명확 상태는 lifecycle metadata
+  확인 전 재시도하지 않는 `key_operation_review_required` 계약을 사용한다.
+- 다음 구현 단위는 active pointer와 review-required 상태를 확인할 non-secret lifecycle status/readiness
+  API다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

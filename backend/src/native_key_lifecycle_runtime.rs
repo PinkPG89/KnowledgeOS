@@ -1,0 +1,412 @@
+use std::{error::Error as StdError, fmt};
+
+use thiserror::Error;
+
+use crate::{
+    application::{
+        key_lifecycle_service::{
+            KeyLifecycleRepository, KeyLifecycleService, KeyLifecycleServiceError,
+            KeyMaterialGenerator, ProvisionedKey, RotatedKey, SecureKeyStore,
+        },
+        key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction},
+    },
+    bounded_blocking::{
+        BoundedBlockingError, BoundedBlockingExecutor, BoundedBlockingExecutorConfigurationError,
+    },
+    domain::{
+        key_lifecycle::{ActiveKeyPointer, KeyPurpose},
+        knowledge_object::{
+            identity::{KeyId, VaultId},
+            manifest::Timestamp,
+        },
+    },
+    infrastructure::{
+        guarded_os_keyring_store::GuardedOsKeyringStore, key_metadata_store::KeyMetadataStore,
+        os_random_key_generator::OsRandomKeyGenerator,
+    },
+};
+
+pub type OsNativeKeyLifecycleRuntime =
+    NativeKeyLifecycleRuntime<KeyMetadataStore, GuardedOsKeyringStore, OsRandomKeyGenerator>;
+
+/// Native lifecycle 실행 결과의 non-secret receipt입니다.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CompletedNativeKeyOperation {
+    Provisioned(ProvisionedKey),
+    Rotated(RotatedKey),
+    RotationCommitted {
+        previous_key_id: KeyId,
+        active_pointer: ActiveKeyPointer,
+    },
+}
+
+impl CompletedNativeKeyOperation {
+    #[must_use]
+    pub const fn action(&self) -> KeyProvisioningAction {
+        match self {
+            Self::Provisioned(_) => KeyProvisioningAction::Provision,
+            Self::Rotated(_) | Self::RotationCommitted { .. } => KeyProvisioningAction::Rotate,
+        }
+    }
+
+    #[must_use]
+    pub const fn vault_id(&self) -> VaultId {
+        self.active_pointer().vault_id()
+    }
+
+    #[must_use]
+    pub const fn purpose(&self) -> KeyPurpose {
+        self.active_pointer().purpose()
+    }
+
+    #[must_use]
+    pub const fn key_id(&self) -> KeyId {
+        self.active_pointer().key_id()
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.active_pointer().generation()
+    }
+
+    #[must_use]
+    pub const fn previous_key_id(&self) -> Option<KeyId> {
+        match self {
+            Self::Provisioned(_) => None,
+            Self::Rotated(result) => Some(result.previous_key_id()),
+            Self::RotationCommitted {
+                previous_key_id, ..
+            } => Some(*previous_key_id),
+        }
+    }
+
+    #[must_use]
+    pub const fn retirement_pending(&self) -> bool {
+        matches!(self, Self::RotationCommitted { .. })
+    }
+
+    const fn active_pointer(&self) -> &ActiveKeyPointer {
+        match self {
+            Self::Provisioned(result) => result.active_pointer(),
+            Self::Rotated(result) => result.provisioned().active_pointer(),
+            Self::RotationCommitted { active_pointer, .. } => active_pointer,
+        }
+    }
+}
+
+/// 승인 capability를 bounded blocking worker에서 실제 lifecycle operation으로 소비합니다.
+#[derive(Clone)]
+pub struct NativeKeyLifecycleRuntime<R, S, G> {
+    service: KeyLifecycleService<R, S, G>,
+    blocking: BoundedBlockingExecutor,
+}
+
+impl<R, S, G> NativeKeyLifecycleRuntime<R, S, G> {
+    /// # Errors
+    ///
+    /// blocking limit가 0이면 runtime을 만들지 않습니다.
+    pub fn new(
+        service: KeyLifecycleService<R, S, G>,
+        blocking_limit: usize,
+    ) -> Result<Self, BoundedBlockingExecutorConfigurationError> {
+        Ok(Self {
+            service,
+            blocking: BoundedBlockingExecutor::new(blocking_limit)?,
+        })
+    }
+
+    #[must_use]
+    pub const fn blocking_limit(&self) -> usize {
+        self.blocking.limit()
+    }
+}
+
+impl<R, S, G> NativeKeyLifecycleRuntime<R, S, G>
+where
+    R: KeyLifecycleRepository + Clone + Send + Sync + 'static,
+    S: SecureKeyStore + Clone + Send + Sync + 'static,
+    G: KeyMaterialGenerator + Clone + Send + Sync + 'static,
+{
+    /// 단발성 approval을 정확히 한 lifecycle operation으로 소비합니다.
+    ///
+    /// # Errors
+    ///
+    /// blocking executor 또는 lifecycle 단계가 실패하면 단계가 보존된 redacted 오류를 반환합니다.
+    pub async fn execute(
+        &self,
+        approval: ExplicitKeyProvisioningApproval,
+        changed_at: Timestamp,
+    ) -> Result<
+        CompletedNativeKeyOperation,
+        NativeKeyLifecycleRuntimeError<G::Error, S::Error, R::Error>,
+    > {
+        let action = approval.request().action();
+        let service = self.service.clone();
+        self.blocking
+            .run(move || match action {
+                KeyProvisioningAction::Provision => service
+                    .provision(approval, changed_at, changed_at)
+                    .map(CompletedNativeKeyOperation::Provisioned),
+                KeyProvisioningAction::Rotate => {
+                    match service.rotate(approval, changed_at, changed_at, changed_at) {
+                        Ok(result) => Ok(CompletedNativeKeyOperation::Rotated(result)),
+                        Err(KeyLifecycleServiceError::RotationCommitted {
+                            previous_key_id,
+                            active_pointer,
+                            ..
+                        }) => Ok(CompletedNativeKeyOperation::RotationCommitted {
+                            previous_key_id,
+                            active_pointer,
+                        }),
+                        Err(error) => Err(error),
+                    }
+                }
+            })
+            .await
+            .map_err(NativeKeyLifecycleRuntimeError::Operation)
+    }
+}
+
+impl<R, S, G> fmt::Debug for NativeKeyLifecycleRuntime<R, S, G> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NativeKeyLifecycleRuntime")
+            .field("service", &"[REDACTED]")
+            .field("blocking_limit", &self.blocking_limit())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum NativeKeyLifecycleRuntimeError<G, S, R>
+where
+    G: StdError + 'static,
+    S: StdError + 'static,
+    R: StdError + 'static,
+{
+    #[error("native key lifecycle execution failed")]
+    Operation(#[source] BoundedBlockingError<KeyLifecycleServiceError<G, S, R>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        convert::Infallible,
+        sync::{Arc, Mutex},
+    };
+
+    use tempfile::TempDir;
+    use thiserror::Error;
+    use zeroize::Zeroizing;
+
+    use super::{CompletedNativeKeyOperation, NativeKeyLifecycleRuntime};
+    use crate::{
+        application::{
+            key_lifecycle_service::{
+                KeyLifecycleRepository, KeyLifecycleService, KeyMaterialGenerator, SecureKeyStore,
+            },
+            key_provisioning_approval::{KeyProvisioningAction, KeyProvisioningRequest},
+        },
+        domain::{
+            key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
+            knowledge_object::{
+                identity::{KeyId, VaultId},
+                manifest::Timestamp,
+            },
+        },
+        infrastructure::key_metadata_store::{KeyMetadataStore, KeyMetadataStoreError},
+    };
+
+    #[derive(Clone, Default)]
+    struct MemorySecureStore {
+        keys: Arc<Mutex<HashMap<KeyId, [u8; 32]>>>,
+    }
+
+    impl SecureKeyStore for MemorySecureStore {
+        type Error = Infallible;
+
+        fn create(
+            &self,
+            _vault_id: VaultId,
+            key_id: KeyId,
+            material: &[u8; 32],
+        ) -> Result<(), Self::Error> {
+            self.keys.lock().expect("keys").insert(key_id, *material);
+            Ok(())
+        }
+
+        fn read(
+            &self,
+            _vault_id: VaultId,
+            key_id: KeyId,
+        ) -> Result<Zeroizing<[u8; 32]>, Self::Error> {
+            Ok(Zeroizing::new(
+                *self.keys.lock().expect("keys").get(&key_id).expect("key"),
+            ))
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct FixedGenerator;
+
+    impl KeyMaterialGenerator for FixedGenerator {
+        type Error = Infallible;
+
+        fn generate(&self) -> Result<Zeroizing<[u8; 32]>, Self::Error> {
+            Ok(Zeroizing::new([0x91; 32]))
+        }
+    }
+
+    #[derive(Clone)]
+    struct RetirementFailingRepository(KeyMetadataStore);
+
+    #[derive(Debug, Error)]
+    enum RetirementRepositoryError {
+        #[error(transparent)]
+        Store(#[from] KeyMetadataStoreError),
+        #[error("retirement transition failed")]
+        Retirement,
+    }
+
+    impl KeyLifecycleRepository for RetirementFailingRepository {
+        type Error = RetirementRepositoryError;
+
+        fn insert_provisioning(&self, metadata: &KeyMetadata) -> Result<(), Self::Error> {
+            self.0.insert_provisioning(metadata).map_err(Into::into)
+        }
+
+        fn get(&self, key_id: KeyId) -> Result<Option<KeyMetadata>, Self::Error> {
+            self.0.get(key_id).map_err(Into::into)
+        }
+
+        fn active_pointer(
+            &self,
+            vault_id: VaultId,
+            purpose: KeyPurpose,
+        ) -> Result<Option<ActiveKeyPointer>, Self::Error> {
+            self.0.active_pointer(vault_id, purpose).map_err(Into::into)
+        }
+
+        fn activate_and_compare_swap_pointer(
+            &self,
+            vault_id: VaultId,
+            key_id: KeyId,
+            expected_metadata_revision: u64,
+            expected_generation: Option<u64>,
+            changed_at: Timestamp,
+        ) -> Result<ActiveKeyPointer, Self::Error> {
+            self.0
+                .activate_and_compare_swap_pointer(
+                    vault_id,
+                    key_id,
+                    expected_metadata_revision,
+                    expected_generation,
+                    changed_at,
+                )
+                .map_err(Into::into)
+        }
+
+        fn compare_and_swap_state(
+            &self,
+            _vault_id: VaultId,
+            _key_id: KeyId,
+            _expected_revision: u64,
+            _next_state: KeyState,
+            _changed_at: Timestamp,
+        ) -> Result<KeyMetadata, Self::Error> {
+            Err(RetirementRepositoryError::Retirement)
+        }
+    }
+
+    fn timestamp(second: u8) -> Timestamp {
+        Timestamp::parse(&format!("2026-08-11T00:00:{second:02}Z")).expect("timestamp")
+    }
+
+    fn approval(
+        vault_id: VaultId,
+        action: KeyProvisioningAction,
+    ) -> crate::application::key_provisioning_approval::ExplicitKeyProvisioningApproval {
+        let request = KeyProvisioningRequest::new(vault_id, KeyPurpose::ProtectedIndex, action);
+        request
+            .confirm(&request.required_confirmation())
+            .expect("approval")
+    }
+
+    #[tokio::test]
+    async fn executes_single_use_provision_and_rotation_on_bounded_worker() {
+        let directory = TempDir::new().expect("state");
+        let vault_id = VaultId::generate();
+        let runtime = NativeKeyLifecycleRuntime::new(
+            KeyLifecycleService::new(
+                KeyMetadataStore::open(directory.path()).expect("metadata"),
+                MemorySecureStore::default(),
+                FixedGenerator,
+            ),
+            1,
+        )
+        .expect("runtime");
+
+        let provisioned = runtime
+            .execute(
+                approval(vault_id, KeyProvisioningAction::Provision),
+                timestamp(1),
+            )
+            .await
+            .expect("provision");
+        assert_eq!(provisioned.action(), KeyProvisioningAction::Provision);
+        assert_eq!(provisioned.generation(), 1);
+        assert!(!provisioned.retirement_pending());
+
+        let rotated = runtime
+            .execute(
+                approval(vault_id, KeyProvisioningAction::Rotate),
+                timestamp(2),
+            )
+            .await
+            .expect("rotate");
+        assert!(matches!(rotated, CompletedNativeKeyOperation::Rotated(_)));
+        assert_eq!(rotated.generation(), 2);
+        assert_eq!(rotated.previous_key_id(), Some(provisioned.key_id()));
+        assert!(!rotated.retirement_pending());
+    }
+
+    #[tokio::test]
+    async fn reports_committed_rotation_as_success_with_retirement_pending() {
+        let directory = TempDir::new().expect("state");
+        let vault_id = VaultId::generate();
+        let runtime = NativeKeyLifecycleRuntime::new(
+            KeyLifecycleService::new(
+                RetirementFailingRepository(
+                    KeyMetadataStore::open(directory.path()).expect("metadata"),
+                ),
+                MemorySecureStore::default(),
+                FixedGenerator,
+            ),
+            1,
+        )
+        .expect("runtime");
+        let provisioned = runtime
+            .execute(
+                approval(vault_id, KeyProvisioningAction::Provision),
+                timestamp(1),
+            )
+            .await
+            .expect("provision");
+        let rotated = runtime
+            .execute(
+                approval(vault_id, KeyProvisioningAction::Rotate),
+                timestamp(2),
+            )
+            .await
+            .expect("committed rotation receipt");
+
+        assert!(matches!(
+            rotated,
+            CompletedNativeKeyOperation::RotationCommitted { .. }
+        ));
+        assert_eq!(rotated.generation(), 2);
+        assert_eq!(rotated.previous_key_id(), Some(provisioned.key_id()));
+        assert!(rotated.retirement_pending());
+    }
+}

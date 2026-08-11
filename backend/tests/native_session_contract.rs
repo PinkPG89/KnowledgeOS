@@ -342,3 +342,80 @@ async fn provisioning_challenge_rejects_missing_session_and_wrong_origin() {
         .expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn wrong_confirmation_consumes_challenge_before_lifecycle_execution() {
+    let fixture = Fixture::new();
+    let cookie = fixture.exchange_cookie().await;
+    let issue = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/challenges")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, &cookie)
+        .body(Body::from(
+            r#"{"action":"provision","purpose":"protected_index"}"#,
+        ))
+        .expect("issue request");
+    let issue_response = fixture
+        .application
+        .clone()
+        .oneshot(issue)
+        .await
+        .expect("issue response");
+    assert_eq!(issue_response.status(), StatusCode::OK);
+    let issue_body = issue_response
+        .into_body()
+        .collect()
+        .await
+        .expect("issue body")
+        .to_bytes();
+    let challenge: serde_json::Value = serde_json::from_slice(&issue_body).expect("JSON");
+    let challenge_id = challenge["challenge_id"].as_str().expect("challenge ID");
+    let confirmation = challenge["required_confirmation"]
+        .as_str()
+        .expect("confirmation");
+
+    let wrong = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/execute")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, &cookie)
+        .body(Body::from(
+            serde_json::json!({
+                "challenge_id": challenge_id,
+                "confirmation": "WRONG"
+            })
+            .to_string(),
+        ))
+        .expect("wrong confirmation");
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(wrong)
+        .await
+        .expect("wrong response");
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let replay = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/execute")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, cookie)
+        .body(Body::from(
+            serde_json::json!({
+                "challenge_id": challenge_id,
+                "confirmation": confirmation
+            })
+            .to_string(),
+        ))
+        .expect("replay");
+    let response = fixture
+        .application
+        .oneshot(replay)
+        .await
+        .expect("replay response");
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
