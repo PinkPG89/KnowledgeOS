@@ -8,7 +8,12 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
 
-use crate::application::key_lifecycle_service::KeyLifecycleRepository;
+use crate::application::{
+    key_lifecycle_service::KeyLifecycleRepository,
+    key_lifecycle_status::{
+        KeyLifecycleStatus, KeyLifecycleStatusRepository, SUPPORTED_KEY_PURPOSES,
+    },
+};
 use crate::domain::{
     key_lifecycle::{ActiveKeyPointer, KeyLifecycleError, KeyMetadata, KeyPurpose, KeyState},
     knowledge_object::{
@@ -277,6 +282,41 @@ impl KeyMetadataStore {
         load_pointer(&connection, vault_id, purpose, &self.database_path)
     }
 
+    /// Vault의 metadata와 active pointer를 하나의 `SQLite` read snapshot에서 읽습니다.
+    ///
+    /// Secure store를 열거하지 않으므로 key material이나 credential prompt를 발생시키지 않습니다.
+    ///
+    /// # Errors
+    ///
+    /// schema, row 또는 pointer binding이 손상됐으면 partial status를 반환하지 않습니다.
+    pub fn lifecycle_status(
+        &self,
+        vault_id: VaultId,
+    ) -> Result<KeyLifecycleStatus, KeyMetadataStoreError> {
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        verify_schema(&connection, &self.database_path)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|source| self.database_error(source))?;
+        let metadata = load_vault_metadata(&transaction, vault_id, &self.database_path)?;
+        let active_pointers = SUPPORTED_KEY_PURPOSES
+            .into_iter()
+            .map(|purpose| load_pointer(&transaction, vault_id, purpose, &self.database_path))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))?;
+        Ok(KeyLifecycleStatus::from_records(
+            vault_id,
+            &metadata,
+            &active_pointers,
+        ))
+    }
+
     fn initialize(&self, existed: bool) -> Result<(), KeyMetadataStoreError> {
         let _guard = self.lock_lifecycle()?;
         let mut connection = self.open_connection()?;
@@ -370,6 +410,12 @@ impl KeyLifecycleRepository for KeyMetadataStore {
             next_state,
             changed_at,
         )
+    }
+}
+
+impl KeyLifecycleStatusRepository for KeyMetadataStore {
+    fn lifecycle_status(&self, vault_id: VaultId) -> Result<KeyLifecycleStatus, Self::Error> {
+        Self::lifecycle_status(self, vault_id)
     }
 }
 
@@ -509,6 +555,39 @@ fn load_metadata(
         .map_err(|source| database_error(database_path, source))?;
     row.map(|row| metadata_from_row(row, database_path))
         .transpose()
+}
+
+fn load_vault_metadata(
+    connection: &Connection,
+    vault_id: VaultId,
+    database_path: &Path,
+) -> Result<Vec<KeyMetadata>, KeyMetadataStoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT vault_id, key_id, purpose, state, created_at, state_changed_at, revision
+             FROM key_metadata
+             WHERE vault_id = ?1
+             ORDER BY purpose ASC, created_at ASC, key_id ASC",
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    let rows = statement
+        .query_map([vault_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })
+        .map_err(|source| database_error(database_path, source))?;
+    rows.map(|row| {
+        row.map_err(|source| database_error(database_path, source))
+            .and_then(|raw| metadata_from_row(raw, database_path))
+    })
+    .collect()
 }
 
 #[allow(clippy::type_complexity)]

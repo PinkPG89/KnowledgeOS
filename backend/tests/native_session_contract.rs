@@ -419,3 +419,49 @@ async fn wrong_confirmation_consumes_challenge_before_lifecycle_execution() {
         .expect("replay response");
     assert_eq!(response.status(), StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn authenticated_status_reports_metadata_only_uninitialized_readiness() {
+    let fixture = Fixture::new();
+    let cookie = fixture.exchange_cookie().await;
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/native/provisioning/status")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("status request");
+
+    let response = fixture
+        .application
+        .oneshot(request)
+        .await
+        .expect("status response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .expect("cache control"),
+        "no-store, private"
+    );
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+    assert_eq!(payload["metadata_scope"], "tracked_metadata_only");
+    assert_eq!(payload["untracked_secure_keys_detectable"], false);
+    assert_eq!(payload["review_required"], false);
+    let purposes = payload["purposes"].as_array().expect("purposes");
+    assert_eq!(purposes.len(), 2);
+    assert!(purposes.iter().all(|purpose| {
+        purpose["readiness"] == "uninitialized"
+            && purpose["active_key"].is_null()
+            && purpose["review_items"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+    }));
+}

@@ -141,8 +141,15 @@
 - Rotation pointer commit 뒤 이전 key retirement만 실패한 상태는 blind retry를 막기 위해 `202`와
   `retirement_pending=true`로 명시한다. 그 밖의 부분 실패나 task 결과 불명확 상태는 lifecycle metadata
   확인 전 재시도하지 않는 `key_operation_review_required` 계약을 사용한다.
-- 다음 구현 단위는 active pointer와 review-required 상태를 확인할 non-secret lifecycle status/readiness
-  API다.
+- Active pointer와 review-required 상태를 확인할 non-secret lifecycle status/readiness API를 추가했다.
+- `GET /api/native/provisioning/status`가 authenticated metadata-only snapshot을 제공한다. Purpose별
+  `uninitialized/ready/review_required`, active key generation, 정상 `retiring_keys`, 실제 review item을
+  분리하며 key material이나 OS credential을 읽지 않는다.
+- Metadata 이전 secure store 실패는 status에서 자동 발견할 수 없으므로 실행 오류에 non-secret
+  `review_key_id`와 실패 stage를 포함한다. API는 이 한계를
+  `metadata_scope=tracked_metadata_only`, `untracked_secure_keys_detectable=false`로 명시한다.
+- 다음 구현 단위는 secure create 전에 durable operation journal을 기록하고 process/client interruption을
+  reconciliation하는 복구 경계다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

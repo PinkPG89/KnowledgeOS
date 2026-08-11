@@ -8,6 +8,7 @@ use crate::{
             KeyLifecycleRepository, KeyLifecycleService, KeyLifecycleServiceError,
             KeyMaterialGenerator, ProvisionedKey, RotatedKey, SecureKeyStore,
         },
+        key_lifecycle_status::{KeyLifecycleStatus, KeyLifecycleStatusRepository},
         key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction},
     },
     bounded_blocking::{
@@ -165,6 +166,25 @@ where
             .await
             .map_err(NativeKeyLifecycleRuntimeError::Operation)
     }
+
+    /// Key material을 읽지 않고 active Vault의 non-secret lifecycle status를 조회합니다.
+    ///
+    /// # Errors
+    ///
+    /// blocking executor나 metadata snapshot 조회가 실패하면 partial status를 반환하지 않습니다.
+    pub async fn status(
+        &self,
+        vault_id: VaultId,
+    ) -> Result<KeyLifecycleStatus, NativeKeyLifecycleRuntimeError<G::Error, S::Error, R::Error>>
+    where
+        R: KeyLifecycleStatusRepository,
+    {
+        let repository = self.service.repository().clone();
+        self.blocking
+            .run(move || repository.lifecycle_status(vault_id))
+            .await
+            .map_err(NativeKeyLifecycleRuntimeError::Status)
+    }
 }
 
 impl<R, S, G> fmt::Debug for NativeKeyLifecycleRuntime<R, S, G> {
@@ -186,6 +206,8 @@ where
 {
     #[error("native key lifecycle execution failed")]
     Operation(#[source] BoundedBlockingError<KeyLifecycleServiceError<G, S, R>>),
+    #[error("native key lifecycle status is unavailable")]
+    Status(#[source] BoundedBlockingError<R>),
 }
 
 #[cfg(test)]
@@ -205,6 +227,10 @@ mod tests {
         application::{
             key_lifecycle_service::{
                 KeyLifecycleRepository, KeyLifecycleService, KeyMaterialGenerator, SecureKeyStore,
+            },
+            key_lifecycle_status::{
+                KeyLifecycleReviewReason, KeyLifecycleStatus, KeyLifecycleStatusRepository,
+                KeyPurposeReadiness,
             },
             key_provisioning_approval::{KeyProvisioningAction, KeyProvisioningRequest},
         },
@@ -319,6 +345,12 @@ mod tests {
         }
     }
 
+    impl KeyLifecycleStatusRepository for RetirementFailingRepository {
+        fn lifecycle_status(&self, vault_id: VaultId) -> Result<KeyLifecycleStatus, Self::Error> {
+            self.0.lifecycle_status(vault_id).map_err(Into::into)
+        }
+    }
+
     fn timestamp(second: u8) -> Timestamp {
         Timestamp::parse(&format!("2026-08-11T00:00:{second:02}Z")).expect("timestamp")
     }
@@ -357,6 +389,11 @@ mod tests {
         assert_eq!(provisioned.action(), KeyProvisioningAction::Provision);
         assert_eq!(provisioned.generation(), 1);
         assert!(!provisioned.retirement_pending());
+        let provisioned_status = runtime.status(vault_id).await.expect("provision status");
+        assert_eq!(
+            provisioned_status.purposes()[0].readiness(),
+            KeyPurposeReadiness::Ready
+        );
 
         let rotated = runtime
             .execute(
@@ -369,6 +406,9 @@ mod tests {
         assert_eq!(rotated.generation(), 2);
         assert_eq!(rotated.previous_key_id(), Some(provisioned.key_id()));
         assert!(!rotated.retirement_pending());
+        let rotated_status = runtime.status(vault_id).await.expect("status");
+        assert!(!rotated_status.review_required());
+        assert_eq!(rotated_status.purposes()[0].retiring_keys().len(), 1);
     }
 
     #[tokio::test]
@@ -408,5 +448,11 @@ mod tests {
         assert_eq!(rotated.generation(), 2);
         assert_eq!(rotated.previous_key_id(), Some(provisioned.key_id()));
         assert!(rotated.retirement_pending());
+        let status = runtime.status(vault_id).await.expect("review status");
+        assert!(status.review_required());
+        assert_eq!(
+            status.purposes()[0].review_items()[0].reason(),
+            KeyLifecycleReviewReason::RetirementTransitionIncomplete
+        );
     }
 }

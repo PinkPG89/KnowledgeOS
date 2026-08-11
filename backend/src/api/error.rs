@@ -431,6 +431,29 @@ impl ApiError {
         )
     }
 
+    #[must_use]
+    pub fn key_operation_review_required_for(review_key_id: &str, stage: &'static str) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "key_operation_review_required",
+            "Key operation did not complete cleanly; inspect lifecycle state before retrying",
+            Some(json!({
+                "review_key_id": review_key_id,
+                "stage": stage,
+            })),
+        )
+    }
+
+    #[must_use]
+    pub fn key_lifecycle_status_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "key_lifecycle_status_unavailable",
+            "Key lifecycle metadata status is unavailable",
+            None,
+        )
+    }
+
     /// 저장소 경계 관리(Vault) 에러를 수신하여 적절한 HTTP 코드로 분기합니다.
     fn from_read_vault(error: VaultError) -> Self {
         match error {

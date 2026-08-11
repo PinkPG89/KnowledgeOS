@@ -3,7 +3,7 @@ use axum::{
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -13,6 +13,7 @@ use crate::{
     api::error::ApiError,
     application::key_lifecycle_service::KeyLifecycleServiceError,
     application::{
+        key_lifecycle_status::{KeyLifecycleReviewReason, KeyPurposeReadiness},
         key_provisioning_approval::KeyProvisioningAction,
         key_provisioning_challenge::KeyProvisioningChallengeError,
         local_session_handoff::AuthenticatedLocalSession,
@@ -80,11 +81,124 @@ struct ExecuteProvisioningChallengeResponse {
     retirement_pending: bool,
 }
 
+#[derive(Serialize)]
+struct KeyLifecycleStatusResponse {
+    vault_id: crate::domain::knowledge_object::identity::VaultId,
+    review_required: bool,
+    metadata_scope: &'static str,
+    untracked_secure_keys_detectable: bool,
+    purposes: Vec<KeyPurposeStatusResponse>,
+}
+
+#[derive(Serialize)]
+struct KeyPurposeStatusResponse {
+    purpose: KeyPurpose,
+    readiness: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_key: Option<ActiveKeyStatusResponse>,
+    review_items: Vec<KeyReviewItemResponse>,
+    retiring_keys: Vec<crate::domain::knowledge_object::identity::KeyId>,
+}
+
+#[derive(Serialize)]
+struct ActiveKeyStatusResponse {
+    key_id: crate::domain::knowledge_object::identity::KeyId,
+    generation: u64,
+}
+
+#[derive(Serialize)]
+struct KeyReviewItemResponse {
+    key_id: crate::domain::knowledge_object::identity::KeyId,
+    state: crate::domain::key_lifecycle::KeyState,
+    reason: &'static str,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/native/provisioning/challenges", post(issue_challenge))
         .route("/native/provisioning/execute", post(execute_challenge))
+        .route("/native/provisioning/status", get(lifecycle_status))
         .layer(DefaultBodyLimit::max(MAX_CHALLENGE_BODY_BYTES))
+}
+
+/// Active Vault의 non-secret key metadata readiness를 반환합니다.
+///
+/// Secure store를 열거하지 않으므로 credential prompt나 key material 접근을 발생시키지 않습니다.
+///
+/// # Errors
+///
+/// session Vault가 다르거나 metadata snapshot이 손상·unavailable이면 partial status를 반환하지 않습니다.
+pub async fn lifecycle_status(
+    session: AuthenticatedLocalSession,
+    State(state): State<AppState>,
+) -> Result<Response, ApiError> {
+    let resources = state
+        .native_provisioning
+        .as_ref()
+        .ok_or_else(ApiError::native_session_unavailable)?;
+    if session.vault_id() != resources.vault_id() {
+        return Err(ApiError::invalid_local_session());
+    }
+    let status = resources
+        .key_lifecycle_runtime()
+        .status(resources.vault_id())
+        .await
+        .map_err(|_| ApiError::key_lifecycle_status_unavailable())?;
+    let purposes = status
+        .purposes()
+        .iter()
+        .map(|purpose| KeyPurposeStatusResponse {
+            purpose: purpose.purpose(),
+            readiness: readiness_name(purpose.readiness()),
+            active_key: purpose
+                .active_pointer()
+                .map(|pointer| ActiveKeyStatusResponse {
+                    key_id: pointer.key_id(),
+                    generation: pointer.generation(),
+                }),
+            review_items: purpose
+                .review_items()
+                .iter()
+                .map(|item| KeyReviewItemResponse {
+                    key_id: item.key_id(),
+                    state: item.state(),
+                    reason: review_reason_name(item.reason()),
+                })
+                .collect(),
+            retiring_keys: purpose.retiring_keys().to_vec(),
+        })
+        .collect();
+    let mut response = Json(KeyLifecycleStatusResponse {
+        vault_id: status.vault_id(),
+        review_required: status.review_required(),
+        metadata_scope: "tracked_metadata_only",
+        untracked_secure_keys_detectable: false,
+        purposes,
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, private"),
+    );
+    Ok(response)
+}
+
+const fn readiness_name(readiness: KeyPurposeReadiness) -> &'static str {
+    match readiness {
+        KeyPurposeReadiness::Uninitialized => "uninitialized",
+        KeyPurposeReadiness::Ready => "ready",
+        KeyPurposeReadiness::ReviewRequired => "review_required",
+    }
+}
+
+const fn review_reason_name(reason: KeyLifecycleReviewReason) -> &'static str {
+    match reason {
+        KeyLifecycleReviewReason::PublishIncomplete => "publish_incomplete",
+        KeyLifecycleReviewReason::RetirementTransitionIncomplete => {
+            "retirement_transition_incomplete"
+        }
+        KeyLifecycleReviewReason::KeyLost => "key_lost",
+    }
 }
 
 /// Challenge 확인과 실제 provision/rotate 작업을 한 authenticated request에서 연결합니다.
@@ -243,8 +357,85 @@ fn map_lifecycle_error(
         ))
     ) {
         ApiError::key_lifecycle_conflict()
+    } else if let Some((key_id, stage)) = review_key(error) {
+        tracing::error!(stage, "native key operation requires lifecycle review");
+        ApiError::key_operation_review_required_for(&key_id.to_string(), stage)
     } else {
         tracing::error!("native key operation requires lifecycle review");
         ApiError::key_operation_review_required()
+    }
+}
+
+fn review_key(
+    error: &NativeKeyLifecycleRuntimeError<
+        OsRandomKeyGeneratorError,
+        GuardedOsKeyringStoreError,
+        KeyMetadataStoreError,
+    >,
+) -> Option<(
+    crate::domain::knowledge_object::identity::KeyId,
+    &'static str,
+)> {
+    let NativeKeyLifecycleRuntimeError::Operation(BoundedBlockingError::Operation(error)) = error
+    else {
+        return None;
+    };
+    match error {
+        KeyLifecycleServiceError::SecureCreate { key_id, .. } => Some((*key_id, "secure_create")),
+        KeyLifecycleServiceError::SecureReadBack { key_id, .. } => {
+            Some((*key_id, "secure_read_back"))
+        }
+        KeyLifecycleServiceError::SecureReadBackMismatch(key_id) => {
+            Some((*key_id, "secure_read_back_mismatch"))
+        }
+        KeyLifecycleServiceError::MetadataInsert { key_id, .. } => {
+            Some((*key_id, "metadata_insert"))
+        }
+        KeyLifecycleServiceError::Publish { key_id, .. } => Some((*key_id, "active_publish")),
+        KeyLifecycleServiceError::ActiveMetadataMissing(key_id) => {
+            Some((*key_id, "active_metadata_read"))
+        }
+        KeyLifecycleServiceError::Generate(_)
+        | KeyLifecycleServiceError::ApprovalActionMismatch { .. }
+        | KeyLifecycleServiceError::ActiveKeyAlreadyExists { .. }
+        | KeyLifecycleServiceError::ActiveKeyMissing
+        | KeyLifecycleServiceError::RepositoryRead(_)
+        | KeyLifecycleServiceError::RotationCommitted { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_challenge_id, review_key};
+    use crate::{
+        application::key_lifecycle_service::KeyLifecycleServiceError,
+        bounded_blocking::BoundedBlockingError,
+        domain::knowledge_object::identity::KeyId,
+        infrastructure::{
+            guarded_os_keyring_store::GuardedOsKeyringStoreError,
+            key_metadata_store::KeyMetadataStoreError,
+            os_random_key_generator::OsRandomKeyGeneratorError,
+        },
+        native_key_lifecycle_runtime::NativeKeyLifecycleRuntimeError,
+    };
+
+    #[test]
+    fn validates_canonical_challenge_ids_and_preserves_review_key_stage() {
+        assert!(is_challenge_id(&"ab".repeat(32)));
+        assert!(!is_challenge_id(&"AB".repeat(32)));
+        assert!(!is_challenge_id("short"));
+
+        let key_id = KeyId::generate();
+        let error: NativeKeyLifecycleRuntimeError<
+            OsRandomKeyGeneratorError,
+            GuardedOsKeyringStoreError,
+            KeyMetadataStoreError,
+        > = NativeKeyLifecycleRuntimeError::Operation(BoundedBlockingError::Operation(
+            KeyLifecycleServiceError::MetadataInsert {
+                key_id,
+                source: KeyMetadataStoreError::LifecycleLockPoisoned,
+            },
+        ));
+        assert_eq!(review_key(&error), Some((key_id, "metadata_insert")));
     }
 }
