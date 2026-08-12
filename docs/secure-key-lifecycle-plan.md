@@ -339,12 +339,20 @@ Provisioning -> Active -> Retiring -> Retired
 
 1. stable `VaultId`와 새 key ID를 생성한다.
 2. CSPRNG로 32-byte key를 만든다.
-3. OS secure store에 create-only로 기록한다.
-4. 같은 key를 다시 읽어 길이와 identity를 확인한다.
-5. non-secret metadata를 `Provisioning`에서 `Active`로 atomic publish한다.
+3. secure store 외부 효과 전에 non-secret operation을 `planned`로 durable 기록한다.
+4. OS secure store에 create-only로 기록하고 journal을 `secure_created`로 전진시킨다.
+5. 같은 key를 다시 읽어 길이와 identity를 확인하고 `verified`로 전진시킨다.
+6. metadata insert와 active pointer publish 뒤 각각 `metadata_inserted`, `active_published`를 기록한다.
+7. 최초 provision 또는 기존 key retirement가 끝난 뒤 `completed`로 종료한다.
 
-중간 실패 시 active key를 변경하지 않는다. secure store에 남은 orphan key는 이름과 생성 시각만
-review 대상으로 올리고 자동 삭제하지 않는다.
+Journal 전이는 인접 단계 compare-and-swap만 허용한다. 중간 실패 시 status는 journal과 metadata/pointer
+snapshot을 교차 확인해 `secure_state_unknown`, `publish_incomplete`,
+`committed_needs_journal_repair`로 분류한다. Secure store를 열거하거나 credential prompt를 발생시키지
+않으므로 `secure_state_unknown`은 실제 key 존재 여부를 단정하지 않는다. 어떤 상태에서도 key를 자동
+삭제하거나 같은 ID로 재생성하지 않는다.
+
+`key-metadata.sqlite` schema v2가 journal을 보관한다. 기존 v1 metadata와 active pointer는 transaction
+migration으로 그대로 보존하며, schema 손상이나 지원하지 않는 version은 계속 fail-closed한다.
 
 ### rotation
 
@@ -376,8 +384,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 15. 완료: cookie session authentication과 local-only challenge issue API 조립
 16. 완료: challenge consume과 `KeyLifecycleService` 실행을 한 요청에 원자적으로 연결
 17. 완료: authenticated non-secret lifecycle status/readiness API와 review key receipt
-18. 다음: secure create 이전 durable operation journal과 interrupted operation reconciliation
-19. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
+18. 완료: secure create 이전 durable operation journal과 interrupted operation status reconciliation
+19. 다음: exact-key secure probe와 명시 승인 기반 journal/metadata repair command
+20. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
 
 ## 중간 리팩터링 점검
 
@@ -393,7 +402,8 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 완료: token authenticator와 registry 분리, cookie extractor와 session 기반 challenge issue API
 - 완료: bounded lifecycle runtime과 session challenge consume/execute API, committed rotation receipt
 - 완료: metadata-only lifecycle readiness, 정상 retiring/review-required 분리, review key error details
-- 제외: durable operation journal/recovery API, HTTP-triggered credential 생성, native browser launch, Windows named
+- 완료: v1→v2 무손실 migration, 인접 journal stage CAS, metadata/pointer 교차 관찰 status
+- 제외: 자동 recovery mutation, HTTP-triggered credential 생성, native browser launch, Windows named
   pipe, Android Keystore/Keychain, Vault rebind, key provisioning 동작 변경
 
 Android Web Crypto, Docker unseal, recovery package와 원본 media envelope encryption은 위

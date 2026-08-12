@@ -9,6 +9,9 @@ pub mod key_lifecycle_service;
 /// Non-secret key metadata에서 active pointer와 review-required 상태를 계산합니다.
 pub mod key_lifecycle_status;
 
+/// Secure key 변경을 외부 효과 이전부터 추적하는 durable operation journal 계약입니다.
+pub mod key_operation_journal;
+
 /// 인증된 local caller에게 단발성 native key 작업 승인을 발급합니다.
 pub mod key_provisioning_challenge;
 

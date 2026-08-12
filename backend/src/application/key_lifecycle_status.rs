@@ -1,3 +1,5 @@
+use super::key_operation_journal::{KeyOperationRecord, KeyOperationStage};
+use super::key_provisioning_approval::KeyProvisioningAction;
 use crate::domain::{
     key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
     knowledge_object::identity::{KeyId, VaultId},
@@ -21,6 +23,7 @@ pub trait KeyLifecycleStatusRepository:
 pub struct KeyLifecycleStatus {
     vault_id: VaultId,
     purposes: Vec<KeyPurposeStatus>,
+    interrupted_operations: Vec<InterruptedKeyOperation>,
 }
 
 impl KeyLifecycleStatus {
@@ -29,6 +32,7 @@ impl KeyLifecycleStatus {
         vault_id: VaultId,
         metadata: &[KeyMetadata],
         active_pointers: &[ActiveKeyPointer],
+        operations: &[KeyOperationRecord],
     ) -> Self {
         let purposes = SUPPORTED_KEY_PURPOSES
             .into_iter()
@@ -75,7 +79,24 @@ impl KeyLifecycleStatus {
                 }
             })
             .collect();
-        Self { vault_id, purposes }
+        let interrupted_operations = operations
+            .iter()
+            .map(|operation| InterruptedKeyOperation {
+                target_key_id: operation.target_key_id(),
+                purpose: operation.purpose(),
+                action: operation.action(),
+                previous_key_id: operation.previous_key_id(),
+                last_durable_stage: operation.stage(),
+                observation: operation_observation(operation, metadata, active_pointers),
+                started_at: operation.started_at(),
+                updated_at: operation.updated_at(),
+            })
+            .collect();
+        Self {
+            vault_id,
+            purposes,
+            interrupted_operations,
+        }
     }
 
     #[must_use]
@@ -90,9 +111,90 @@ impl KeyLifecycleStatus {
 
     #[must_use]
     pub fn review_required(&self) -> bool {
-        self.purposes
-            .iter()
-            .any(|status| status.readiness == KeyPurposeReadiness::ReviewRequired)
+        !self.interrupted_operations.is_empty()
+            || self
+                .purposes
+                .iter()
+                .any(|status| status.readiness == KeyPurposeReadiness::ReviewRequired)
+    }
+
+    #[must_use]
+    pub fn interrupted_operations(&self) -> &[InterruptedKeyOperation] {
+        &self.interrupted_operations
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InterruptedKeyOperation {
+    target_key_id: KeyId,
+    purpose: KeyPurpose,
+    action: KeyProvisioningAction,
+    previous_key_id: Option<KeyId>,
+    last_durable_stage: KeyOperationStage,
+    observation: InterruptedOperationObservation,
+    started_at: crate::domain::knowledge_object::manifest::Timestamp,
+    updated_at: crate::domain::knowledge_object::manifest::Timestamp,
+}
+
+impl InterruptedKeyOperation {
+    #[must_use]
+    pub const fn target_key_id(self) -> KeyId {
+        self.target_key_id
+    }
+    #[must_use]
+    pub const fn purpose(self) -> KeyPurpose {
+        self.purpose
+    }
+    #[must_use]
+    pub const fn action(self) -> KeyProvisioningAction {
+        self.action
+    }
+    #[must_use]
+    pub const fn previous_key_id(self) -> Option<KeyId> {
+        self.previous_key_id
+    }
+    #[must_use]
+    pub const fn last_durable_stage(self) -> KeyOperationStage {
+        self.last_durable_stage
+    }
+    #[must_use]
+    pub const fn observation(self) -> InterruptedOperationObservation {
+        self.observation
+    }
+    #[must_use]
+    pub const fn started_at(self) -> crate::domain::knowledge_object::manifest::Timestamp {
+        self.started_at
+    }
+    #[must_use]
+    pub const fn updated_at(self) -> crate::domain::knowledge_object::manifest::Timestamp {
+        self.updated_at
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterruptedOperationObservation {
+    SecureStateUnknown,
+    PublishIncomplete,
+    CommittedNeedsJournalRepair,
+}
+
+fn operation_observation(
+    operation: &KeyOperationRecord,
+    metadata: &[KeyMetadata],
+    active_pointers: &[ActiveKeyPointer],
+) -> InterruptedOperationObservation {
+    if active_pointers
+        .iter()
+        .any(|pointer| pointer.key_id() == operation.target_key_id())
+    {
+        InterruptedOperationObservation::CommittedNeedsJournalRepair
+    } else if metadata
+        .iter()
+        .any(|record| record.key_id() == operation.target_key_id())
+    {
+        InterruptedOperationObservation::PublishIncomplete
+    } else {
+        InterruptedOperationObservation::SecureStateUnknown
     }
 }
 
@@ -188,7 +290,14 @@ fn review_reason(
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyLifecycleReviewReason, KeyLifecycleStatus, KeyPurposeReadiness};
+    use super::{
+        InterruptedOperationObservation, KeyLifecycleReviewReason, KeyLifecycleStatus,
+        KeyPurposeReadiness,
+    };
+    use crate::application::{
+        key_operation_journal::{KeyOperationRecord, KeyOperationStage},
+        key_provisioning_approval::KeyProvisioningAction,
+    };
     use crate::domain::{
         key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
         knowledge_object::{
@@ -219,7 +328,7 @@ mod tests {
             KeyPurpose::ProtectedIndex,
             timestamp(3),
         );
-        let status = KeyLifecycleStatus::from_records(vault_id, &[active, orphan], &[pointer]);
+        let status = KeyLifecycleStatus::from_records(vault_id, &[active, orphan], &[pointer], &[]);
 
         assert!(status.review_required());
         assert_eq!(
@@ -233,6 +342,82 @@ mod tests {
         assert_eq!(
             status.purposes()[1].readiness(),
             KeyPurposeReadiness::Uninitialized
+        );
+    }
+
+    #[test]
+    fn cross_checks_interrupted_operations_without_reading_secure_storage() {
+        let vault_id = VaultId::generate();
+        let unknown_key_id = KeyId::generate();
+        let unpublished = KeyMetadata::provisioning(
+            vault_id,
+            KeyId::generate(),
+            KeyPurpose::VaultKeyEncryption,
+            timestamp(1),
+        );
+        let active = KeyMetadata::provisioning(
+            vault_id,
+            KeyId::generate(),
+            KeyPurpose::ProtectedIndex,
+            timestamp(1),
+        )
+        .transitioned(KeyState::Active, timestamp(2))
+        .expect("active");
+        let pointer = ActiveKeyPointer::try_bind(&active, 1).expect("pointer");
+        let operations = [
+            KeyOperationRecord::try_from_stored(
+                unknown_key_id,
+                vault_id,
+                KeyPurpose::ProtectedIndex,
+                KeyProvisioningAction::Provision,
+                None,
+                KeyOperationStage::SecureCreated,
+                timestamp(1),
+                timestamp(2),
+            )
+            .expect("unknown secure state"),
+            KeyOperationRecord::try_from_stored(
+                unpublished.key_id(),
+                vault_id,
+                KeyPurpose::VaultKeyEncryption,
+                KeyProvisioningAction::Provision,
+                None,
+                KeyOperationStage::Verified,
+                timestamp(1),
+                timestamp(2),
+            )
+            .expect("unpublished"),
+            KeyOperationRecord::try_from_stored(
+                active.key_id(),
+                vault_id,
+                KeyPurpose::ProtectedIndex,
+                KeyProvisioningAction::Provision,
+                None,
+                KeyOperationStage::ActivePublished,
+                timestamp(1),
+                timestamp(2),
+            )
+            .expect("committed"),
+        ];
+        let status = KeyLifecycleStatus::from_records(
+            vault_id,
+            &[active, unpublished],
+            &[pointer],
+            &operations,
+        );
+
+        assert!(status.review_required());
+        assert_eq!(
+            status
+                .interrupted_operations()
+                .iter()
+                .map(|operation| operation.observation())
+                .collect::<Vec<_>>(),
+            [
+                InterruptedOperationObservation::SecureStateUnknown,
+                InterruptedOperationObservation::PublishIncomplete,
+                InterruptedOperationObservation::CommittedNeedsJournalRepair,
+            ]
         );
     }
 }

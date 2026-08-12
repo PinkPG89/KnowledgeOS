@@ -145,11 +145,15 @@
 - `GET /api/native/provisioning/status`가 authenticated metadata-only snapshot을 제공한다. Purpose별
   `uninitialized/ready/review_required`, active key generation, 정상 `retiring_keys`, 실제 review item을
   분리하며 key material이나 OS credential을 읽지 않는다.
-- Metadata 이전 secure store 실패는 status에서 자동 발견할 수 없으므로 실행 오류에 non-secret
-  `review_key_id`와 실패 stage를 포함한다. API는 이 한계를
-  `metadata_scope=tracked_metadata_only`, `untracked_secure_keys_detectable=false`로 명시한다.
-- 다음 구현 단위는 secure create 전에 durable operation journal을 기록하고 process/client interruption을
-  reconciliation하는 복구 경계다.
+- `key-metadata.sqlite` schema v2에 non-secret durable operation journal을 추가했다. Secure create 전에
+  `planned`를 기록하고 `secure_created -> verified -> metadata_inserted -> active_published -> completed`를
+  인접 단계 CAS로만 전진시킨다. v1 metadata와 pointer는 transaction migration으로 보존한다.
+- Status는 미완료 journal을 동일 SQLite snapshot의 metadata/pointer와 교차 확인해
+  `secure_state_unknown`, `publish_incomplete`, `committed_needs_journal_repair`로 반환한다. 이 경계는
+  secure store를 열거하거나 key material을 읽지 않으며 자동 삭제·재생성을 수행하지 않는다.
+- API는 여전히 `metadata_scope=tracked_metadata_only`, `untracked_secure_keys_detectable=false`를 명시한다.
+  다음 구현 단위는 review 대상 key 하나만 secure store에서 probe하고, 결과에 따라 journal/metadata를
+  변경하는 명시 승인 기반 reconciliation command다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

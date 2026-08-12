@@ -9,6 +9,7 @@ use crate::{
             KeyMaterialGenerator, ProvisionedKey, RotatedKey, SecureKeyStore,
         },
         key_lifecycle_status::{KeyLifecycleStatus, KeyLifecycleStatusRepository},
+        key_operation_journal::KeyOperationJournal,
         key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction},
     },
     bounded_blocking::{
@@ -124,7 +125,7 @@ impl<R, S, G> NativeKeyLifecycleRuntime<R, S, G> {
 
 impl<R, S, G> NativeKeyLifecycleRuntime<R, S, G>
 where
-    R: KeyLifecycleRepository + Clone + Send + Sync + 'static,
+    R: KeyLifecycleRepository + KeyOperationJournal + Clone + Send + Sync + 'static,
     S: SecureKeyStore + Clone + Send + Sync + 'static,
     G: KeyMaterialGenerator + Clone + Send + Sync + 'static,
 {
@@ -232,6 +233,7 @@ mod tests {
                 KeyLifecycleReviewReason, KeyLifecycleStatus, KeyLifecycleStatusRepository,
                 KeyPurposeReadiness,
             },
+            key_operation_journal::{KeyOperationJournal, KeyOperationRecord, KeyOperationStage},
             key_provisioning_approval::{KeyProvisioningAction, KeyProvisioningRequest},
         },
         domain::{
@@ -348,6 +350,31 @@ mod tests {
     impl KeyLifecycleStatusRepository for RetirementFailingRepository {
         fn lifecycle_status(&self, vault_id: VaultId) -> Result<KeyLifecycleStatus, Self::Error> {
             self.0.lifecycle_status(vault_id).map_err(Into::into)
+        }
+    }
+
+    impl KeyOperationJournal for RetirementFailingRepository {
+        fn begin_operation(&self, operation: &KeyOperationRecord) -> Result<(), Self::Error> {
+            self.0.begin_operation(operation).map_err(Into::into)
+        }
+
+        fn advance_operation(
+            &self,
+            target_key_id: KeyId,
+            expected: KeyOperationStage,
+            next: KeyOperationStage,
+            changed_at: Timestamp,
+        ) -> Result<(), Self::Error> {
+            self.0
+                .advance_operation(target_key_id, expected, next, changed_at)
+                .map_err(Into::into)
+        }
+
+        fn incomplete_operations(
+            &self,
+            vault_id: VaultId,
+        ) -> Result<Vec<KeyOperationRecord>, Self::Error> {
+            self.0.incomplete_operations(vault_id).map_err(Into::into)
         }
     }
 

@@ -13,6 +13,7 @@ use crate::{
     api::error::ApiError,
     application::key_lifecycle_service::KeyLifecycleServiceError,
     application::{
+        key_lifecycle_status::InterruptedOperationObservation,
         key_lifecycle_status::{KeyLifecycleReviewReason, KeyPurposeReadiness},
         key_provisioning_approval::KeyProvisioningAction,
         key_provisioning_challenge::KeyProvisioningChallengeError,
@@ -88,6 +89,7 @@ struct KeyLifecycleStatusResponse {
     metadata_scope: &'static str,
     untracked_secure_keys_detectable: bool,
     purposes: Vec<KeyPurposeStatusResponse>,
+    interrupted_operations: Vec<InterruptedOperationResponse>,
 }
 
 #[derive(Serialize)]
@@ -111,6 +113,19 @@ struct KeyReviewItemResponse {
     key_id: crate::domain::knowledge_object::identity::KeyId,
     state: crate::domain::key_lifecycle::KeyState,
     reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct InterruptedOperationResponse {
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    purpose: KeyPurpose,
+    action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_key_id: Option<crate::domain::knowledge_object::identity::KeyId>,
+    last_durable_stage: &'static str,
+    observation: &'static str,
+    started_at: Timestamp,
+    updated_at: Timestamp,
 }
 
 pub fn router() -> Router<AppState> {
@@ -174,6 +189,20 @@ pub async fn lifecycle_status(
         metadata_scope: "tracked_metadata_only",
         untracked_secure_keys_detectable: false,
         purposes,
+        interrupted_operations: status
+            .interrupted_operations()
+            .iter()
+            .map(|operation| InterruptedOperationResponse {
+                target_key_id: operation.target_key_id(),
+                purpose: operation.purpose(),
+                action: action_name(operation.action()),
+                previous_key_id: operation.previous_key_id(),
+                last_durable_stage: operation.last_durable_stage().as_str(),
+                observation: operation_observation_name(operation.observation()),
+                started_at: operation.started_at(),
+                updated_at: operation.updated_at(),
+            })
+            .collect(),
     })
     .into_response();
     response.headers_mut().insert(
@@ -181,6 +210,23 @@ pub async fn lifecycle_status(
         HeaderValue::from_static("no-store, private"),
     );
     Ok(response)
+}
+
+const fn action_name(action: KeyProvisioningAction) -> &'static str {
+    match action {
+        KeyProvisioningAction::Provision => "provision",
+        KeyProvisioningAction::Rotate => "rotate",
+    }
+}
+
+const fn operation_observation_name(observation: InterruptedOperationObservation) -> &'static str {
+    match observation {
+        InterruptedOperationObservation::SecureStateUnknown => "secure_state_unknown",
+        InterruptedOperationObservation::PublishIncomplete => "publish_incomplete",
+        InterruptedOperationObservation::CommittedNeedsJournalRepair => {
+            "committed_needs_journal_repair"
+        }
+    }
 }
 
 const fn readiness_name(readiness: KeyPurposeReadiness) -> &'static str {
@@ -238,10 +284,7 @@ pub async fn execute_challenge(
     } else {
         StatusCode::OK
     };
-    let action = match completed.action() {
-        KeyProvisioningAction::Provision => "provision",
-        KeyProvisioningAction::Rotate => "rotate",
-    };
+    let action = action_name(completed.action());
     let mut response = (
         status,
         Json(ExecuteProvisioningChallengeResponse {
@@ -395,12 +438,39 @@ fn review_key(
         KeyLifecycleServiceError::ActiveMetadataMissing(key_id) => {
             Some((*key_id, "active_metadata_read"))
         }
+        KeyLifecycleServiceError::JournalAdvance { key_id, stage, .. } => {
+            Some((*key_id, journal_stage_name(*stage)))
+        }
         KeyLifecycleServiceError::Generate(_)
         | KeyLifecycleServiceError::ApprovalActionMismatch { .. }
         | KeyLifecycleServiceError::ActiveKeyAlreadyExists { .. }
         | KeyLifecycleServiceError::ActiveKeyMissing
         | KeyLifecycleServiceError::RepositoryRead(_)
+        | KeyLifecycleServiceError::JournalBegin { .. }
         | KeyLifecycleServiceError::RotationCommitted { .. } => None,
+    }
+}
+
+const fn journal_stage_name(
+    stage: crate::application::key_operation_journal::KeyOperationStage,
+) -> &'static str {
+    match stage {
+        crate::application::key_operation_journal::KeyOperationStage::Planned => "journal_planned",
+        crate::application::key_operation_journal::KeyOperationStage::SecureCreated => {
+            "journal_secure_created"
+        }
+        crate::application::key_operation_journal::KeyOperationStage::Verified => {
+            "journal_verified"
+        }
+        crate::application::key_operation_journal::KeyOperationStage::MetadataInserted => {
+            "journal_metadata_inserted"
+        }
+        crate::application::key_operation_journal::KeyOperationStage::ActivePublished => {
+            "journal_active_published"
+        }
+        crate::application::key_operation_journal::KeyOperationStage::Completed => {
+            "journal_completed"
+        }
     }
 }
 

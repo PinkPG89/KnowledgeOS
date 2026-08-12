@@ -3,6 +3,7 @@ use std::error::Error as StdError;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use super::key_operation_journal::{KeyOperationJournal, KeyOperationRecord, KeyOperationStage};
 use super::key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction};
 use crate::domain::{
     key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
@@ -158,6 +159,17 @@ pub struct KeyLifecycleService<R, S, G> {
     generator: G,
 }
 
+#[derive(Clone, Copy)]
+struct KeyProvisioningAttempt {
+    vault_id: VaultId,
+    purpose: KeyPurpose,
+    action: KeyProvisioningAction,
+    created_at: Timestamp,
+    activated_at: Timestamp,
+    expected_generation: Option<u64>,
+    previous_key_id: Option<KeyId>,
+}
+
 impl<R, S, G> KeyLifecycleService<R, S, G> {
     #[must_use]
     pub const fn new(repository: R, secure_store: S, generator: G) -> Self {
@@ -181,7 +193,7 @@ impl<R, S, G> KeyLifecycleService<R, S, G> {
 
 impl<R, S, G> KeyLifecycleService<R, S, G>
 where
-    R: KeyLifecycleRepository,
+    R: KeyLifecycleRepository + KeyOperationJournal,
     S: SecureKeyStore,
     G: KeyMaterialGenerator,
 {
@@ -216,7 +228,28 @@ where
                 generation: pointer.generation(),
             });
         }
-        self.provision_with_expected(vault_id, purpose, created_at, activated_at, None)
+        let provisioned = self.provision_with_expected(KeyProvisioningAttempt {
+            vault_id,
+            purpose,
+            action: KeyProvisioningAction::Provision,
+            created_at,
+            activated_at,
+            expected_generation: None,
+            previous_key_id: None,
+        })?;
+        self.repository
+            .advance_operation(
+                provisioned.key_id(),
+                KeyOperationStage::ActivePublished,
+                KeyOperationStage::Completed,
+                activated_at,
+            )
+            .map_err(|source| KeyLifecycleServiceError::JournalAdvance {
+                key_id: provisioned.key_id(),
+                stage: KeyOperationStage::Completed,
+                source,
+            })?;
+        Ok(provisioned)
     }
 
     /// 현재 active key를 유지한 채 새 key를 provision하고 pointer를 CAS로 교체합니다.
@@ -258,13 +291,15 @@ where
                 current_pointer.key_id(),
             ))?;
 
-        let provisioned = self.provision_with_expected(
+        let provisioned = self.provision_with_expected(KeyProvisioningAttempt {
             vault_id,
             purpose,
+            action: KeyProvisioningAction::Rotate,
             created_at,
             activated_at,
-            Some(current_pointer.generation()),
-        )?;
+            expected_generation: Some(current_pointer.generation()),
+            previous_key_id: Some(current_pointer.key_id()),
+        })?;
         if let Err(source) = self.repository.compare_and_swap_state(
             vault_id,
             current_pointer.key_id(),
@@ -278,6 +313,18 @@ where
                 source,
             });
         }
+        self.repository
+            .advance_operation(
+                provisioned.key_id(),
+                KeyOperationStage::ActivePublished,
+                KeyOperationStage::Completed,
+                retiring_at,
+            )
+            .map_err(|source| KeyLifecycleServiceError::JournalAdvance {
+                key_id: provisioned.key_id(),
+                stage: KeyOperationStage::Completed,
+                source,
+            })?;
         Ok(RotatedKey {
             previous_key_id: current_pointer.key_id(),
             provisioned,
@@ -286,20 +333,42 @@ where
 
     fn provision_with_expected(
         &self,
-        vault_id: VaultId,
-        purpose: KeyPurpose,
-        created_at: Timestamp,
-        activated_at: Timestamp,
-        expected_generation: Option<u64>,
+        attempt: KeyProvisioningAttempt,
     ) -> KeyLifecycleResult<ProvisionedKey, R, S, G> {
+        let KeyProvisioningAttempt {
+            vault_id,
+            purpose,
+            action,
+            created_at,
+            activated_at,
+            expected_generation,
+            previous_key_id,
+        } = attempt;
         let key_id = KeyId::generate();
         let material = self
             .generator
             .generate()
             .map_err(KeyLifecycleServiceError::Generate)?;
+        let operation = KeyOperationRecord::planned(
+            key_id,
+            vault_id,
+            purpose,
+            action,
+            previous_key_id,
+            created_at,
+        );
+        self.repository
+            .begin_operation(&operation)
+            .map_err(|source| KeyLifecycleServiceError::JournalBegin { key_id, source })?;
         self.secure_store
             .create(vault_id, key_id, &material)
             .map_err(|source| KeyLifecycleServiceError::SecureCreate { key_id, source })?;
+        self.advance_operation(
+            key_id,
+            KeyOperationStage::Planned,
+            KeyOperationStage::SecureCreated,
+            created_at,
+        )?;
         let read_back = self
             .secure_store
             .read(vault_id, key_id)
@@ -307,6 +376,12 @@ where
         if read_back.as_ref() != material.as_ref() {
             return Err(KeyLifecycleServiceError::SecureReadBackMismatch(key_id));
         }
+        self.advance_operation(
+            key_id,
+            KeyOperationStage::SecureCreated,
+            KeyOperationStage::Verified,
+            created_at,
+        )?;
         drop(read_back);
         drop(material);
 
@@ -314,6 +389,12 @@ where
         self.repository
             .insert_provisioning(&metadata)
             .map_err(|source| KeyLifecycleServiceError::MetadataInsert { key_id, source })?;
+        self.advance_operation(
+            key_id,
+            KeyOperationStage::Verified,
+            KeyOperationStage::MetadataInserted,
+            created_at,
+        )?;
         let active_pointer = self
             .repository
             .activate_and_compare_swap_pointer(
@@ -324,10 +405,32 @@ where
                 activated_at,
             )
             .map_err(|source| KeyLifecycleServiceError::Publish { key_id, source })?;
+        self.advance_operation(
+            key_id,
+            KeyOperationStage::MetadataInserted,
+            KeyOperationStage::ActivePublished,
+            activated_at,
+        )?;
         Ok(ProvisionedKey {
             key_id,
             active_pointer,
         })
+    }
+
+    fn advance_operation(
+        &self,
+        key_id: KeyId,
+        expected: KeyOperationStage,
+        next: KeyOperationStage,
+        changed_at: Timestamp,
+    ) -> KeyLifecycleResult<(), R, S, G> {
+        self.repository
+            .advance_operation(key_id, expected, next, changed_at)
+            .map_err(|source| KeyLifecycleServiceError::JournalAdvance {
+                key_id,
+                stage: next,
+                source,
+            })
     }
 }
 
@@ -353,6 +456,19 @@ where
     ActiveMetadataMissing(KeyId),
     #[error("key lifecycle repository read failed: {0}")]
     RepositoryRead(#[source] R),
+    #[error("key operation journal begin failed for {key_id}")]
+    JournalBegin {
+        key_id: KeyId,
+        #[source]
+        source: R,
+    },
+    #[error("key operation journal advance to {stage:?} failed for {key_id}")]
+    JournalAdvance {
+        key_id: KeyId,
+        stage: KeyOperationStage,
+        #[source]
+        source: R,
+    },
     #[error("secure key create may require review for {key_id}: {source}")]
     SecureCreate {
         key_id: KeyId,
@@ -410,8 +526,11 @@ mod tests {
         KeyMaterialGenerator, SecureKeyStore,
     };
     use crate::{
-        application::key_provisioning_approval::{
-            ExplicitKeyProvisioningApproval, KeyProvisioningAction, KeyProvisioningRequest,
+        application::{
+            key_operation_journal::{KeyOperationJournal, KeyOperationRecord, KeyOperationStage},
+            key_provisioning_approval::{
+                ExplicitKeyProvisioningApproval, KeyProvisioningAction, KeyProvisioningRequest,
+            },
         },
         domain::{
             key_lifecycle::{ActiveKeyPointer, KeyMetadata, KeyPurpose, KeyState},
@@ -620,6 +739,35 @@ mod tests {
             self.fail_if(RepositoryFault::Retire)?;
             self.inner
                 .compare_and_swap_state(vault_id, key_id, expected_revision, next_state, changed_at)
+                .map_err(FaultRepositoryError::Store)
+        }
+    }
+
+    impl KeyOperationJournal for FaultRepository {
+        fn begin_operation(&self, operation: &KeyOperationRecord) -> Result<(), Self::Error> {
+            self.inner
+                .begin_operation(operation)
+                .map_err(FaultRepositoryError::Store)
+        }
+
+        fn advance_operation(
+            &self,
+            target_key_id: KeyId,
+            expected: KeyOperationStage,
+            next: KeyOperationStage,
+            changed_at: Timestamp,
+        ) -> Result<(), Self::Error> {
+            self.inner
+                .advance_operation(target_key_id, expected, next, changed_at)
+                .map_err(FaultRepositoryError::Store)
+        }
+
+        fn incomplete_operations(
+            &self,
+            vault_id: VaultId,
+        ) -> Result<Vec<KeyOperationRecord>, Self::Error> {
+            self.inner
+                .incomplete_operations(vault_id)
                 .map_err(FaultRepositoryError::Store)
         }
     }
