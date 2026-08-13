@@ -15,6 +15,10 @@ use crate::{
     application::{
         key_lifecycle_status::InterruptedOperationObservation,
         key_lifecycle_status::{KeyLifecycleReviewReason, KeyPurposeReadiness},
+        key_operation_reconciliation::{
+            KeyOperationReconciliationError, KeyReconciliationOutcome, KeyReconciliationRequest,
+            KeyReconciliationReviewReason, SecureKeyProbeResult,
+        },
         key_provisioning_approval::KeyProvisioningAction,
         key_provisioning_challenge::KeyProvisioningChallengeError,
         local_session_handoff::AuthenticatedLocalSession,
@@ -32,7 +36,7 @@ use crate::{
     state::AppState,
 };
 
-const MAX_CHALLENGE_BODY_BYTES: usize = 256;
+const MAX_NATIVE_OPERATION_BODY_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,14 +130,34 @@ struct InterruptedOperationResponse {
     observation: &'static str,
     started_at: Timestamp,
     updated_at: Timestamp,
+    required_reconciliation_confirmation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconcileKeyOperationRequest {
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    confirmation: String,
+}
+
+#[derive(Serialize)]
+struct ReconcileKeyOperationResponse {
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    observation: &'static str,
+    secure_key: &'static str,
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_reason: Option<&'static str>,
+    previous_key_moved_to_retiring: bool,
 }
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/native/provisioning/challenges", post(issue_challenge))
         .route("/native/provisioning/execute", post(execute_challenge))
+        .route("/native/provisioning/reconcile", post(reconcile_operation))
         .route("/native/provisioning/status", get(lifecycle_status))
-        .layer(DefaultBodyLimit::max(MAX_CHALLENGE_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_NATIVE_OPERATION_BODY_BYTES))
 }
 
 /// Active Vault의 non-secret key metadata readiness를 반환합니다.
@@ -201,6 +225,11 @@ pub async fn lifecycle_status(
                 observation: operation_observation_name(operation.observation()),
                 started_at: operation.started_at(),
                 updated_at: operation.updated_at(),
+                required_reconciliation_confirmation: KeyReconciliationRequest::new(
+                    status.vault_id(),
+                    operation.target_key_id(),
+                )
+                .required_confirmation(),
             })
             .collect(),
     })
@@ -210,6 +239,111 @@ pub async fn lifecycle_status(
         HeaderValue::from_static("no-store, private"),
     );
     Ok(response)
+}
+
+/// Exact confirmation을 소비해 대상 key 하나만 probe하고 committed operation만 마감합니다.
+///
+/// # Errors
+///
+/// Session/confirmation이 유효하지 않거나 probe/repository 검증이 실패하면 mutation 없이
+/// 구조화된 오류를 반환합니다.
+pub async fn reconcile_operation(
+    session: AuthenticatedLocalSession,
+    State(state): State<AppState>,
+    payload: Result<Json<ReconcileKeyOperationRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let resources = state
+        .native_provisioning
+        .as_ref()
+        .ok_or_else(ApiError::native_session_unavailable)?;
+    if session.vault_id() != resources.vault_id() {
+        return Err(ApiError::invalid_local_session());
+    }
+    let Json(payload) = payload.map_err(|_| ApiError::invalid_provisioning_execution_request())?;
+    let request = KeyReconciliationRequest::new(resources.vault_id(), payload.target_key_id);
+    let confirmation = Zeroizing::new(payload.confirmation);
+    let approval = request
+        .confirm(&confirmation)
+        .map_err(|_| ApiError::provisioning_confirmation_mismatch())?;
+    let changed_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc())
+        .map_err(|_| ApiError::key_operation_review_required())?;
+    let report = resources
+        .key_lifecycle_runtime()
+        .reconcile(approval, changed_at)
+        .await
+        .map_err(|error| map_reconciliation_error(&error))?;
+    let (status, outcome, review_reason, previous_key_moved_to_retiring) = match report.outcome() {
+        KeyReconciliationOutcome::CommittedOperationCompleted {
+            previous_key_moved_to_retiring,
+        } => (
+            StatusCode::OK,
+            "committed_operation_completed",
+            None,
+            previous_key_moved_to_retiring,
+        ),
+        KeyReconciliationOutcome::ReviewRequired(reason) => (
+            StatusCode::ACCEPTED,
+            "review_required",
+            Some(reconciliation_review_reason_name(reason)),
+            false,
+        ),
+    };
+    let mut response = (
+        status,
+        Json(ReconcileKeyOperationResponse {
+            target_key_id: report.target_key_id(),
+            observation: operation_observation_name(report.observation()),
+            secure_key: secure_key_probe_name(report.secure_key()),
+            outcome,
+            review_reason,
+            previous_key_moved_to_retiring,
+        }),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, private"),
+    );
+    Ok(response)
+}
+
+fn map_reconciliation_error(
+    error: &crate::native_key_lifecycle_runtime::NativeKeyLifecycleRuntimeError<
+        OsRandomKeyGeneratorError,
+        GuardedOsKeyringStoreError,
+        KeyMetadataStoreError,
+    >,
+) -> ApiError {
+    if matches!(
+        error,
+        NativeKeyLifecycleRuntimeError::Reconciliation(BoundedBlockingError::Operation(
+            KeyOperationReconciliationError::OperationNotFound(_)
+        ))
+    ) {
+        ApiError::key_lifecycle_conflict()
+    } else {
+        tracing::error!("native key reconciliation requires review");
+        ApiError::key_operation_review_required()
+    }
+}
+
+const fn secure_key_probe_name(result: SecureKeyProbeResult) -> &'static str {
+    match result {
+        SecureKeyProbeResult::Present => "present",
+        SecureKeyProbeResult::Missing => "missing",
+    }
+}
+
+const fn reconciliation_review_reason_name(reason: KeyReconciliationReviewReason) -> &'static str {
+    match reason {
+        KeyReconciliationReviewReason::SecureKeyMissing => "secure_key_missing",
+        KeyReconciliationReviewReason::SecureStateRequiresSeparateDecision => {
+            "secure_state_requires_separate_decision"
+        }
+        KeyReconciliationReviewReason::PublishRequiresSeparateDecision => {
+            "publish_requires_separate_decision"
+        }
+    }
 }
 
 const fn action_name(action: KeyProvisioningAction) -> &'static str {

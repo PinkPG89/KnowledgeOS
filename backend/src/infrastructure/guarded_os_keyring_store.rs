@@ -11,7 +11,10 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::{
-    application::key_lifecycle_service::SecureKeyStore,
+    application::{
+        key_lifecycle_service::SecureKeyStore,
+        key_operation_reconciliation::{ExactSecureKeyProbe, SecureKeyProbeResult},
+    },
     domain::knowledge_object::identity::{KeyId, VaultId},
 };
 
@@ -234,6 +237,25 @@ impl SecureKeyStore for GuardedOsKeyringStore {
         key_id: KeyId,
     ) -> Result<Zeroizing<[u8; KEY_BYTES]>, Self::Error> {
         self.inner.read(vault_id, key_id)
+    }
+}
+
+impl ExactSecureKeyProbe for GuardedOsKeyringStore {
+    type Error = GuardedOsKeyringStoreError;
+
+    fn probe_exact_key(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+    ) -> Result<SecureKeyProbeResult, Self::Error> {
+        match self.inner.read(vault_id, key_id) {
+            Ok(material) => {
+                drop(material);
+                Ok(SecureKeyProbeResult::Present)
+            }
+            Err(GuardedOsKeyringStoreError::MissingKey) => Ok(SecureKeyProbeResult::Missing),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -483,7 +505,10 @@ mod tests {
         CredentialBackend, GuardedOsKeyringStore, GuardedOsKeyringStoreError, SERVICE_NAME,
     };
     use crate::{
-        application::key_lifecycle_service::SecureKeyStore,
+        application::{
+            key_lifecycle_service::SecureKeyStore,
+            key_operation_reconciliation::{ExactSecureKeyProbe, SecureKeyProbeResult},
+        },
         domain::knowledge_object::identity::{KeyId, VaultId},
     };
 
@@ -585,6 +610,34 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn exact_probe_returns_only_presence_and_missing_state() {
+        let root = TempDir::new().expect("tempdir");
+        let vault_id = VaultId::generate();
+        let present_key_id = KeyId::generate();
+        let backend = Arc::new(FakeCredentialBackend::default());
+        backend.insert(
+            SERVICE_NAME,
+            &format!("{vault_id}:{present_key_id}"),
+            vec![0x77; 32],
+        );
+        let store =
+            GuardedOsKeyringStore::with_backend(vault_id, root.path(), backend).expect("store");
+
+        assert_eq!(
+            store
+                .probe_exact_key(vault_id, present_key_id)
+                .expect("present"),
+            SecureKeyProbeResult::Present
+        );
+        assert_eq!(
+            store
+                .probe_exact_key(vault_id, KeyId::generate())
+                .expect("missing"),
+            SecureKeyProbeResult::Missing
+        );
     }
 
     #[test]

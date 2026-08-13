@@ -455,6 +455,11 @@ async fn authenticated_status_reports_metadata_only_uninitialized_readiness() {
     assert_eq!(payload["metadata_scope"], "tracked_metadata_only");
     assert_eq!(payload["untracked_secure_keys_detectable"], false);
     assert_eq!(payload["review_required"], false);
+    assert!(
+        payload["interrupted_operations"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
     let purposes = payload["purposes"].as_array().expect("purposes");
     assert_eq!(purposes.len(), 2);
     assert!(purposes.iter().all(|purpose| {
@@ -464,4 +469,61 @@ async fn authenticated_status_reports_metadata_only_uninitialized_readiness() {
                 .as_array()
                 .is_some_and(Vec::is_empty)
     }));
+}
+
+#[tokio::test]
+async fn reconciliation_requires_session_origin_and_exact_confirmation() {
+    let fixture = Fixture::new();
+    let target_key_id = knowledgeos_backend::domain::knowledge_object::identity::KeyId::generate();
+    let body = serde_json::json!({
+        "target_key_id": target_key_id,
+        "confirmation": "WRONG"
+    })
+    .to_string();
+    let missing_session = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/reconcile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .body(Body::from(body.clone()))
+        .expect("request");
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(missing_session)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let cookie = fixture.exchange_cookie().await;
+    let wrong_origin = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/reconcile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "https://attacker.example")
+        .header(header::COOKIE, &cookie)
+        .body(Body::from(body.clone()))
+        .expect("request");
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(wrong_origin)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let wrong_confirmation = Request::builder()
+        .method("POST")
+        .uri("/api/native/provisioning/reconcile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body))
+        .expect("request");
+    let response = fixture
+        .application
+        .oneshot(wrong_confirmation)
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }

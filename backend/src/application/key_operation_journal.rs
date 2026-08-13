@@ -109,6 +109,9 @@ impl KeyOperationRecord {
         if action == KeyProvisioningAction::Rotate && previous_key_id.is_none() {
             return Err(KeyOperationJournalInvariantError::PreviousKeyRequired);
         }
+        if previous_key_id == Some(target_key_id) {
+            return Err(KeyOperationJournalInvariantError::PreviousKeyMatchesTarget);
+        }
         Ok(Self {
             target_key_id,
             vault_id,
@@ -206,4 +209,6 @@ pub enum KeyOperationJournalInvariantError {
     UnexpectedPreviousKey,
     #[error("rotation operation requires a previous key")]
     PreviousKeyRequired,
+    #[error("rotation previous key must differ from its target key")]
+    PreviousKeyMatchesTarget,
 }

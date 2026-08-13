@@ -17,6 +17,9 @@ use crate::application::{
         KeyOperationJournal, KeyOperationJournalInvariantError, KeyOperationRecord,
         KeyOperationStage,
     },
+    key_operation_reconciliation::{
+        CommittedOperationRepair, KeyOperationReconciliationRepository,
+    },
     key_provisioning_approval::KeyProvisioningAction,
 };
 use crate::domain::{
@@ -556,6 +559,96 @@ impl KeyOperationJournal for KeyMetadataStore {
     }
 }
 
+impl KeyOperationReconciliationRepository for KeyMetadataStore {
+    fn complete_committed_operation(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        expected_stage: KeyOperationStage,
+        changed_at: Timestamp,
+    ) -> Result<CommittedOperationRepair, Self::Error> {
+        if !matches!(
+            expected_stage,
+            KeyOperationStage::MetadataInserted | KeyOperationStage::ActivePublished
+        ) {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        let operation = load_incomplete_operations(&transaction, vault_id, &self.database_path)?
+            .into_iter()
+            .find(|operation| operation.target_key_id() == target_key_id)
+            .ok_or(KeyMetadataStoreError::OperationJournalConflict)?;
+        if operation.stage() != expected_stage {
+            return Err(KeyMetadataStoreError::OperationJournalConflict);
+        }
+        let pointer = load_pointer(
+            &transaction,
+            vault_id,
+            operation.purpose(),
+            &self.database_path,
+        )?
+        .ok_or(KeyMetadataStoreError::InvalidOperationReconciliation)?;
+        if pointer.key_id() != target_key_id {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+
+        let mut previous_key_moved_to_retiring = false;
+        if let Some(previous_key_id) = operation.previous_key_id() {
+            let previous = required_metadata(&transaction, previous_key_id, &self.database_path)?;
+            ensure_vault(&previous, vault_id)?;
+            if previous.purpose() != operation.purpose() {
+                return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+            }
+            match previous.state() {
+                KeyState::Active => {
+                    let previous_revision = previous.revision();
+                    let retiring = previous
+                        .transitioned(KeyState::Retiring, changed_at)
+                        .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+                    update_metadata(
+                        &transaction,
+                        &retiring,
+                        previous_revision,
+                        &self.database_path,
+                    )?;
+                    previous_key_moved_to_retiring = true;
+                }
+                KeyState::Retiring => {}
+                KeyState::Provisioning | KeyState::Retired | KeyState::Lost => {
+                    return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+                }
+            }
+        }
+
+        if expected_stage == KeyOperationStage::MetadataInserted {
+            advance_journal_in_transaction(
+                &transaction,
+                target_key_id,
+                KeyOperationStage::MetadataInserted,
+                KeyOperationStage::ActivePublished,
+                changed_at,
+                &self.database_path,
+            )?;
+        }
+        advance_journal_in_transaction(
+            &transaction,
+            target_key_id,
+            KeyOperationStage::ActivePublished,
+            KeyOperationStage::Completed,
+            changed_at,
+            &self.database_path,
+        )?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))?;
+        Ok(CommittedOperationRepair::new(
+            previous_key_moved_to_retiring,
+        ))
+    }
+}
+
 const fn operation_action_name(action: KeyProvisioningAction) -> &'static str {
     match action {
         KeyProvisioningAction::Provision => "provision",
@@ -585,6 +678,33 @@ fn insert_metadata(
             ],
         )
         .map_err(|source| database_error(database_path, source))?;
+    Ok(())
+}
+
+fn advance_journal_in_transaction(
+    transaction: &Transaction<'_>,
+    target_key_id: KeyId,
+    expected: KeyOperationStage,
+    next: KeyOperationStage,
+    changed_at: Timestamp,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    let changed = transaction
+        .execute(
+            "UPDATE key_operation_journal
+             SET stage = ?1, updated_at = ?2
+             WHERE target_key_id = ?3 AND stage = ?4 AND updated_at <= ?2",
+            rusqlite::params![
+                next.as_str(),
+                changed_at.to_string(),
+                target_key_id.to_string(),
+                expected.as_str(),
+            ],
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    if changed != 1 {
+        return Err(KeyMetadataStoreError::OperationJournalConflict);
+    }
     Ok(())
 }
 
@@ -1142,6 +1262,8 @@ pub enum KeyMetadataStoreError {
     InvalidOperationJournal,
     #[error("stored key operation journal invariant is invalid")]
     InvalidOperationJournalInvariant(#[source] KeyOperationJournalInvariantError),
+    #[error("key operation cannot be reconciled from the observed metadata and pointer")]
+    InvalidOperationReconciliation,
     #[error("provisioning insert requires Provisioning state")]
     ProvisioningStateRequired,
     #[error("key metadata already exists: {0}")]

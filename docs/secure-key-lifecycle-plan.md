@@ -385,8 +385,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 16. 완료: challenge consume과 `KeyLifecycleService` 실행을 한 요청에 원자적으로 연결
 17. 완료: authenticated non-secret lifecycle status/readiness API와 review key receipt
 18. 완료: secure create 이전 durable operation journal과 interrupted operation status reconciliation
-19. 다음: exact-key secure probe와 명시 승인 기반 journal/metadata repair command
-20. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
+19. 완료: exact-key secure probe와 명시 승인 기반 committed journal/metadata reconciliation
+20. 다음: present-but-unpublished operation의 별도 resume/abandon 결정과 terminal outcome 모델
+21. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
 
 ## 중간 리팩터링 점검
 
@@ -403,6 +404,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 완료: bounded lifecycle runtime과 session challenge consume/execute API, committed rotation receipt
 - 완료: metadata-only lifecycle readiness, 정상 retiring/review-required 분리, review key error details
 - 완료: v1→v2 무손실 migration, 인접 journal stage CAS, metadata/pointer 교차 관찰 status
+- 완료: `RECONCILE <VaultId> <KeyId>` exact confirmation, exact locator probe, committed operation의
+  transactional journal 완료와 rotation previous key `Retiring` 전환
+- 유지: missing, secure-state-unknown, publish-incomplete는 진단만 반환하고 mutation하지 않음
 - 제외: 자동 recovery mutation, HTTP-triggered credential 생성, native browser launch, Windows named
   pipe, Android Keystore/Keychain, Vault rebind, key provisioning 동작 변경
 

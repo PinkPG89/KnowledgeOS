@@ -10,6 +10,11 @@ use crate::{
         },
         key_lifecycle_status::{KeyLifecycleStatus, KeyLifecycleStatusRepository},
         key_operation_journal::KeyOperationJournal,
+        key_operation_reconciliation::{
+            ExactSecureKeyProbe, ExplicitKeyReconciliationApproval,
+            KeyOperationReconciliationError, KeyOperationReconciliationRepository,
+            KeyOperationReconciliationService, KeyReconciliationReport,
+        },
         key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction},
     },
     bounded_blocking::{
@@ -186,6 +191,34 @@ where
             .await
             .map_err(NativeKeyLifecycleRuntimeError::Status)
     }
+
+    /// Exact key approval을 소비해 committed interrupted operation만 reconciliation합니다.
+    ///
+    /// # Errors
+    ///
+    /// Blocking executor, secure probe 또는 repository transaction이 실패하면 redacted 오류를
+    /// 반환합니다.
+    pub async fn reconcile(
+        &self,
+        approval: ExplicitKeyReconciliationApproval,
+        changed_at: Timestamp,
+    ) -> Result<
+        KeyReconciliationReport,
+        NativeKeyLifecycleRuntimeError<G::Error, <S as SecureKeyStore>::Error, R::Error>,
+    >
+    where
+        R: KeyOperationReconciliationRepository,
+        S: ExactSecureKeyProbe<Error = <S as SecureKeyStore>::Error>,
+    {
+        let service = KeyOperationReconciliationService::new(
+            self.service.repository().clone(),
+            self.service.secure_store().clone(),
+        );
+        self.blocking
+            .run(move || service.reconcile(approval, changed_at))
+            .await
+            .map_err(NativeKeyLifecycleRuntimeError::Reconciliation)
+    }
 }
 
 impl<R, S, G> fmt::Debug for NativeKeyLifecycleRuntime<R, S, G> {
@@ -209,6 +242,8 @@ where
     Operation(#[source] BoundedBlockingError<KeyLifecycleServiceError<G, S, R>>),
     #[error("native key lifecycle status is unavailable")]
     Status(#[source] BoundedBlockingError<R>),
+    #[error("native key lifecycle reconciliation failed")]
+    Reconciliation(#[source] BoundedBlockingError<KeyOperationReconciliationError<R, S>>),
 }
 
 #[cfg(test)]

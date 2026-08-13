@@ -152,8 +152,17 @@
   `secure_state_unknown`, `publish_incomplete`, `committed_needs_journal_repair`로 반환한다. 이 경계는
   secure store를 열거하거나 key material을 읽지 않으며 자동 삭제·재생성을 수행하지 않는다.
 - API는 여전히 `metadata_scope=tracked_metadata_only`, `untracked_secure_keys_detectable=false`를 명시한다.
-  다음 구현 단위는 review 대상 key 하나만 secure store에서 probe하고, 결과에 따라 journal/metadata를
-  변경하는 명시 승인 기반 reconciliation command다.
+  Status는 각 interrupted operation에 exact `RECONCILE <VaultId> <KeyId>` confirmation phrase를
+  제공한다. Authenticated `POST /api/native/provisioning/reconcile`은 이 phrase를 request-scoped approval로
+  소비한 뒤 review 대상 locator 하나만 secure store에서 probe한다. Key material은 즉시 zeroize하고
+  `present/missing`만 반환한다.
+- `committed_needs_journal_repair`이고 key가 present인 경우에만 journal을 `completed`로 마감한다.
+  Rotation이면 이전 `Active` metadata를 같은 transaction에서 `Retiring`으로 전환하며 이미 Retiring이면
+  idempotent하게 유지한다. Missing, `secure_state_unknown`, `publish_incomplete`는 `202 review_required`로
+  진단만 반환하고 metadata/journal을 변경하지 않는다.
+- 다음 구현 단위는 present-but-unpublished operation에 대해 resume와 abandon을 서로 다른 명시 승인
+  action으로 모델링하고, 실패 종료가 정상 `completed`와 구분되는 terminal outcome을 journal에 추가하는
+  작업이다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

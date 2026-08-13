@@ -1,0 +1,587 @@
+use std::error::Error as StdError;
+
+use thiserror::Error;
+
+use super::{
+    key_lifecycle_status::{InterruptedOperationObservation, KeyLifecycleStatusRepository},
+    key_operation_journal::KeyOperationStage,
+};
+use crate::domain::knowledge_object::{
+    identity::{KeyId, VaultId},
+    manifest::Timestamp,
+};
+
+/// Exact locator read 결과입니다. Key material은 이 경계를 통과하지 않습니다.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecureKeyProbeResult {
+    Present,
+    Missing,
+}
+
+/// Secure store 전체 열거 없이 정확한 `(VaultId, KeyId)` 하나만 확인하는 port입니다.
+pub trait ExactSecureKeyProbe {
+    type Error: StdError + Send + Sync + 'static;
+
+    /// # Errors
+    ///
+    /// Secure store가 잠겼거나 결과를 신뢰할 수 없으면 unavailable 오류를 반환합니다.
+    fn probe_exact_key(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+    ) -> Result<SecureKeyProbeResult, Self::Error>;
+}
+
+/// 이미 active pointer가 commit된 operation만 transaction으로 마감하는 repository port입니다.
+pub trait KeyOperationReconciliationRepository: KeyLifecycleStatusRepository {
+    /// # Errors
+    ///
+    /// Journal/pointer가 예상 상태와 다르거나 rotation의 이전 metadata를 안전하게 전환할 수 없으면
+    /// repository 오류를 반환합니다.
+    fn complete_committed_operation(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        expected_stage: KeyOperationStage,
+        changed_at: Timestamp,
+    ) -> Result<CommittedOperationRepair, Self::Error>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommittedOperationRepair {
+    previous_key_moved_to_retiring: bool,
+}
+
+impl CommittedOperationRepair {
+    #[must_use]
+    pub const fn new(previous_key_moved_to_retiring: bool) -> Self {
+        Self {
+            previous_key_moved_to_retiring,
+        }
+    }
+
+    #[must_use]
+    pub const fn previous_key_moved_to_retiring(self) -> bool {
+        self.previous_key_moved_to_retiring
+    }
+}
+
+/// 사용자가 확인할 exact reconciliation 요청입니다.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyReconciliationRequest {
+    vault_id: VaultId,
+    target_key_id: KeyId,
+}
+
+impl KeyReconciliationRequest {
+    #[must_use]
+    pub const fn new(vault_id: VaultId, target_key_id: KeyId) -> Self {
+        Self {
+            vault_id,
+            target_key_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn vault_id(self) -> VaultId {
+        self.vault_id
+    }
+
+    #[must_use]
+    pub const fn target_key_id(self) -> KeyId {
+        self.target_key_id
+    }
+
+    #[must_use]
+    pub fn required_confirmation(self) -> String {
+        format!("RECONCILE {} {}", self.vault_id, self.target_key_id)
+    }
+
+    /// Exact phrase를 single-use capability로 바꿉니다.
+    ///
+    /// # Errors
+    ///
+    /// 입력이 byte-for-byte 일치하지 않으면 거부합니다.
+    pub fn confirm(
+        self,
+        supplied_confirmation: &str,
+    ) -> Result<ExplicitKeyReconciliationApproval, KeyReconciliationApprovalError> {
+        if supplied_confirmation != self.required_confirmation() {
+            return Err(KeyReconciliationApprovalError::ConfirmationMismatch);
+        }
+        Ok(ExplicitKeyReconciliationApproval { request: self })
+    }
+}
+
+/// 한 reconciliation 호출에서 소비되는 non-clone approval capability입니다.
+#[derive(Eq, PartialEq)]
+pub struct ExplicitKeyReconciliationApproval {
+    request: KeyReconciliationRequest,
+}
+
+impl ExplicitKeyReconciliationApproval {
+    #[must_use]
+    pub const fn request(&self) -> KeyReconciliationRequest {
+        self.request
+    }
+
+    const fn into_request(self) -> KeyReconciliationRequest {
+        self.request
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum KeyReconciliationApprovalError {
+    #[error("native key reconciliation confirmation did not match the required phrase")]
+    ConfirmationMismatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyReconciliationReport {
+    target_key_id: KeyId,
+    observation: InterruptedOperationObservation,
+    secure_key: SecureKeyProbeResult,
+    outcome: KeyReconciliationOutcome,
+}
+
+impl KeyReconciliationReport {
+    #[must_use]
+    pub const fn target_key_id(self) -> KeyId {
+        self.target_key_id
+    }
+
+    #[must_use]
+    pub const fn observation(self) -> InterruptedOperationObservation {
+        self.observation
+    }
+
+    #[must_use]
+    pub const fn secure_key(self) -> SecureKeyProbeResult {
+        self.secure_key
+    }
+
+    #[must_use]
+    pub const fn outcome(self) -> KeyReconciliationOutcome {
+        self.outcome
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyReconciliationOutcome {
+    CommittedOperationCompleted {
+        previous_key_moved_to_retiring: bool,
+    },
+    ReviewRequired(KeyReconciliationReviewReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyReconciliationReviewReason {
+    SecureKeyMissing,
+    SecureStateRequiresSeparateDecision,
+    PublishRequiresSeparateDecision,
+}
+
+#[derive(Clone)]
+pub struct KeyOperationReconciliationService<R, S> {
+    repository: R,
+    secure_probe: S,
+}
+
+impl<R, S> KeyOperationReconciliationService<R, S> {
+    #[must_use]
+    pub const fn new(repository: R, secure_probe: S) -> Self {
+        Self {
+            repository,
+            secure_probe,
+        }
+    }
+}
+
+impl<R, S> KeyOperationReconciliationService<R, S>
+where
+    R: KeyOperationReconciliationRepository,
+    S: ExactSecureKeyProbe,
+{
+    /// Exact key를 probe하고 이미 commit된 operation만 안전하게 마감합니다.
+    ///
+    /// # Errors
+    ///
+    /// Target operation이 없거나 status/probe/transaction 검증이 실패하면 mutation 없이 오류를
+    /// 반환합니다.
+    pub fn reconcile(
+        &self,
+        approval: ExplicitKeyReconciliationApproval,
+        changed_at: Timestamp,
+    ) -> Result<KeyReconciliationReport, KeyOperationReconciliationError<R::Error, S::Error>> {
+        let request = approval.into_request();
+        let status = self
+            .repository
+            .lifecycle_status(request.vault_id())
+            .map_err(KeyOperationReconciliationError::RepositoryRead)?;
+        let operation = status
+            .interrupted_operations()
+            .iter()
+            .find(|operation| operation.target_key_id() == request.target_key_id())
+            .copied()
+            .ok_or(KeyOperationReconciliationError::OperationNotFound(
+                request.target_key_id(),
+            ))?;
+        let secure_key = self
+            .secure_probe
+            .probe_exact_key(request.vault_id(), request.target_key_id())
+            .map_err(KeyOperationReconciliationError::SecureProbe)?;
+        let observation = operation.observation();
+        let outcome = match (secure_key, observation) {
+            (SecureKeyProbeResult::Missing, _) => KeyReconciliationOutcome::ReviewRequired(
+                KeyReconciliationReviewReason::SecureKeyMissing,
+            ),
+            (
+                SecureKeyProbeResult::Present,
+                InterruptedOperationObservation::CommittedNeedsJournalRepair,
+            ) => {
+                let repair = self
+                    .repository
+                    .complete_committed_operation(
+                        request.vault_id(),
+                        request.target_key_id(),
+                        operation.last_durable_stage(),
+                        changed_at,
+                    )
+                    .map_err(KeyOperationReconciliationError::RepositoryWrite)?;
+                KeyReconciliationOutcome::CommittedOperationCompleted {
+                    previous_key_moved_to_retiring: repair.previous_key_moved_to_retiring(),
+                }
+            }
+            (
+                SecureKeyProbeResult::Present,
+                InterruptedOperationObservation::SecureStateUnknown,
+            ) => KeyReconciliationOutcome::ReviewRequired(
+                KeyReconciliationReviewReason::SecureStateRequiresSeparateDecision,
+            ),
+            (SecureKeyProbeResult::Present, InterruptedOperationObservation::PublishIncomplete) => {
+                KeyReconciliationOutcome::ReviewRequired(
+                    KeyReconciliationReviewReason::PublishRequiresSeparateDecision,
+                )
+            }
+        };
+        Ok(KeyReconciliationReport {
+            target_key_id: request.target_key_id(),
+            observation,
+            secure_key,
+            outcome,
+        })
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum KeyOperationReconciliationError<R, S>
+where
+    R: StdError + 'static,
+    S: StdError + 'static,
+{
+    #[error("interrupted key operation was not found: {0}")]
+    OperationNotFound(KeyId),
+    #[error("key reconciliation status read failed")]
+    RepositoryRead(#[source] R),
+    #[error("exact secure key probe failed")]
+    SecureProbe(#[source] S),
+    #[error("committed key operation repair failed")]
+    RepositoryWrite(#[source] R),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use tempfile::TempDir;
+
+    use super::{
+        ExactSecureKeyProbe, KeyOperationReconciliationService, KeyReconciliationApprovalError,
+        KeyReconciliationOutcome, KeyReconciliationRequest, SecureKeyProbeResult,
+    };
+    use crate::{
+        application::{
+            key_operation_journal::{KeyOperationJournal, KeyOperationRecord, KeyOperationStage},
+            key_provisioning_approval::KeyProvisioningAction,
+        },
+        domain::{
+            key_lifecycle::{KeyMetadata, KeyPurpose, KeyState},
+            knowledge_object::{
+                identity::{KeyId, VaultId},
+                manifest::Timestamp,
+            },
+        },
+        infrastructure::key_metadata_store::KeyMetadataStore,
+    };
+
+    #[derive(Clone, Copy)]
+    struct FixedProbe(SecureKeyProbeResult);
+
+    impl ExactSecureKeyProbe for FixedProbe {
+        type Error = Infallible;
+
+        fn probe_exact_key(
+            &self,
+            _vault_id: VaultId,
+            _key_id: KeyId,
+        ) -> Result<SecureKeyProbeResult, Self::Error> {
+            Ok(self.0)
+        }
+    }
+
+    fn timestamp(second: u8) -> Timestamp {
+        Timestamp::parse(&format!("2026-08-13T00:00:{second:02}Z")).expect("timestamp")
+    }
+
+    fn committed_provision(store: &KeyMetadataStore, vault_id: VaultId, key_id: KeyId) {
+        let operation = KeyOperationRecord::planned(
+            key_id,
+            vault_id,
+            KeyPurpose::ProtectedIndex,
+            KeyProvisioningAction::Provision,
+            None,
+            timestamp(1),
+        );
+        store.begin_operation(&operation).expect("begin");
+        store
+            .advance_operation(
+                key_id,
+                KeyOperationStage::Planned,
+                KeyOperationStage::SecureCreated,
+                timestamp(1),
+            )
+            .expect("secure created");
+        store
+            .advance_operation(
+                key_id,
+                KeyOperationStage::SecureCreated,
+                KeyOperationStage::Verified,
+                timestamp(1),
+            )
+            .expect("verified");
+        let metadata =
+            KeyMetadata::provisioning(vault_id, key_id, KeyPurpose::ProtectedIndex, timestamp(1));
+        store.insert_provisioning(&metadata).expect("metadata");
+        store
+            .advance_operation(
+                key_id,
+                KeyOperationStage::Verified,
+                KeyOperationStage::MetadataInserted,
+                timestamp(1),
+            )
+            .expect("metadata inserted");
+        store
+            .activate_and_compare_swap_pointer(vault_id, key_id, 1, None, timestamp(2))
+            .expect("pointer committed");
+    }
+
+    #[test]
+    fn approval_is_bound_to_exact_vault_and_key() {
+        let request = KeyReconciliationRequest::new(VaultId::generate(), KeyId::generate());
+        let phrase = request.required_confirmation();
+        assert!(request.confirm(&phrase).is_ok());
+        assert!(matches!(
+            request.confirm(&phrase.to_lowercase()),
+            Err(KeyReconciliationApprovalError::ConfirmationMismatch)
+        ));
+    }
+
+    #[test]
+    fn present_committed_operation_is_completed_but_missing_key_is_not_mutated() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("store");
+        let vault_id = VaultId::generate();
+        let key_id = KeyId::generate();
+        committed_provision(&store, vault_id, key_id);
+
+        let missing_service = KeyOperationReconciliationService::new(
+            store.clone(),
+            FixedProbe(SecureKeyProbeResult::Missing),
+        );
+        let request = KeyReconciliationRequest::new(vault_id, key_id);
+        let report = missing_service
+            .reconcile(
+                request
+                    .confirm(&request.required_confirmation())
+                    .expect("approval"),
+                timestamp(3),
+            )
+            .expect("missing report");
+        assert!(matches!(
+            report.outcome(),
+            KeyReconciliationOutcome::ReviewRequired(_)
+        ));
+        assert_eq!(
+            store
+                .incomplete_operations(vault_id)
+                .expect("still incomplete")
+                .len(),
+            1
+        );
+
+        let present_service = KeyOperationReconciliationService::new(
+            store.clone(),
+            FixedProbe(SecureKeyProbeResult::Present),
+        );
+        let request = KeyReconciliationRequest::new(vault_id, key_id);
+        let report = present_service
+            .reconcile(
+                request
+                    .confirm(&request.required_confirmation())
+                    .expect("approval"),
+                timestamp(3),
+            )
+            .expect("reconciled");
+        assert_eq!(
+            report.outcome(),
+            KeyReconciliationOutcome::CommittedOperationCompleted {
+                previous_key_moved_to_retiring: false,
+            }
+        );
+        assert!(
+            store
+                .incomplete_operations(vault_id)
+                .expect("completed")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn committed_rotation_moves_previous_key_to_retiring_atomically() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("store");
+        let vault_id = VaultId::generate();
+        let previous_key_id = KeyId::generate();
+        let previous = KeyMetadata::provisioning(
+            vault_id,
+            previous_key_id,
+            KeyPurpose::ProtectedIndex,
+            timestamp(1),
+        );
+        store.insert_provisioning(&previous).expect("previous");
+        store
+            .activate_and_compare_swap_pointer(vault_id, previous_key_id, 1, None, timestamp(2))
+            .expect("previous pointer");
+
+        let target_key_id = KeyId::generate();
+        let operation = KeyOperationRecord::planned(
+            target_key_id,
+            vault_id,
+            KeyPurpose::ProtectedIndex,
+            KeyProvisioningAction::Rotate,
+            Some(previous_key_id),
+            timestamp(3),
+        );
+        store.begin_operation(&operation).expect("begin");
+        for (expected, next) in [
+            (KeyOperationStage::Planned, KeyOperationStage::SecureCreated),
+            (
+                KeyOperationStage::SecureCreated,
+                KeyOperationStage::Verified,
+            ),
+        ] {
+            store
+                .advance_operation(target_key_id, expected, next, timestamp(3))
+                .expect("advance");
+        }
+        let target = KeyMetadata::provisioning(
+            vault_id,
+            target_key_id,
+            KeyPurpose::ProtectedIndex,
+            timestamp(3),
+        );
+        store.insert_provisioning(&target).expect("target");
+        store
+            .advance_operation(
+                target_key_id,
+                KeyOperationStage::Verified,
+                KeyOperationStage::MetadataInserted,
+                timestamp(3),
+            )
+            .expect("metadata stage");
+        store
+            .activate_and_compare_swap_pointer(vault_id, target_key_id, 1, Some(1), timestamp(4))
+            .expect("rotation committed");
+
+        let service = KeyOperationReconciliationService::new(
+            store.clone(),
+            FixedProbe(SecureKeyProbeResult::Present),
+        );
+        let request = KeyReconciliationRequest::new(vault_id, target_key_id);
+        let report = service
+            .reconcile(
+                request
+                    .confirm(&request.required_confirmation())
+                    .expect("approval"),
+                timestamp(5),
+            )
+            .expect("reconciled");
+        assert_eq!(
+            report.outcome(),
+            KeyReconciliationOutcome::CommittedOperationCompleted {
+                previous_key_moved_to_retiring: true,
+            }
+        );
+        assert_eq!(
+            store
+                .get(previous_key_id)
+                .expect("previous get")
+                .expect("previous metadata")
+                .state(),
+            KeyState::Retiring
+        );
+        assert!(
+            store
+                .incomplete_operations(vault_id)
+                .expect("completed")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn present_uncommitted_operation_requires_review_without_advancing_journal() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("store");
+        let vault_id = VaultId::generate();
+        let key_id = KeyId::generate();
+        let operation = KeyOperationRecord::planned(
+            key_id,
+            vault_id,
+            KeyPurpose::VaultKeyEncryption,
+            KeyProvisioningAction::Provision,
+            None,
+            timestamp(1),
+        );
+        store.begin_operation(&operation).expect("begin");
+        store
+            .advance_operation(
+                key_id,
+                KeyOperationStage::Planned,
+                KeyOperationStage::SecureCreated,
+                timestamp(1),
+            )
+            .expect("secure created");
+        let service = KeyOperationReconciliationService::new(
+            store.clone(),
+            FixedProbe(SecureKeyProbeResult::Present),
+        );
+        let request = KeyReconciliationRequest::new(vault_id, key_id);
+        let report = service
+            .reconcile(
+                request
+                    .confirm(&request.required_confirmation())
+                    .expect("approval"),
+                timestamp(2),
+            )
+            .expect("review report");
+
+        assert!(matches!(
+            report.outcome(),
+            KeyReconciliationOutcome::ReviewRequired(_)
+        ));
+        assert_eq!(
+            store.incomplete_operations(vault_id).expect("incomplete")[0].stage(),
+            KeyOperationStage::SecureCreated
+        );
+    }
+}

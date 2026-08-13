@@ -12,6 +12,9 @@ pub mod key_lifecycle_status;
 /// Secure key 변경을 외부 효과 이전부터 추적하는 durable operation journal 계약입니다.
 pub mod key_operation_journal;
 
+/// Exact secure-key probe와 명시 승인 기반 interrupted operation reconciliation입니다.
+pub mod key_operation_reconciliation;
+
 /// 인증된 local caller에게 단발성 native key 작업 승인을 발급합니다.
 pub mod key_provisioning_challenge;
 
