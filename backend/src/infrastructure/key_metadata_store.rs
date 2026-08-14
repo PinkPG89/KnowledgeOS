@@ -14,11 +14,11 @@ use crate::application::{
         KeyLifecycleStatus, KeyLifecycleStatusRepository, SUPPORTED_KEY_PURPOSES,
     },
     key_operation_journal::{
-        KeyOperationJournal, KeyOperationJournalInvariantError, KeyOperationRecord,
-        KeyOperationStage,
+        KeyOperationJournal, KeyOperationJournalInvariantError, KeyOperationOutcome,
+        KeyOperationRecord, KeyOperationStage,
     },
     key_operation_reconciliation::{
-        CommittedOperationRepair, KeyOperationReconciliationRepository,
+        CommittedOperationRepair, KeyOperationReconciliationRepository, ResumedOperationRepair,
     },
     key_provisioning_approval::KeyProvisioningAction,
 };
@@ -31,8 +31,9 @@ use crate::domain::{
 };
 
 const DATABASE_FILE_NAME: &str = "key-metadata.sqlite";
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+const RECENT_TERMINAL_OPERATION_LIMIT: usize = 32;
 
 const CREATE_SCHEMA_SQL: &str = r"
     CREATE TABLE key_metadata (
@@ -70,16 +71,25 @@ const CREATE_SCHEMA_SQL: &str = r"
             'planned', 'secure_created', 'verified', 'metadata_inserted',
             'active_published', 'completed'
         )),
+        outcome TEXT CHECK (outcome IN (
+            'succeeded', 'abandoned_present', 'abandoned_missing'
+        )),
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         CHECK (
             (action = 'provision' AND previous_key_id IS NULL) OR
             (action = 'rotate' AND previous_key_id IS NOT NULL)
+        ),
+        CHECK (
+            (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
+            (stage != 'completed' AND (
+                outcome IS NULL OR outcome IN ('abandoned_present', 'abandoned_missing')
+            ))
         )
     ) STRICT;
 ";
 
-const MIGRATE_V1_TO_V2_SQL: &str = r"
+const MIGRATE_V1_TO_V3_SQL: &str = r"
     CREATE TABLE key_operation_journal (
         target_key_id TEXT PRIMARY KEY NOT NULL,
         vault_id TEXT NOT NULL,
@@ -91,13 +101,62 @@ const MIGRATE_V1_TO_V2_SQL: &str = r"
             'planned', 'secure_created', 'verified', 'metadata_inserted',
             'active_published', 'completed'
         )),
+        outcome TEXT CHECK (outcome IN (
+            'succeeded', 'abandoned_present', 'abandoned_missing'
+        )),
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         CHECK (
             (action = 'provision' AND previous_key_id IS NULL) OR
             (action = 'rotate' AND previous_key_id IS NOT NULL)
+        ),
+        CHECK (
+            (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
+            (stage != 'completed' AND (
+                outcome IS NULL OR outcome IN ('abandoned_present', 'abandoned_missing')
+            ))
         )
     ) STRICT;
+";
+
+const MIGRATE_V2_TO_V3_SQL: &str = r"
+    ALTER TABLE key_operation_journal RENAME TO key_operation_journal_v2;
+    CREATE TABLE key_operation_journal (
+        target_key_id TEXT PRIMARY KEY NOT NULL,
+        vault_id TEXT NOT NULL,
+        purpose TEXT NOT NULL
+            CHECK (purpose IN ('protected_index', 'vault_key_encryption')),
+        action TEXT NOT NULL CHECK (action IN ('provision', 'rotate')),
+        previous_key_id TEXT,
+        stage TEXT NOT NULL CHECK (stage IN (
+            'planned', 'secure_created', 'verified', 'metadata_inserted',
+            'active_published', 'completed'
+        )),
+        outcome TEXT CHECK (outcome IN (
+            'succeeded', 'abandoned_present', 'abandoned_missing'
+        )),
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (
+            (action = 'provision' AND previous_key_id IS NULL) OR
+            (action = 'rotate' AND previous_key_id IS NOT NULL)
+        ),
+        CHECK (
+            (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
+            (stage != 'completed' AND (
+                outcome IS NULL OR outcome IN ('abandoned_present', 'abandoned_missing')
+            ))
+        )
+    ) STRICT;
+    INSERT INTO key_operation_journal (
+        target_key_id, vault_id, purpose, action, previous_key_id,
+        stage, outcome, started_at, updated_at
+    )
+    SELECT target_key_id, vault_id, purpose, action, previous_key_id,
+           stage, CASE WHEN stage = 'completed' THEN 'succeeded' END,
+           started_at, updated_at
+    FROM key_operation_journal_v2;
+    DROP TABLE key_operation_journal_v2;
 ";
 
 /// key material을 포함하지 않는 lifecycle metadata의 저장 상태입니다.
@@ -158,7 +217,7 @@ impl KeyMetadataStore {
             count_rows(&connection, "active_key_pointer", &self.database_path)?;
         let incomplete_operation_count = connection
             .query_row(
-                "SELECT count(*) FROM key_operation_journal WHERE stage != 'completed'",
+                "SELECT count(*) FROM key_operation_journal WHERE outcome IS NULL",
                 [],
                 |row| row.get(0),
             )
@@ -277,51 +336,19 @@ impl KeyMetadataStore {
         let mut connection = self.open_connection()?;
         let transaction = immediate_transaction(&mut connection, &self.database_path)?;
         let current = required_metadata(&transaction, key_id, &self.database_path)?;
-        ensure_vault(&current, vault_id)?;
-        ensure_revision(&current, expected_metadata_revision)?;
-        let active = current
-            .transitioned(KeyState::Active, changed_at)
-            .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
-
-        let actual_pointer = load_pointer(
+        let pointer = activate_pointer_in_transaction(
             &transaction,
             vault_id,
-            active.purpose(),
-            &self.database_path,
-        )?;
-        let actual_generation = actual_pointer.as_ref().map(ActiveKeyPointer::generation);
-        if actual_generation != expected_generation {
-            return Err(KeyMetadataStoreError::PointerGenerationConflict {
-                expected: expected_generation,
-                actual: actual_generation,
-            });
-        }
-        let generation = match expected_generation {
-            None => 1,
-            Some(value) => value
-                .checked_add(1)
-                .ok_or(KeyMetadataStoreError::CounterTooLarge("pointer generation"))?,
-        };
-        let generation_sql = sql_counter(generation, "pointer generation")?;
-
-        update_metadata(
-            &transaction,
-            &active,
+            current,
             expected_metadata_revision,
-            &self.database_path,
-        )?;
-        write_pointer(
-            &transaction,
-            &active,
             expected_generation,
-            generation_sql,
+            changed_at,
             &self.database_path,
         )?;
         transaction
             .commit()
             .map_err(|source| self.database_error(source))?;
-        ActiveKeyPointer::try_bind(&active, generation)
-            .map_err(KeyMetadataStoreError::InvalidLifecycle)
+        Ok(pointer)
     }
 
     /// 현재 active write key pointer를 조회합니다.
@@ -365,6 +392,22 @@ impl KeyMetadataStore {
             .flatten()
             .collect::<Vec<_>>();
         let operations = load_incomplete_operations(&transaction, vault_id, &self.database_path)?;
+        let recent_terminal_operations = load_recent_terminal_operations(
+            &transaction,
+            vault_id,
+            RECENT_TERMINAL_OPERATION_LIMIT,
+            &self.database_path,
+        )?;
+        let secure_cleanup_required = transaction
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM key_operation_journal
+                    WHERE vault_id = ?1 AND outcome = 'abandoned_present'
+                 )",
+                [vault_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.database_error(source))?;
         transaction
             .commit()
             .map_err(|source| self.database_error(source))?;
@@ -373,6 +416,8 @@ impl KeyMetadataStore {
             &metadata,
             &active_pointers,
             &operations,
+            &recent_terminal_operations,
+            secure_cleanup_required,
         ))
     }
 
@@ -385,7 +430,19 @@ impl KeyMetadataStore {
                 verify_base_schema(&connection, &self.database_path)?;
                 let transaction = immediate_transaction(&mut connection, &self.database_path)?;
                 transaction
-                    .execute_batch(MIGRATE_V1_TO_V2_SQL)
+                    .execute_batch(MIGRATE_V1_TO_V3_SQL)
+                    .map_err(|source| self.database_error(source))?;
+                transaction
+                    .pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(|source| self.database_error(source))?;
+                transaction
+                    .commit()
+                    .map_err(|source| self.database_error(source))?;
+            } else if version == 2 {
+                verify_v2_schema(&connection, &self.database_path)?;
+                let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+                transaction
+                    .execute_batch(MIGRATE_V2_TO_V3_SQL)
                     .map_err(|source| self.database_error(source))?;
                 transaction
                     .pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -498,8 +555,8 @@ impl KeyOperationJournal for KeyMetadataStore {
             .execute(
                 "INSERT INTO key_operation_journal (
                     target_key_id, vault_id, purpose, action, previous_key_id,
-                    stage, started_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    stage, outcome, started_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 rusqlite::params![
                     operation.target_key_id().to_string(),
                     operation.vault_id().to_string(),
@@ -507,6 +564,7 @@ impl KeyOperationJournal for KeyMetadataStore {
                     operation_action_name(operation.action()),
                     operation.previous_key_id().map(|key_id| key_id.to_string()),
                     operation.stage().as_str(),
+                    operation.outcome().map(KeyOperationOutcome::as_str),
                     operation.started_at().to_string(),
                     operation.updated_at().to_string(),
                 ],
@@ -530,13 +588,17 @@ impl KeyOperationJournal for KeyMetadataStore {
         }
         let _guard = self.lock_lifecycle()?;
         let connection = self.open_connection()?;
+        let outcome = (next == KeyOperationStage::Completed)
+            .then_some(KeyOperationOutcome::Succeeded.as_str());
         let changed = connection
             .execute(
                 "UPDATE key_operation_journal
-                 SET stage = ?1, updated_at = ?2
-                 WHERE target_key_id = ?3 AND stage = ?4 AND updated_at <= ?2",
+                 SET stage = ?1, outcome = ?2, updated_at = ?3
+                 WHERE target_key_id = ?4 AND stage = ?5
+                   AND outcome IS NULL AND updated_at <= ?3",
                 rusqlite::params![
                     next.as_str(),
+                    outcome,
                     changed_at.to_string(),
                     target_key_id.to_string(),
                     expected.as_str(),
@@ -594,33 +656,12 @@ impl KeyOperationReconciliationRepository for KeyMetadataStore {
             return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
         }
 
-        let mut previous_key_moved_to_retiring = false;
-        if let Some(previous_key_id) = operation.previous_key_id() {
-            let previous = required_metadata(&transaction, previous_key_id, &self.database_path)?;
-            ensure_vault(&previous, vault_id)?;
-            if previous.purpose() != operation.purpose() {
-                return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
-            }
-            match previous.state() {
-                KeyState::Active => {
-                    let previous_revision = previous.revision();
-                    let retiring = previous
-                        .transitioned(KeyState::Retiring, changed_at)
-                        .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
-                    update_metadata(
-                        &transaction,
-                        &retiring,
-                        previous_revision,
-                        &self.database_path,
-                    )?;
-                    previous_key_moved_to_retiring = true;
-                }
-                KeyState::Retiring => {}
-                KeyState::Provisioning | KeyState::Retired | KeyState::Lost => {
-                    return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
-                }
-            }
-        }
+        let previous_key_moved_to_retiring = retire_previous_key_in_transaction(
+            &transaction,
+            &operation,
+            changed_at,
+            &self.database_path,
+        )?;
 
         if expected_stage == KeyOperationStage::MetadataInserted {
             advance_journal_in_transaction(
@@ -646,6 +687,155 @@ impl KeyOperationReconciliationRepository for KeyMetadataStore {
         Ok(CommittedOperationRepair::new(
             previous_key_moved_to_retiring,
         ))
+    }
+
+    fn resume_unpublished_operation(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        expected_stage: KeyOperationStage,
+        changed_at: Timestamp,
+    ) -> Result<ResumedOperationRepair, Self::Error> {
+        if matches!(
+            expected_stage,
+            KeyOperationStage::ActivePublished | KeyOperationStage::Completed
+        ) {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        let operation = required_incomplete_operation(
+            &transaction,
+            vault_id,
+            target_key_id,
+            expected_stage,
+            &self.database_path,
+        )?;
+        let existing_target = load_metadata(&transaction, target_key_id, &self.database_path)?;
+        if expected_stage == KeyOperationStage::MetadataInserted && existing_target.is_none() {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+        let target = if let Some(metadata) = existing_target {
+            ensure_vault(&metadata, vault_id)?;
+            if metadata.purpose() != operation.purpose()
+                || metadata.state() != KeyState::Provisioning
+            {
+                return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+            }
+            metadata
+        } else {
+            let metadata = KeyMetadata::provisioning(
+                vault_id,
+                target_key_id,
+                operation.purpose(),
+                operation.started_at(),
+            );
+            insert_metadata(&transaction, &metadata, &self.database_path)?;
+            metadata
+        };
+        let current_pointer = load_pointer(
+            &transaction,
+            vault_id,
+            operation.purpose(),
+            &self.database_path,
+        )?;
+        let expected_generation = match operation.action() {
+            KeyProvisioningAction::Provision => {
+                if current_pointer.is_some() {
+                    return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+                }
+                None
+            }
+            KeyProvisioningAction::Rotate => {
+                let pointer = current_pointer
+                    .as_ref()
+                    .ok_or(KeyMetadataStoreError::InvalidOperationReconciliation)?;
+                if Some(pointer.key_id()) != operation.previous_key_id() {
+                    return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+                }
+                Some(pointer.generation())
+            }
+        };
+        let pointer = activate_pointer_in_transaction(
+            &transaction,
+            vault_id,
+            target,
+            1,
+            expected_generation,
+            changed_at,
+            &self.database_path,
+        )?;
+        let previous_key_moved_to_retiring = retire_previous_key_in_transaction(
+            &transaction,
+            &operation,
+            changed_at,
+            &self.database_path,
+        )?;
+        finish_journal_in_transaction(
+            &transaction,
+            target_key_id,
+            expected_stage,
+            KeyOperationOutcome::Succeeded,
+            changed_at,
+            &self.database_path,
+        )?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))?;
+        Ok(ResumedOperationRepair::new(
+            pointer.generation(),
+            previous_key_moved_to_retiring,
+        ))
+    }
+
+    fn abandon_unpublished_operation(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        expected_stage: KeyOperationStage,
+        outcome: KeyOperationOutcome,
+        changed_at: Timestamp,
+    ) -> Result<(), Self::Error> {
+        if !matches!(
+            outcome,
+            KeyOperationOutcome::AbandonedPresent | KeyOperationOutcome::AbandonedMissing
+        ) || expected_stage == KeyOperationStage::Completed
+        {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        let operation = required_incomplete_operation(
+            &transaction,
+            vault_id,
+            target_key_id,
+            expected_stage,
+            &self.database_path,
+        )?;
+        if load_metadata(&transaction, target_key_id, &self.database_path)?.is_some()
+            || load_pointer(
+                &transaction,
+                vault_id,
+                operation.purpose(),
+                &self.database_path,
+            )?
+            .is_some_and(|pointer| pointer.key_id() == target_key_id)
+        {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+        finish_journal_in_transaction(
+            &transaction,
+            target_key_id,
+            expected_stage,
+            outcome,
+            changed_at,
+            &self.database_path,
+        )?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))
     }
 }
 
@@ -689,13 +879,17 @@ fn advance_journal_in_transaction(
     changed_at: Timestamp,
     database_path: &Path,
 ) -> Result<(), KeyMetadataStoreError> {
+    let outcome =
+        (next == KeyOperationStage::Completed).then_some(KeyOperationOutcome::Succeeded.as_str());
     let changed = transaction
         .execute(
             "UPDATE key_operation_journal
-             SET stage = ?1, updated_at = ?2
-             WHERE target_key_id = ?3 AND stage = ?4 AND updated_at <= ?2",
+             SET stage = ?1, outcome = ?2, updated_at = ?3
+             WHERE target_key_id = ?4 AND stage = ?5
+               AND outcome IS NULL AND updated_at <= ?3",
             rusqlite::params![
                 next.as_str(),
+                outcome,
                 changed_at.to_string(),
                 target_key_id.to_string(),
                 expected.as_str(),
@@ -706,6 +900,87 @@ fn advance_journal_in_transaction(
         return Err(KeyMetadataStoreError::OperationJournalConflict);
     }
     Ok(())
+}
+
+fn required_incomplete_operation(
+    connection: &Connection,
+    vault_id: VaultId,
+    target_key_id: KeyId,
+    expected_stage: KeyOperationStage,
+    database_path: &Path,
+) -> Result<KeyOperationRecord, KeyMetadataStoreError> {
+    let operation = load_incomplete_operations(connection, vault_id, database_path)?
+        .into_iter()
+        .find(|operation| operation.target_key_id() == target_key_id)
+        .ok_or(KeyMetadataStoreError::OperationJournalConflict)?;
+    if operation.stage() != expected_stage {
+        return Err(KeyMetadataStoreError::OperationJournalConflict);
+    }
+    Ok(operation)
+}
+
+fn finish_journal_in_transaction(
+    transaction: &Transaction<'_>,
+    target_key_id: KeyId,
+    expected_stage: KeyOperationStage,
+    outcome: KeyOperationOutcome,
+    changed_at: Timestamp,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    let next_stage = if outcome == KeyOperationOutcome::Succeeded {
+        KeyOperationStage::Completed
+    } else {
+        expected_stage
+    };
+    let changed = transaction
+        .execute(
+            "UPDATE key_operation_journal
+             SET stage = ?1, outcome = ?2, updated_at = ?3
+             WHERE target_key_id = ?4 AND stage = ?5
+               AND outcome IS NULL AND updated_at <= ?3",
+            rusqlite::params![
+                next_stage.as_str(),
+                outcome.as_str(),
+                changed_at.to_string(),
+                target_key_id.to_string(),
+                expected_stage.as_str(),
+            ],
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    if changed != 1 {
+        return Err(KeyMetadataStoreError::OperationJournalConflict);
+    }
+    Ok(())
+}
+
+fn retire_previous_key_in_transaction(
+    transaction: &Transaction<'_>,
+    operation: &KeyOperationRecord,
+    changed_at: Timestamp,
+    database_path: &Path,
+) -> Result<bool, KeyMetadataStoreError> {
+    let Some(previous_key_id) = operation.previous_key_id() else {
+        return Ok(false);
+    };
+    let previous = required_metadata(transaction, previous_key_id, database_path)?;
+    ensure_vault(&previous, operation.vault_id())?;
+    if previous.purpose() != operation.purpose() {
+        return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+    }
+    match previous.state() {
+        KeyState::Active => {
+            let previous_revision = previous.revision();
+            let retiring = previous
+                .transitioned(KeyState::Retiring, changed_at)
+                .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+            update_metadata(transaction, &retiring, previous_revision, database_path)?;
+            Ok(true)
+        }
+        KeyState::Retiring => Ok(false),
+        KeyState::Provisioning | KeyState::Retired | KeyState::Lost => {
+            Err(KeyMetadataStoreError::InvalidOperationReconciliation)
+        }
+    }
 }
 
 fn update_metadata(
@@ -739,6 +1014,50 @@ fn update_metadata(
         });
     }
     Ok(())
+}
+
+fn activate_pointer_in_transaction(
+    transaction: &Transaction<'_>,
+    vault_id: VaultId,
+    current: KeyMetadata,
+    expected_metadata_revision: u64,
+    expected_generation: Option<u64>,
+    changed_at: Timestamp,
+    database_path: &Path,
+) -> Result<ActiveKeyPointer, KeyMetadataStoreError> {
+    ensure_vault(&current, vault_id)?;
+    ensure_revision(&current, expected_metadata_revision)?;
+    let active = current
+        .transitioned(KeyState::Active, changed_at)
+        .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+    let actual_pointer = load_pointer(transaction, vault_id, active.purpose(), database_path)?;
+    let actual_generation = actual_pointer.as_ref().map(ActiveKeyPointer::generation);
+    if actual_generation != expected_generation {
+        return Err(KeyMetadataStoreError::PointerGenerationConflict {
+            expected: expected_generation,
+            actual: actual_generation,
+        });
+    }
+    let generation = match expected_generation {
+        None => 1,
+        Some(value) => value
+            .checked_add(1)
+            .ok_or(KeyMetadataStoreError::CounterTooLarge("pointer generation"))?,
+    };
+    update_metadata(
+        transaction,
+        &active,
+        expected_metadata_revision,
+        database_path,
+    )?;
+    write_pointer(
+        transaction,
+        &active,
+        expected_generation,
+        sql_counter(generation, "pointer generation")?,
+        database_path,
+    )?;
+    ActiveKeyPointer::try_bind(&active, generation).map_err(KeyMetadataStoreError::InvalidLifecycle)
 }
 
 fn write_pointer(
@@ -859,14 +1178,48 @@ fn load_incomplete_operations(
     vault_id: VaultId,
     database_path: &Path,
 ) -> Result<Vec<KeyOperationRecord>, KeyMetadataStoreError> {
+    load_operations(
+        connection,
+        vault_id,
+        database_path,
+        "SELECT target_key_id, vault_id, purpose, action, previous_key_id,
+                stage, outcome, started_at, updated_at
+         FROM key_operation_journal
+         WHERE vault_id = ?1 AND outcome IS NULL
+         ORDER BY started_at ASC, target_key_id ASC",
+    )
+}
+
+fn load_recent_terminal_operations(
+    connection: &Connection,
+    vault_id: VaultId,
+    limit: usize,
+    database_path: &Path,
+) -> Result<Vec<KeyOperationRecord>, KeyMetadataStoreError> {
+    if limit != RECENT_TERMINAL_OPERATION_LIMIT {
+        return Err(KeyMetadataStoreError::InvalidOperationJournal);
+    }
+    load_operations(
+        connection,
+        vault_id,
+        database_path,
+        "SELECT target_key_id, vault_id, purpose, action, previous_key_id,
+                stage, outcome, started_at, updated_at
+         FROM key_operation_journal
+         WHERE vault_id = ?1 AND outcome IS NOT NULL
+         ORDER BY updated_at DESC, target_key_id ASC
+         LIMIT 32",
+    )
+}
+
+fn load_operations(
+    connection: &Connection,
+    vault_id: VaultId,
+    database_path: &Path,
+    sql: &str,
+) -> Result<Vec<KeyOperationRecord>, KeyMetadataStoreError> {
     let mut statement = connection
-        .prepare(
-            "SELECT target_key_id, vault_id, purpose, action, previous_key_id,
-                    stage, started_at, updated_at
-             FROM key_operation_journal
-             WHERE vault_id = ?1 AND stage != 'completed'
-             ORDER BY started_at ASC, target_key_id ASC",
-        )
+        .prepare(sql)
         .map_err(|source| database_error(database_path, source))?;
     let rows = statement
         .query_map([vault_id.to_string()], |row| {
@@ -877,8 +1230,9 @@ fn load_incomplete_operations(
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
             ))
         })
         .map_err(|source| database_error(database_path, source))?;
@@ -890,6 +1244,7 @@ fn load_incomplete_operations(
             action,
             previous_key_id,
             stage,
+            outcome,
             started_at,
             updated_at,
         ) = row.map_err(|source| database_error(database_path, source))?;
@@ -918,6 +1273,12 @@ fn load_incomplete_operations(
             .transpose()?;
         let stage = KeyOperationStage::parse_stored(&stage)
             .ok_or(KeyMetadataStoreError::InvalidOperationJournal)?;
+        let outcome = outcome
+            .map(|value| {
+                KeyOperationOutcome::parse_stored(&value)
+                    .ok_or(KeyMetadataStoreError::InvalidOperationJournal)
+            })
+            .transpose()?;
         let started_at = Timestamp::parse(&started_at).map_err(|source| {
             KeyMetadataStoreError::InvalidTimestamp {
                 field: "operation.started_at",
@@ -937,6 +1298,7 @@ fn load_incomplete_operations(
             action,
             previous_key_id,
             stage,
+            outcome,
             started_at,
             updated_at,
         )
@@ -1073,6 +1435,26 @@ fn verify_schema(
         sql.contains("target_key_id TEXT PRIMARY KEY")
             && sql.contains("active_published")
             && sql.contains("previous_key_id")
+            && sql.contains("outcome TEXT")
+            && sql.contains("abandoned_present")
+            && sql.contains("STRICT")
+    }) {
+        return Err(KeyMetadataStoreError::InvalidSchema);
+    }
+    Ok(())
+}
+
+fn verify_v2_schema(
+    connection: &Connection,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    verify_base_schema(connection, database_path)?;
+    let journal = table_sql(connection, "key_operation_journal", database_path)?;
+    if !journal.as_deref().is_some_and(|sql| {
+        sql.contains("target_key_id TEXT PRIMARY KEY")
+            && sql.contains("active_published")
+            && sql.contains("previous_key_id")
+            && !sql.contains("outcome TEXT")
             && sql.contains("STRICT")
     }) {
         return Err(KeyMetadataStoreError::InvalidSchema);
@@ -1340,7 +1722,7 @@ mod tests {
         assert_eq!(
             store.status().expect("status"),
             KeyMetadataStoreStatus {
-                schema_version: 2,
+                schema_version: 3,
                 key_count: 0,
                 active_pointer_count: 0,
                 incomplete_operation_count: 0,
@@ -1387,9 +1769,9 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_metadata_to_v2_without_replacing_existing_rows() {
+    fn migrates_v1_metadata_to_v3_without_replacing_existing_rows() {
         let root = TempDir::new().expect("tempdir");
-        let store = KeyMetadataStore::open(root.path()).expect("v2 store");
+        let store = KeyMetadataStore::open(root.path()).expect("v3 store");
         let vault_id = VaultId::generate();
         let key_id = KeyId::generate();
         let record = metadata(vault_id, key_id);
@@ -1408,12 +1790,95 @@ mod tests {
         assert_eq!(
             migrated.status().expect("status"),
             KeyMetadataStoreStatus {
-                schema_version: 2,
+                schema_version: 3,
                 key_count: 1,
                 active_pointer_count: 0,
                 incomplete_operation_count: 0,
             }
         );
+    }
+
+    #[test]
+    fn migrates_v2_journal_to_terminal_outcomes_without_losing_rows() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("v3 store");
+        let database_path = store.database_path().to_path_buf();
+        drop(store);
+        let completed_key_id = KeyId::generate();
+        let incomplete_key_id = KeyId::generate();
+        let vault_id = VaultId::generate();
+        let connection = Connection::open(&database_path).expect("connection");
+        connection
+            .execute_batch(
+                "DROP TABLE key_operation_journal;
+                 CREATE TABLE key_operation_journal (
+                    target_key_id TEXT PRIMARY KEY NOT NULL,
+                    vault_id TEXT NOT NULL,
+                    purpose TEXT NOT NULL
+                        CHECK (purpose IN ('protected_index', 'vault_key_encryption')),
+                    action TEXT NOT NULL CHECK (action IN ('provision', 'rotate')),
+                    previous_key_id TEXT,
+                    stage TEXT NOT NULL CHECK (stage IN (
+                        'planned', 'secure_created', 'verified', 'metadata_inserted',
+                        'active_published', 'completed'
+                    )),
+                    started_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    CHECK (
+                        (action = 'provision' AND previous_key_id IS NULL) OR
+                        (action = 'rotate' AND previous_key_id IS NOT NULL)
+                    )
+                 ) STRICT;
+                 PRAGMA user_version = 2;",
+            )
+            .expect("v2 schema");
+        for (key_id, stage) in [
+            (completed_key_id, "completed"),
+            (incomplete_key_id, "secure_created"),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO key_operation_journal (
+                        target_key_id, vault_id, purpose, action, previous_key_id,
+                        stage, started_at, updated_at
+                     ) VALUES (?1, ?2, 'protected_index', 'provision', NULL, ?3, ?4, ?4)",
+                    rusqlite::params![
+                        key_id.to_string(),
+                        vault_id.to_string(),
+                        stage,
+                        timestamp(0).to_string(),
+                    ],
+                )
+                .expect("v2 row");
+        }
+        drop(connection);
+
+        let migrated = KeyMetadataStore::open(root.path()).expect("migrated");
+        assert_eq!(migrated.status().expect("status").schema_version, 3);
+        assert_eq!(
+            migrated
+                .status()
+                .expect("status")
+                .incomplete_operation_count,
+            1
+        );
+        let connection = Connection::open(migrated.database_path()).expect("connection");
+        let completed_outcome: String = connection
+            .query_row(
+                "SELECT outcome FROM key_operation_journal WHERE target_key_id = ?1",
+                [completed_key_id.to_string()],
+                |row| row.get(0),
+            )
+            .expect("completed outcome");
+        let incomplete_outcome: Option<String> = connection
+            .query_row(
+                "SELECT outcome FROM key_operation_journal WHERE target_key_id = ?1",
+                [incomplete_key_id.to_string()],
+                |row| row.get(0),
+            )
+            .expect("incomplete outcome");
+        assert_eq!(completed_outcome, "succeeded");
+        assert_eq!(incomplete_outcome, None);
     }
 
     #[test]

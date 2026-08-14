@@ -455,8 +455,14 @@ async fn authenticated_status_reports_metadata_only_uninitialized_readiness() {
     assert_eq!(payload["metadata_scope"], "tracked_metadata_only");
     assert_eq!(payload["untracked_secure_keys_detectable"], false);
     assert_eq!(payload["review_required"], false);
+    assert_eq!(payload["secure_cleanup_required"], false);
     assert!(
         payload["interrupted_operations"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    assert!(
+        payload["recent_terminal_operations"]
             .as_array()
             .is_some_and(Vec::is_empty)
     );
@@ -476,6 +482,7 @@ async fn reconciliation_requires_session_origin_and_exact_confirmation() {
     let fixture = Fixture::new();
     let target_key_id = knowledgeos_backend::domain::knowledge_object::identity::KeyId::generate();
     let body = serde_json::json!({
+        "action": "resume",
         "target_key_id": target_key_id,
         "confirmation": "WRONG"
     })

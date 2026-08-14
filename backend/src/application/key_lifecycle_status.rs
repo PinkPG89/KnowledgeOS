@@ -24,6 +24,8 @@ pub struct KeyLifecycleStatus {
     vault_id: VaultId,
     purposes: Vec<KeyPurposeStatus>,
     interrupted_operations: Vec<InterruptedKeyOperation>,
+    recent_terminal_operations: Vec<KeyOperationRecord>,
+    secure_cleanup_required: bool,
 }
 
 impl KeyLifecycleStatus {
@@ -33,6 +35,8 @@ impl KeyLifecycleStatus {
         metadata: &[KeyMetadata],
         active_pointers: &[ActiveKeyPointer],
         operations: &[KeyOperationRecord],
+        recent_terminal_operations: &[KeyOperationRecord],
+        secure_cleanup_required: bool,
     ) -> Self {
         let purposes = SUPPORTED_KEY_PURPOSES
             .into_iter()
@@ -96,6 +100,8 @@ impl KeyLifecycleStatus {
             vault_id,
             purposes,
             interrupted_operations,
+            recent_terminal_operations: recent_terminal_operations.to_vec(),
+            secure_cleanup_required,
         }
     }
 
@@ -121,6 +127,16 @@ impl KeyLifecycleStatus {
     #[must_use]
     pub fn interrupted_operations(&self) -> &[InterruptedKeyOperation] {
         &self.interrupted_operations
+    }
+
+    #[must_use]
+    pub fn recent_terminal_operations(&self) -> &[KeyOperationRecord] {
+        &self.recent_terminal_operations
+    }
+
+    #[must_use]
+    pub const fn secure_cleanup_required(&self) -> bool {
+        self.secure_cleanup_required
     }
 }
 
@@ -328,7 +344,14 @@ mod tests {
             KeyPurpose::ProtectedIndex,
             timestamp(3),
         );
-        let status = KeyLifecycleStatus::from_records(vault_id, &[active, orphan], &[pointer], &[]);
+        let status = KeyLifecycleStatus::from_records(
+            vault_id,
+            &[active, orphan],
+            &[pointer],
+            &[],
+            &[],
+            false,
+        );
 
         assert!(status.review_required());
         assert_eq!(
@@ -372,6 +395,7 @@ mod tests {
                 KeyProvisioningAction::Provision,
                 None,
                 KeyOperationStage::SecureCreated,
+                None,
                 timestamp(1),
                 timestamp(2),
             )
@@ -383,6 +407,7 @@ mod tests {
                 KeyProvisioningAction::Provision,
                 None,
                 KeyOperationStage::Verified,
+                None,
                 timestamp(1),
                 timestamp(2),
             )
@@ -394,6 +419,7 @@ mod tests {
                 KeyProvisioningAction::Provision,
                 None,
                 KeyOperationStage::ActivePublished,
+                None,
                 timestamp(1),
                 timestamp(2),
             )
@@ -404,6 +430,8 @@ mod tests {
             &[active, unpublished],
             &[pointer],
             &operations,
+            &[],
+            false,
         );
 
         assert!(status.review_required());

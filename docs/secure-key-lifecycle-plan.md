@@ -351,8 +351,10 @@ snapshot을 교차 확인해 `secure_state_unknown`, `publish_incomplete`,
 않으므로 `secure_state_unknown`은 실제 key 존재 여부를 단정하지 않는다. 어떤 상태에서도 key를 자동
 삭제하거나 같은 ID로 재생성하지 않는다.
 
-`key-metadata.sqlite` schema v2가 journal을 보관한다. 기존 v1 metadata와 active pointer는 transaction
-migration으로 그대로 보존하며, schema 손상이나 지원하지 않는 version은 계속 fail-closed한다.
+`key-metadata.sqlite` schema v3가 journal stage와 terminal outcome을 함께 보관한다. `succeeded`는
+`completed` stage와 결합하고, `abandoned_present`·`abandoned_missing`은 중단 stage를 보존한다. 기존
+v1 metadata와 v2 journal은 transaction migration으로 그대로 보존하며, schema 손상이나 지원하지 않는
+version은 계속 fail-closed한다.
 
 ### rotation
 
@@ -386,8 +388,9 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 17. 완료: authenticated non-secret lifecycle status/readiness API와 review key receipt
 18. 완료: secure create 이전 durable operation journal과 interrupted operation status reconciliation
 19. 완료: exact-key secure probe와 명시 승인 기반 committed journal/metadata reconciliation
-20. 다음: present-but-unpublished operation의 별도 resume/abandon 결정과 terminal outcome 모델
-21. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
+20. 완료: present-but-unpublished operation의 별도 resume/abandon 결정과 terminal outcome 모델
+21. 다음: `abandoned_present` secure orphan의 별도 delete 승인과 recovery/audit retention 정책
+22. 이후: Windows named pipe·Android Keystore adapter와 authenticated lifecycle 연결
 
 ## 중간 리팩터링 점검
 
@@ -406,7 +409,11 @@ OS secure store 삭제는 별도의 사용자 승인 작업이다. rotation 성�
 - 완료: v1→v2 무손실 migration, 인접 journal stage CAS, metadata/pointer 교차 관찰 status
 - 완료: `RECONCILE <VaultId> <KeyId>` exact confirmation, exact locator probe, committed operation의
   transactional journal 완료와 rotation previous key `Retiring` 전환
-- 유지: missing, secure-state-unknown, publish-incomplete는 진단만 반환하고 mutation하지 않음
+- 유지: action과 관찰 상태가 맞지 않거나 resume 대상 key가 missing이면 mutation 없이 review 반환
+- 완료: schema v3 `succeeded/abandoned_present/abandoned_missing`, v2→v3 무손실 migration,
+  `RESUME`/`ABANDON` exact confirmation과 최근 terminal operation status
+- 제한: resume은 exact key가 present이고 pointer CAS가 여전히 유효할 때만 SQLite transaction으로
+  publish하며, abandon은 target metadata/pointer가 없을 때만 journal을 종료하고 secure key는 보존
 - 제외: 자동 recovery mutation, HTTP-triggered credential 생성, native browser launch, Windows named
   pipe, Android Keystore/Keychain, Vault rebind, key provisioning 동작 변경
 

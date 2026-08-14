@@ -16,8 +16,8 @@ use crate::{
         key_lifecycle_status::InterruptedOperationObservation,
         key_lifecycle_status::{KeyLifecycleReviewReason, KeyPurposeReadiness},
         key_operation_reconciliation::{
-            KeyOperationReconciliationError, KeyReconciliationOutcome, KeyReconciliationRequest,
-            KeyReconciliationReviewReason, SecureKeyProbeResult,
+            KeyOperationReconciliationError, KeyReconciliationAction, KeyReconciliationOutcome,
+            KeyReconciliationRequest, KeyReconciliationReviewReason, SecureKeyProbeResult,
         },
         key_provisioning_approval::KeyProvisioningAction,
         key_provisioning_challenge::KeyProvisioningChallengeError,
@@ -94,6 +94,18 @@ struct KeyLifecycleStatusResponse {
     untracked_secure_keys_detectable: bool,
     purposes: Vec<KeyPurposeStatusResponse>,
     interrupted_operations: Vec<InterruptedOperationResponse>,
+    recent_terminal_operations: Vec<TerminalOperationResponse>,
+    secure_cleanup_required: bool,
+}
+
+#[derive(Serialize)]
+struct TerminalOperationResponse {
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    purpose: KeyPurpose,
+    action: &'static str,
+    stage: &'static str,
+    outcome: &'static str,
+    updated_at: Timestamp,
 }
 
 #[derive(Serialize)]
@@ -130,12 +142,37 @@ struct InterruptedOperationResponse {
     observation: &'static str,
     started_at: Timestamp,
     updated_at: Timestamp,
-    required_reconciliation_confirmation: String,
+    reconciliation_options: Vec<ReconciliationOptionResponse>,
+}
+
+#[derive(Serialize)]
+struct ReconciliationOptionResponse {
+    action: &'static str,
+    required_confirmation: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReconciliationActionDto {
+    CompleteCommitted,
+    Resume,
+    Abandon,
+}
+
+impl From<ReconciliationActionDto> for KeyReconciliationAction {
+    fn from(value: ReconciliationActionDto) -> Self {
+        match value {
+            ReconciliationActionDto::CompleteCommitted => Self::CompleteCommitted,
+            ReconciliationActionDto::Resume => Self::Resume,
+            ReconciliationActionDto::Abandon => Self::Abandon,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReconcileKeyOperationRequest {
+    action: ReconciliationActionDto,
     target_key_id: crate::domain::knowledge_object::identity::KeyId,
     confirmation: String,
 }
@@ -149,6 +186,10 @@ struct ReconcileKeyOperationResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     review_reason: Option<&'static str>,
     previous_key_moved_to_retiring: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal_outcome: Option<&'static str>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -225,13 +266,30 @@ pub async fn lifecycle_status(
                 observation: operation_observation_name(operation.observation()),
                 started_at: operation.started_at(),
                 updated_at: operation.updated_at(),
-                required_reconciliation_confirmation: KeyReconciliationRequest::new(
+                reconciliation_options: reconciliation_options(
                     status.vault_id(),
                     operation.target_key_id(),
-                )
-                .required_confirmation(),
+                    operation.observation(),
+                ),
             })
             .collect(),
+        recent_terminal_operations: status
+            .recent_terminal_operations()
+            .iter()
+            .filter_map(|operation| {
+                operation
+                    .outcome()
+                    .map(|outcome| TerminalOperationResponse {
+                        target_key_id: operation.target_key_id(),
+                        purpose: operation.purpose(),
+                        action: action_name(operation.action()),
+                        stage: operation.stage().as_str(),
+                        outcome: outcome.as_str(),
+                        updated_at: operation.updated_at(),
+                    })
+            })
+            .collect(),
+        secure_cleanup_required: status.secure_cleanup_required(),
     })
     .into_response();
     response.headers_mut().insert(
@@ -260,7 +318,8 @@ pub async fn reconcile_operation(
         return Err(ApiError::invalid_local_session());
     }
     let Json(payload) = payload.map_err(|_| ApiError::invalid_provisioning_execution_request())?;
-    let request = KeyReconciliationRequest::new(resources.vault_id(), payload.target_key_id);
+    let action = KeyReconciliationAction::from(payload.action);
+    let request = reconciliation_request(action, resources.vault_id(), payload.target_key_id);
     let confirmation = Zeroizing::new(payload.confirmation);
     let approval = request
         .confirm(&confirmation)
@@ -272,7 +331,14 @@ pub async fn reconcile_operation(
         .reconcile(approval, changed_at)
         .await
         .map_err(|error| map_reconciliation_error(&error))?;
-    let (status, outcome, review_reason, previous_key_moved_to_retiring) = match report.outcome() {
+    let (
+        status,
+        outcome,
+        review_reason,
+        previous_key_moved_to_retiring,
+        generation,
+        terminal_outcome,
+    ) = match report.outcome() {
         KeyReconciliationOutcome::CommittedOperationCompleted {
             previous_key_moved_to_retiring,
         } => (
@@ -280,12 +346,35 @@ pub async fn reconcile_operation(
             "committed_operation_completed",
             None,
             previous_key_moved_to_retiring,
+            None,
+            Some("succeeded"),
+        ),
+        KeyReconciliationOutcome::UnpublishedOperationResumed {
+            generation,
+            previous_key_moved_to_retiring,
+        } => (
+            StatusCode::OK,
+            "unpublished_operation_resumed",
+            None,
+            previous_key_moved_to_retiring,
+            Some(generation),
+            Some("succeeded"),
+        ),
+        KeyReconciliationOutcome::OperationAbandoned { outcome } => (
+            StatusCode::OK,
+            "operation_abandoned",
+            None,
+            false,
+            None,
+            Some(outcome.as_str()),
         ),
         KeyReconciliationOutcome::ReviewRequired(reason) => (
             StatusCode::ACCEPTED,
             "review_required",
             Some(reconciliation_review_reason_name(reason)),
             false,
+            None,
+            None,
         ),
     };
     let mut response = (
@@ -297,6 +386,8 @@ pub async fn reconcile_operation(
             outcome,
             review_reason,
             previous_key_moved_to_retiring,
+            generation,
+            terminal_outcome,
         }),
     )
         .into_response();
@@ -327,6 +418,59 @@ fn map_reconciliation_error(
     }
 }
 
+fn reconciliation_options(
+    vault_id: crate::domain::knowledge_object::identity::VaultId,
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    observation: InterruptedOperationObservation,
+) -> Vec<ReconciliationOptionResponse> {
+    let actions: &[KeyReconciliationAction] = match observation {
+        InterruptedOperationObservation::CommittedNeedsJournalRepair => {
+            &[KeyReconciliationAction::CompleteCommitted]
+        }
+        InterruptedOperationObservation::PublishIncomplete => &[KeyReconciliationAction::Resume],
+        InterruptedOperationObservation::SecureStateUnknown => &[
+            KeyReconciliationAction::Resume,
+            KeyReconciliationAction::Abandon,
+        ],
+    };
+    actions
+        .iter()
+        .map(|action| {
+            let request = reconciliation_request(*action, vault_id, target_key_id);
+            ReconciliationOptionResponse {
+                action: reconciliation_action_name(*action),
+                required_confirmation: request.required_confirmation(),
+            }
+        })
+        .collect()
+}
+
+const fn reconciliation_request(
+    action: KeyReconciliationAction,
+    vault_id: crate::domain::knowledge_object::identity::VaultId,
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+) -> KeyReconciliationRequest {
+    match action {
+        KeyReconciliationAction::CompleteCommitted => {
+            KeyReconciliationRequest::complete_committed(vault_id, target_key_id)
+        }
+        KeyReconciliationAction::Resume => {
+            KeyReconciliationRequest::resume(vault_id, target_key_id)
+        }
+        KeyReconciliationAction::Abandon => {
+            KeyReconciliationRequest::abandon(vault_id, target_key_id)
+        }
+    }
+}
+
+const fn reconciliation_action_name(action: KeyReconciliationAction) -> &'static str {
+    match action {
+        KeyReconciliationAction::CompleteCommitted => "complete_committed",
+        KeyReconciliationAction::Resume => "resume",
+        KeyReconciliationAction::Abandon => "abandon",
+    }
+}
+
 const fn secure_key_probe_name(result: SecureKeyProbeResult) -> &'static str {
     match result {
         SecureKeyProbeResult::Present => "present",
@@ -337,12 +481,7 @@ const fn secure_key_probe_name(result: SecureKeyProbeResult) -> &'static str {
 const fn reconciliation_review_reason_name(reason: KeyReconciliationReviewReason) -> &'static str {
     match reason {
         KeyReconciliationReviewReason::SecureKeyMissing => "secure_key_missing",
-        KeyReconciliationReviewReason::SecureStateRequiresSeparateDecision => {
-            "secure_state_requires_separate_decision"
-        }
-        KeyReconciliationReviewReason::PublishRequiresSeparateDecision => {
-            "publish_requires_separate_decision"
-        }
+        KeyReconciliationReviewReason::RequestedActionNotAllowed => "requested_action_not_allowed",
     }
 }
 
@@ -610,11 +749,14 @@ const fn journal_stage_name(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_challenge_id, review_key};
+    use super::{is_challenge_id, reconciliation_options, review_key};
     use crate::{
-        application::key_lifecycle_service::KeyLifecycleServiceError,
+        application::{
+            key_lifecycle_service::KeyLifecycleServiceError,
+            key_lifecycle_status::InterruptedOperationObservation,
+        },
         bounded_blocking::BoundedBlockingError,
-        domain::knowledge_object::identity::KeyId,
+        domain::knowledge_object::identity::{KeyId, VaultId},
         infrastructure::{
             guarded_os_keyring_store::GuardedOsKeyringStoreError,
             key_metadata_store::KeyMetadataStoreError,
@@ -641,5 +783,34 @@ mod tests {
             },
         ));
         assert_eq!(review_key(&error), Some((key_id, "metadata_insert")));
+    }
+
+    #[test]
+    fn exposes_only_observation_appropriate_reconciliation_actions() {
+        let vault_id = VaultId::generate();
+        let key_id = KeyId::generate();
+        let unknown = reconciliation_options(
+            vault_id,
+            key_id,
+            InterruptedOperationObservation::SecureStateUnknown,
+        );
+        assert_eq!(
+            unknown
+                .iter()
+                .map(|option| option.action)
+                .collect::<Vec<_>>(),
+            ["resume", "abandon"]
+        );
+        assert!(unknown[0].required_confirmation.starts_with("RESUME "));
+        assert!(unknown[1].required_confirmation.starts_with("ABANDON "));
+
+        let committed = reconciliation_options(
+            vault_id,
+            key_id,
+            InterruptedOperationObservation::CommittedNeedsJournalRepair,
+        );
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0].action, "complete_committed");
+        assert!(committed[0].required_confirmation.starts_with("RECONCILE "));
     }
 }

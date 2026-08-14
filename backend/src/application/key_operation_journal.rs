@@ -18,6 +18,7 @@ pub struct KeyOperationRecord {
     action: KeyProvisioningAction,
     previous_key_id: Option<KeyId>,
     stage: KeyOperationStage,
+    outcome: Option<KeyOperationOutcome>,
     started_at: Timestamp,
     updated_at: Timestamp,
 }
@@ -39,6 +40,7 @@ impl KeyOperationRecord {
             action,
             previous_key_id,
             stage: KeyOperationStage::Planned,
+            outcome: None,
             started_at,
             updated_at: started_at,
         }
@@ -75,6 +77,11 @@ impl KeyOperationRecord {
     }
 
     #[must_use]
+    pub const fn outcome(self) -> Option<KeyOperationOutcome> {
+        self.outcome
+    }
+
+    #[must_use]
     pub const fn started_at(self) -> Timestamp {
         self.started_at
     }
@@ -97,6 +104,7 @@ impl KeyOperationRecord {
         action: KeyProvisioningAction,
         previous_key_id: Option<KeyId>,
         stage: KeyOperationStage,
+        outcome: Option<KeyOperationOutcome>,
         started_at: Timestamp,
         updated_at: Timestamp,
     ) -> Result<Self, KeyOperationJournalInvariantError> {
@@ -112,6 +120,11 @@ impl KeyOperationRecord {
         if previous_key_id == Some(target_key_id) {
             return Err(KeyOperationJournalInvariantError::PreviousKeyMatchesTarget);
         }
+        if (stage == KeyOperationStage::Completed)
+            != (outcome == Some(KeyOperationOutcome::Succeeded))
+        {
+            return Err(KeyOperationJournalInvariantError::InvalidTerminalOutcome);
+        }
         Ok(Self {
             target_key_id,
             vault_id,
@@ -119,9 +132,38 @@ impl KeyOperationRecord {
             action,
             previous_key_id,
             stage,
+            outcome,
             started_at,
             updated_at,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyOperationOutcome {
+    Succeeded,
+    AbandonedPresent,
+    AbandonedMissing,
+}
+
+impl KeyOperationOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::AbandonedPresent => "abandoned_present",
+            Self::AbandonedMissing => "abandoned_missing",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_stored(raw: &str) -> Option<Self> {
+        match raw {
+            "succeeded" => Some(Self::Succeeded),
+            "abandoned_present" => Some(Self::AbandonedPresent),
+            "abandoned_missing" => Some(Self::AbandonedMissing),
+            _ => None,
+        }
     }
 }
 
@@ -211,4 +253,6 @@ pub enum KeyOperationJournalInvariantError {
     PreviousKeyRequired,
     #[error("rotation previous key must differ from its target key")]
     PreviousKeyMatchesTarget,
+    #[error("key operation stage and terminal outcome are inconsistent")]
+    InvalidTerminalOutcome,
 }

@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use super::{
     key_lifecycle_status::{InterruptedOperationObservation, KeyLifecycleStatusRepository},
-    key_operation_journal::KeyOperationStage,
+    key_operation_journal::{KeyOperationOutcome, KeyOperationStage},
 };
 use crate::domain::knowledge_object::{
     identity::{KeyId, VaultId},
@@ -45,11 +45,79 @@ pub trait KeyOperationReconciliationRepository: KeyLifecycleStatusRepository {
         expected_stage: KeyOperationStage,
         changed_at: Timestamp,
     ) -> Result<CommittedOperationRepair, Self::Error>;
+
+    /// # Errors
+    ///
+    /// Secure key가 present라고 확인된 operation의 metadata/pointer를 현재 상태에서 안전하게
+    /// publish할 수 없으면 transaction 전체를 거부합니다.
+    fn resume_unpublished_operation(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        expected_stage: KeyOperationStage,
+        changed_at: Timestamp,
+    ) -> Result<ResumedOperationRepair, Self::Error>;
+
+    /// # Errors
+    ///
+    /// Metadata/pointer가 이미 존재하거나 journal CAS가 일치하지 않으면 abandon을 거부합니다.
+    fn abandon_unpublished_operation(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        expected_stage: KeyOperationStage,
+        outcome: KeyOperationOutcome,
+        changed_at: Timestamp,
+    ) -> Result<(), Self::Error>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommittedOperationRepair {
     previous_key_moved_to_retiring: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResumedOperationRepair {
+    generation: u64,
+    previous_key_moved_to_retiring: bool,
+}
+
+impl ResumedOperationRepair {
+    #[must_use]
+    pub const fn new(generation: u64, previous_key_moved_to_retiring: bool) -> Self {
+        Self {
+            generation,
+            previous_key_moved_to_retiring,
+        }
+    }
+
+    #[must_use]
+    pub const fn generation(self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn previous_key_moved_to_retiring(self) -> bool {
+        self.previous_key_moved_to_retiring
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyReconciliationAction {
+    CompleteCommitted,
+    Resume,
+    Abandon,
+}
+
+impl KeyReconciliationAction {
+    #[must_use]
+    pub const fn confirmation_verb(self) -> &'static str {
+        match self {
+            Self::CompleteCommitted => "RECONCILE",
+            Self::Resume => "RESUME",
+            Self::Abandon => "ABANDON",
+        }
+    }
 }
 
 impl CommittedOperationRepair {
@@ -69,17 +137,42 @@ impl CommittedOperationRepair {
 /// 사용자가 확인할 exact reconciliation 요청입니다.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyReconciliationRequest {
+    action: KeyReconciliationAction,
     vault_id: VaultId,
     target_key_id: KeyId,
 }
 
 impl KeyReconciliationRequest {
     #[must_use]
-    pub const fn new(vault_id: VaultId, target_key_id: KeyId) -> Self {
+    pub const fn complete_committed(vault_id: VaultId, target_key_id: KeyId) -> Self {
         Self {
+            action: KeyReconciliationAction::CompleteCommitted,
             vault_id,
             target_key_id,
         }
+    }
+
+    #[must_use]
+    pub const fn resume(vault_id: VaultId, target_key_id: KeyId) -> Self {
+        Self {
+            action: KeyReconciliationAction::Resume,
+            vault_id,
+            target_key_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn abandon(vault_id: VaultId, target_key_id: KeyId) -> Self {
+        Self {
+            action: KeyReconciliationAction::Abandon,
+            vault_id,
+            target_key_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn action(self) -> KeyReconciliationAction {
+        self.action
     }
 
     #[must_use]
@@ -94,7 +187,12 @@ impl KeyReconciliationRequest {
 
     #[must_use]
     pub fn required_confirmation(self) -> String {
-        format!("RECONCILE {} {}", self.vault_id, self.target_key_id)
+        format!(
+            "{} {} {}",
+            self.action.confirmation_verb(),
+            self.vault_id,
+            self.target_key_id
+        )
     }
 
     /// Exact phrase를 single-use capability로 바꿉니다.
@@ -171,14 +269,20 @@ pub enum KeyReconciliationOutcome {
     CommittedOperationCompleted {
         previous_key_moved_to_retiring: bool,
     },
+    UnpublishedOperationResumed {
+        generation: u64,
+        previous_key_moved_to_retiring: bool,
+    },
+    OperationAbandoned {
+        outcome: KeyOperationOutcome,
+    },
     ReviewRequired(KeyReconciliationReviewReason),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyReconciliationReviewReason {
     SecureKeyMissing,
-    SecureStateRequiresSeparateDecision,
-    PublishRequiresSeparateDecision,
+    RequestedActionNotAllowed,
 }
 
 #[derive(Clone)]
@@ -231,11 +335,9 @@ where
             .probe_exact_key(request.vault_id(), request.target_key_id())
             .map_err(KeyOperationReconciliationError::SecureProbe)?;
         let observation = operation.observation();
-        let outcome = match (secure_key, observation) {
-            (SecureKeyProbeResult::Missing, _) => KeyReconciliationOutcome::ReviewRequired(
-                KeyReconciliationReviewReason::SecureKeyMissing,
-            ),
+        let outcome = match (request.action(), secure_key, observation) {
             (
+                KeyReconciliationAction::CompleteCommitted,
                 SecureKeyProbeResult::Present,
                 InterruptedOperationObservation::CommittedNeedsJournalRepair,
             ) => {
@@ -253,16 +355,53 @@ where
                 }
             }
             (
+                KeyReconciliationAction::Resume,
                 SecureKeyProbeResult::Present,
-                InterruptedOperationObservation::SecureStateUnknown,
-            ) => KeyReconciliationOutcome::ReviewRequired(
-                KeyReconciliationReviewReason::SecureStateRequiresSeparateDecision,
-            ),
-            (SecureKeyProbeResult::Present, InterruptedOperationObservation::PublishIncomplete) => {
-                KeyReconciliationOutcome::ReviewRequired(
-                    KeyReconciliationReviewReason::PublishRequiresSeparateDecision,
-                )
+                InterruptedOperationObservation::SecureStateUnknown
+                | InterruptedOperationObservation::PublishIncomplete,
+            ) => {
+                let repair = self
+                    .repository
+                    .resume_unpublished_operation(
+                        request.vault_id(),
+                        request.target_key_id(),
+                        operation.last_durable_stage(),
+                        changed_at,
+                    )
+                    .map_err(KeyOperationReconciliationError::RepositoryWrite)?;
+                KeyReconciliationOutcome::UnpublishedOperationResumed {
+                    generation: repair.generation(),
+                    previous_key_moved_to_retiring: repair.previous_key_moved_to_retiring(),
+                }
             }
+            (
+                KeyReconciliationAction::Abandon,
+                secure_key,
+                InterruptedOperationObservation::SecureStateUnknown,
+            ) => {
+                let terminal_outcome = match secure_key {
+                    SecureKeyProbeResult::Present => KeyOperationOutcome::AbandonedPresent,
+                    SecureKeyProbeResult::Missing => KeyOperationOutcome::AbandonedMissing,
+                };
+                self.repository
+                    .abandon_unpublished_operation(
+                        request.vault_id(),
+                        request.target_key_id(),
+                        operation.last_durable_stage(),
+                        terminal_outcome,
+                        changed_at,
+                    )
+                    .map_err(KeyOperationReconciliationError::RepositoryWrite)?;
+                KeyReconciliationOutcome::OperationAbandoned {
+                    outcome: terminal_outcome,
+                }
+            }
+            (_, SecureKeyProbeResult::Missing, _) => KeyReconciliationOutcome::ReviewRequired(
+                KeyReconciliationReviewReason::SecureKeyMissing,
+            ),
+            _ => KeyReconciliationOutcome::ReviewRequired(
+                KeyReconciliationReviewReason::RequestedActionNotAllowed,
+            ),
         };
         Ok(KeyReconciliationReport {
             target_key_id: request.target_key_id(),
@@ -301,7 +440,9 @@ mod tests {
     };
     use crate::{
         application::{
-            key_operation_journal::{KeyOperationJournal, KeyOperationRecord, KeyOperationStage},
+            key_operation_journal::{
+                KeyOperationJournal, KeyOperationOutcome, KeyOperationRecord, KeyOperationStage,
+            },
             key_provisioning_approval::KeyProvisioningAction,
         },
         domain::{
@@ -377,7 +518,8 @@ mod tests {
 
     #[test]
     fn approval_is_bound_to_exact_vault_and_key() {
-        let request = KeyReconciliationRequest::new(VaultId::generate(), KeyId::generate());
+        let request =
+            KeyReconciliationRequest::complete_committed(VaultId::generate(), KeyId::generate());
         let phrase = request.required_confirmation();
         assert!(request.confirm(&phrase).is_ok());
         assert!(matches!(
@@ -398,7 +540,7 @@ mod tests {
             store.clone(),
             FixedProbe(SecureKeyProbeResult::Missing),
         );
-        let request = KeyReconciliationRequest::new(vault_id, key_id);
+        let request = KeyReconciliationRequest::complete_committed(vault_id, key_id);
         let report = missing_service
             .reconcile(
                 request
@@ -423,7 +565,7 @@ mod tests {
             store.clone(),
             FixedProbe(SecureKeyProbeResult::Present),
         );
-        let request = KeyReconciliationRequest::new(vault_id, key_id);
+        let request = KeyReconciliationRequest::complete_committed(vault_id, key_id);
         let report = present_service
             .reconcile(
                 request
@@ -507,7 +649,7 @@ mod tests {
             store.clone(),
             FixedProbe(SecureKeyProbeResult::Present),
         );
-        let request = KeyReconciliationRequest::new(vault_id, target_key_id);
+        let request = KeyReconciliationRequest::complete_committed(vault_id, target_key_id);
         let report = service
             .reconcile(
                 request
@@ -539,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn present_uncommitted_operation_requires_review_without_advancing_journal() {
+    fn present_uncommitted_operation_can_resume_to_active() {
         let root = TempDir::new().expect("tempdir");
         let store = KeyMetadataStore::open(root.path()).expect("store");
         let vault_id = VaultId::generate();
@@ -565,7 +707,7 @@ mod tests {
             store.clone(),
             FixedProbe(SecureKeyProbeResult::Present),
         );
-        let request = KeyReconciliationRequest::new(vault_id, key_id);
+        let request = KeyReconciliationRequest::resume(vault_id, key_id);
         let report = service
             .reconcile(
                 request
@@ -573,15 +715,93 @@ mod tests {
                     .expect("approval"),
                 timestamp(2),
             )
-            .expect("review report");
+            .expect("resume report");
 
         assert!(matches!(
             report.outcome(),
-            KeyReconciliationOutcome::ReviewRequired(_)
+            KeyReconciliationOutcome::UnpublishedOperationResumed { generation: 1, .. }
         ));
-        assert_eq!(
-            store.incomplete_operations(vault_id).expect("incomplete")[0].stage(),
-            KeyOperationStage::SecureCreated
+        assert!(
+            store
+                .incomplete_operations(vault_id)
+                .expect("completed")
+                .is_empty()
         );
+        assert_eq!(
+            store
+                .active_pointer(vault_id, KeyPurpose::VaultKeyEncryption)
+                .expect("pointer")
+                .expect("active")
+                .key_id(),
+            key_id
+        );
+    }
+
+    #[test]
+    fn abandon_records_present_or_missing_without_creating_metadata() {
+        for (probe, expected_outcome) in [
+            (
+                SecureKeyProbeResult::Present,
+                KeyOperationOutcome::AbandonedPresent,
+            ),
+            (
+                SecureKeyProbeResult::Missing,
+                KeyOperationOutcome::AbandonedMissing,
+            ),
+        ] {
+            let root = TempDir::new().expect("tempdir");
+            let store = KeyMetadataStore::open(root.path()).expect("store");
+            let vault_id = VaultId::generate();
+            let key_id = KeyId::generate();
+            store
+                .begin_operation(&KeyOperationRecord::planned(
+                    key_id,
+                    vault_id,
+                    KeyPurpose::ProtectedIndex,
+                    KeyProvisioningAction::Provision,
+                    None,
+                    timestamp(1),
+                ))
+                .expect("begin");
+            let service = KeyOperationReconciliationService::new(store.clone(), FixedProbe(probe));
+            let request = KeyReconciliationRequest::abandon(vault_id, key_id);
+            let report = service
+                .reconcile(
+                    request
+                        .confirm(&request.required_confirmation())
+                        .expect("approval"),
+                    timestamp(2),
+                )
+                .expect("abandoned");
+
+            assert_eq!(
+                report.outcome(),
+                KeyReconciliationOutcome::OperationAbandoned {
+                    outcome: expected_outcome,
+                }
+            );
+            assert!(store.get(key_id).expect("metadata").is_none());
+            assert!(
+                store
+                    .incomplete_operations(vault_id)
+                    .expect("terminal")
+                    .is_empty()
+            );
+            let status = store.lifecycle_status(vault_id).expect("status");
+            assert_eq!(status.recent_terminal_operations().len(), 1);
+            assert_eq!(
+                status.secure_cleanup_required(),
+                probe == SecureKeyProbeResult::Present
+            );
+            let connection = rusqlite::Connection::open(store.database_path()).expect("database");
+            let stored: String = connection
+                .query_row(
+                    "SELECT outcome FROM key_operation_journal WHERE target_key_id = ?1",
+                    [key_id.to_string()],
+                    |row| row.get(0),
+                )
+                .expect("outcome");
+            assert_eq!(stored, expected_outcome.as_str());
+        }
     }
 }
