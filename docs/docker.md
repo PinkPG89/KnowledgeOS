@@ -55,7 +55,7 @@ docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml down
 - container root filesystem은 read-only이며 Vault bind mount와 제한된 `/tmp`만 쓸 수 있습니다.
 - Rust backend는 internal network에만 연결하며 host port를 노출하지 않습니다.
 - frontend만 external `frontend` network에 연결해 Nginx Proxy Manager가 접근합니다.
-- Many Notes와 SilverBullet이 같은 Vault를 사용하므로 external watcher와 conflict UX 완성 전에는 동시 편집을 피합니다.
+- SilverBullet은 2026-08-15 퇴역했으며 공유 Vault `/data/AppData/obsidian`은 보존했습니다. 다른 외부 편집기를 함께 사용할 때는 external watcher와 conflict UX 완성 전까지 동시 편집을 피합니다.
 - TLS와 외부 인증은 Nginx Proxy Manager에서 별도로 구성합니다.
 - Native session exchange는 browser `Origin`을 exact match하므로 외부 URL과 port를 바꾸면
   `KNOWLEDGEOS_TRUSTED_ORIGIN`도 함께 변경합니다. Network-exposed origin은 HTTPS만 허용하고,

@@ -590,11 +590,12 @@ OpenAI 또는 ChatGPT 연동이 Markdown source of truth와 기본 파일 기능
 
 ### O01 SilverBullet conditional decommission
 
+- 상태: 2026-08-15 완료 — 사용자의 명시적 요청으로 기존 success gate와 rollback window를 적용하지 않고 전체 퇴역
 - 범위: feature parity 확인, backup/restore rehearsal, NPM cutover, rollback window와 container 퇴역
 - 선행 조건: B06–B08, A07–A09, C01–C05, D01–D03와 운영 success gate 완료
-- 데이터 정책: `/data/AppData/obsidian`은 제거 대상이 아니며 SilverBullet 전용 DB도 별도 승인 전까지 보존
+- 데이터 결과: `/data/AppData/obsidian`은 보존했고 SilverBullet 전용 인증 파일과 중복 `index.md`는 명시적 승인에 따라 제거
 - 절차: [SilverBullet Conditional Decommission Plan](silverbullet-decommission-plan.md)
-- 완료 기준: 최소 14일 KnowledgeOS soak와 rollback window 종료 후 SilverBullet container만 안전하게 제거
+- 검증 결과: container, image, Compose, runtime env, 전용 data와 public route 제거 완료; Nginx Proxy Manager 정상 및 port `3010` 미사용 확인
 
 ## 우선 실행 순서
 
