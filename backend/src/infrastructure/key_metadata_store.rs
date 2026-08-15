@@ -13,6 +13,10 @@ use crate::application::{
     key_lifecycle_status::{
         KeyLifecycleStatus, KeyLifecycleStatusRepository, SUPPORTED_KEY_PURPOSES,
     },
+    key_operation_audit::{
+        KeyOperationAuditEvent, KeyOperationAuditOrigin, KeyOperationAuditPage,
+        KeyOperationAuditRepository,
+    },
     key_operation_journal::{
         KeyOperationJournal, KeyOperationJournalInvariantError, KeyOperationOutcome,
         KeyOperationRecord, KeyOperationStage,
@@ -31,9 +35,10 @@ use crate::domain::{
 };
 
 const DATABASE_FILE_NAME: &str = "key-metadata.sqlite";
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const RECENT_TERMINAL_OPERATION_LIMIT: usize = 32;
+const MAX_AUDIT_PAGE_SIZE: usize = 100;
 
 const CREATE_SCHEMA_SQL: &str = r"
     CREATE TABLE key_metadata (
@@ -89,6 +94,45 @@ const CREATE_SCHEMA_SQL: &str = r"
             ))
         )
     ) STRICT;
+";
+
+const CREATE_AUDIT_TABLE_SQL: &str = r"
+    CREATE TABLE key_operation_audit_event (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        vault_id TEXT NOT NULL,
+        target_key_id TEXT NOT NULL,
+        purpose TEXT NOT NULL
+            CHECK (purpose IN ('protected_index', 'vault_key_encryption')),
+        action TEXT NOT NULL CHECK (action IN ('provision', 'rotate')),
+        stage TEXT NOT NULL CHECK (stage IN (
+            'planned', 'secure_created', 'verified', 'metadata_inserted',
+            'active_published', 'completed'
+        )),
+        outcome TEXT NOT NULL CHECK (outcome IN (
+            'succeeded', 'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
+        )),
+        origin TEXT NOT NULL CHECK (origin IN ('recorded', 'migration_snapshot')),
+        occurred_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX key_operation_audit_vault_sequence
+        ON key_operation_audit_event (vault_id, sequence DESC);
+    CREATE TRIGGER key_operation_audit_no_update
+        BEFORE UPDATE ON key_operation_audit_event
+        BEGIN SELECT RAISE(ABORT, 'key operation audit events are immutable'); END;
+    CREATE TRIGGER key_operation_audit_no_delete
+        BEFORE DELETE ON key_operation_audit_event
+        BEGIN SELECT RAISE(ABORT, 'key operation audit events are immutable'); END;
+";
+
+const SEED_AUDIT_FROM_TERMINAL_SQL: &str = r"
+    INSERT INTO key_operation_audit_event (
+        vault_id, target_key_id, purpose, action, stage, outcome, origin, occurred_at
+    )
+    SELECT vault_id, target_key_id, purpose, action, stage, outcome,
+           'migration_snapshot', updated_at
+    FROM key_operation_journal
+    WHERE outcome IS NOT NULL
+    ORDER BY updated_at ASC, target_key_id ASC;
 ";
 
 const MIGRATE_V1_TO_V4_SQL: &str = r"
@@ -479,6 +523,7 @@ impl KeyMetadataStore {
                 transaction
                     .execute_batch(MIGRATE_V1_TO_V4_SQL)
                     .map_err(|source| self.database_error(source))?;
+                create_and_seed_audit(&transaction, &self.database_path)?;
                 transaction
                     .pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(|source| self.database_error(source))?;
@@ -491,6 +536,7 @@ impl KeyMetadataStore {
                 transaction
                     .execute_batch(MIGRATE_V2_TO_V4_SQL)
                     .map_err(|source| self.database_error(source))?;
+                create_and_seed_audit(&transaction, &self.database_path)?;
                 transaction
                     .pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(|source| self.database_error(source))?;
@@ -503,6 +549,17 @@ impl KeyMetadataStore {
                 transaction
                     .execute_batch(MIGRATE_V3_TO_V4_SQL)
                     .map_err(|source| self.database_error(source))?;
+                create_and_seed_audit(&transaction, &self.database_path)?;
+                transaction
+                    .pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(|source| self.database_error(source))?;
+                transaction
+                    .commit()
+                    .map_err(|source| self.database_error(source))?;
+            } else if version == 4 {
+                verify_v4_schema(&connection, &self.database_path)?;
+                let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+                create_and_seed_audit(&transaction, &self.database_path)?;
                 transaction
                     .pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(|source| self.database_error(source))?;
@@ -517,6 +574,9 @@ impl KeyMetadataStore {
         let transaction = immediate_transaction(&mut connection, &self.database_path)?;
         transaction
             .execute_batch(CREATE_SCHEMA_SQL)
+            .map_err(|source| self.database_error(source))?;
+        transaction
+            .execute_batch(CREATE_AUDIT_TABLE_SQL)
             .map_err(|source| self.database_error(source))?;
         transaction
             .pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -597,6 +657,67 @@ impl KeyLifecycleRepository for KeyMetadataStore {
             next_state,
             changed_at,
         )
+    }
+}
+
+impl KeyOperationAuditRepository for KeyMetadataStore {
+    type Error = KeyMetadataStoreError;
+
+    fn terminal_audit_page(
+        &self,
+        vault_id: VaultId,
+        before_sequence: Option<u64>,
+        limit: usize,
+    ) -> Result<KeyOperationAuditPage, Self::Error> {
+        if !(1..=MAX_AUDIT_PAGE_SIZE).contains(&limit) || before_sequence == Some(0) {
+            return Err(KeyMetadataStoreError::InvalidOperationJournal);
+        }
+        let _guard = self.lock_lifecycle()?;
+        let connection = self.open_connection()?;
+        let before = before_sequence
+            .map(|value| sql_counter(value, "audit cursor"))
+            .transpose()?
+            .unwrap_or(i64::MAX);
+        let fetch_limit = i64::try_from(limit + 1)
+            .map_err(|_| KeyMetadataStoreError::CounterTooLarge("audit page size"))?;
+        let mut statement = connection
+            .prepare(
+                "SELECT sequence, target_key_id, purpose, action, stage, outcome, origin, occurred_at
+                 FROM key_operation_audit_event
+                 WHERE vault_id = ?1 AND sequence < ?2
+                 ORDER BY sequence DESC
+                 LIMIT ?3",
+            )
+            .map_err(|source| self.database_error(source))?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![vault_id.to_string(), before, fetch_limit],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
+                    ))
+                },
+            )
+            .map_err(|source| self.database_error(source))?;
+        let mut events = rows
+            .map(|row| {
+                row.map_err(|source| self.database_error(source))
+                    .and_then(audit_event_from_row)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let has_more = events.len() > limit;
+        events.truncate(limit);
+        let next_cursor = has_more
+            .then(|| events.last().map(|event| event.sequence()))
+            .flatten();
+        Ok(KeyOperationAuditPage::new(events, next_cursor))
     }
 }
 
@@ -745,6 +866,13 @@ impl KeyOperationReconciliationRepository for KeyMetadataStore {
         if changed != 1 {
             return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
         }
+        append_terminal_audit_event(
+            &transaction,
+            target_key_id,
+            KeyOperationOutcome::AbandonedCleaned,
+            changed_at,
+            &self.database_path,
+        )?;
         transaction
             .commit()
             .map_err(|source| self.database_error(source))
@@ -1027,6 +1155,16 @@ fn advance_journal_in_transaction(
     if changed != 1 {
         return Err(KeyMetadataStoreError::OperationJournalConflict);
     }
+    if let Some(outcome) = outcome {
+        append_terminal_audit_event(
+            transaction,
+            target_key_id,
+            KeyOperationOutcome::parse_stored(outcome)
+                .ok_or(KeyMetadataStoreError::InvalidOperationJournal)?,
+            changed_at,
+            database_path,
+        )?;
+    }
     Ok(())
 }
 
@@ -1076,6 +1214,41 @@ fn finish_journal_in_transaction(
         )
         .map_err(|source| database_error(database_path, source))?;
     if changed != 1 {
+        return Err(KeyMetadataStoreError::OperationJournalConflict);
+    }
+    append_terminal_audit_event(
+        transaction,
+        target_key_id,
+        outcome,
+        changed_at,
+        database_path,
+    )?;
+    Ok(())
+}
+
+fn append_terminal_audit_event(
+    transaction: &Transaction<'_>,
+    target_key_id: KeyId,
+    outcome: KeyOperationOutcome,
+    occurred_at: Timestamp,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    let inserted = transaction
+        .execute(
+            "INSERT INTO key_operation_audit_event (
+                vault_id, target_key_id, purpose, action, stage, outcome, origin, occurred_at
+             )
+             SELECT vault_id, target_key_id, purpose, action, stage, ?1, 'recorded', ?2
+             FROM key_operation_journal
+             WHERE target_key_id = ?3 AND outcome = ?1",
+            rusqlite::params![
+                outcome.as_str(),
+                occurred_at.to_string(),
+                target_key_id.to_string(),
+            ],
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    if inserted != 1 {
         return Err(KeyMetadataStoreError::OperationJournalConflict);
     }
     Ok(())
@@ -1318,6 +1491,49 @@ fn load_incomplete_operations(
     )
 }
 
+fn audit_event_from_row(
+    raw: (i64, String, String, String, String, String, String, String),
+) -> Result<KeyOperationAuditEvent, KeyMetadataStoreError> {
+    let (sequence, target_key_id, purpose, action, stage, outcome, origin, occurred_at) = raw;
+    let sequence = u64::try_from(sequence)
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or(KeyMetadataStoreError::InvalidStoredCounter(
+            "audit sequence",
+        ))?;
+    let target_key_id = KeyId::parse(&target_key_id)
+        .map_err(|source| invalid_identity("audit.target_key_id", source))?;
+    let purpose =
+        KeyPurpose::parse_stored(&purpose).map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+    let action = match action.as_str() {
+        "provision" => KeyProvisioningAction::Provision,
+        "rotate" => KeyProvisioningAction::Rotate,
+        _ => return Err(KeyMetadataStoreError::InvalidOperationJournal),
+    };
+    let stage = KeyOperationStage::parse_stored(&stage)
+        .ok_or(KeyMetadataStoreError::InvalidOperationJournal)?;
+    let outcome = KeyOperationOutcome::parse_stored(&outcome)
+        .ok_or(KeyMetadataStoreError::InvalidOperationJournal)?;
+    let origin = KeyOperationAuditOrigin::parse_stored(&origin)
+        .ok_or(KeyMetadataStoreError::InvalidOperationJournal)?;
+    let occurred_at = Timestamp::parse(&occurred_at).map_err(|source| {
+        KeyMetadataStoreError::InvalidTimestamp {
+            field: "audit.occurred_at",
+            source,
+        }
+    })?;
+    Ok(KeyOperationAuditEvent::new(
+        sequence,
+        target_key_id,
+        purpose,
+        action,
+        stage,
+        outcome,
+        origin,
+        occurred_at,
+    ))
+}
+
 fn load_recent_terminal_operations(
     connection: &Connection,
     vault_id: VaultId,
@@ -1557,6 +1773,37 @@ fn verify_schema(
     connection: &Connection,
     database_path: &Path,
 ) -> Result<(), KeyMetadataStoreError> {
+    verify_v4_schema(connection, database_path)?;
+    let audit = table_sql(connection, "key_operation_audit_event", database_path)?;
+    if !audit.as_deref().is_some_and(|sql| {
+        sql.contains("sequence INTEGER PRIMARY KEY AUTOINCREMENT")
+            && sql.contains("outcome TEXT NOT NULL")
+            && sql.contains("origin TEXT NOT NULL")
+            && sql.contains("occurred_at TEXT NOT NULL")
+            && sql.contains("STRICT")
+    }) {
+        return Err(KeyMetadataStoreError::InvalidSchema);
+    }
+    let immutable_trigger_count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema
+             WHERE type = 'trigger' AND name IN (
+                'key_operation_audit_no_update', 'key_operation_audit_no_delete'
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    if immutable_trigger_count != 2 {
+        return Err(KeyMetadataStoreError::InvalidSchema);
+    }
+    Ok(())
+}
+
+fn verify_v4_schema(
+    connection: &Connection,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
     verify_base_schema(connection, database_path)?;
     let journal = table_sql(connection, "key_operation_journal", database_path)?;
     if !journal.as_deref().is_some_and(|sql| {
@@ -1571,6 +1818,18 @@ fn verify_schema(
         return Err(KeyMetadataStoreError::InvalidSchema);
     }
     Ok(())
+}
+
+fn create_and_seed_audit(
+    transaction: &Transaction<'_>,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    transaction
+        .execute_batch(CREATE_AUDIT_TABLE_SQL)
+        .map_err(|source| database_error(database_path, source))?;
+    transaction
+        .execute_batch(SEED_AUDIT_FROM_TERMINAL_SQL)
+        .map_err(|source| database_error(database_path, source))
 }
 
 fn verify_v3_schema(
@@ -1845,7 +2104,10 @@ mod tests {
 
     use super::{KeyMetadataStore, KeyMetadataStoreError, KeyMetadataStoreStatus};
     use crate::application::{
-        key_operation_journal::{KeyOperationJournal, KeyOperationRecord, KeyOperationStage},
+        key_operation_audit::KeyOperationAuditRepository,
+        key_operation_journal::{
+            KeyOperationJournal, KeyOperationOutcome, KeyOperationRecord, KeyOperationStage,
+        },
         key_provisioning_approval::KeyProvisioningAction,
     };
     use crate::domain::{
@@ -1871,7 +2133,7 @@ mod tests {
         assert_eq!(
             store.status().expect("status"),
             KeyMetadataStoreStatus {
-                schema_version: 4,
+                schema_version: 5,
                 key_count: 0,
                 active_pointer_count: 0,
                 incomplete_operation_count: 0,
@@ -1918,9 +2180,63 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_metadata_to_v4_without_replacing_existing_rows() {
+    fn immutable_audit_pages_use_stable_sequence_cursor_and_vault_scope() {
         let root = TempDir::new().expect("tempdir");
-        let store = KeyMetadataStore::open(root.path()).expect("v4 store");
+        let store = KeyMetadataStore::open(root.path()).expect("store");
+        let vault_id = VaultId::generate();
+        let other_vault_id = VaultId::generate();
+        let connection = Connection::open(store.database_path()).expect("connection");
+        for (index, event_vault_id) in [vault_id, other_vault_id, vault_id, vault_id]
+            .into_iter()
+            .enumerate()
+        {
+            connection
+                .execute(
+                    "INSERT INTO key_operation_audit_event (
+                        vault_id, target_key_id, purpose, action, stage, outcome, origin, occurred_at
+                     ) VALUES (?1, ?2, 'protected_index', 'provision', 'completed',
+                               'succeeded', 'recorded', ?3)",
+                    rusqlite::params![
+                        event_vault_id.to_string(),
+                        KeyId::generate().to_string(),
+                        timestamp(u8::try_from(index).expect("minute")).to_string(),
+                    ],
+                )
+                .expect("audit event");
+        }
+        assert!(
+            connection
+                .execute("DELETE FROM key_operation_audit_event", [])
+                .is_err()
+        );
+        assert!(
+            connection
+                .execute(
+                    "UPDATE key_operation_audit_event SET outcome = 'abandoned_missing'",
+                    [],
+                )
+                .is_err()
+        );
+        drop(connection);
+
+        let first = store
+            .terminal_audit_page(vault_id, None, 2)
+            .expect("first page");
+        assert_eq!(first.events().len(), 2);
+        assert!(first.events()[0].sequence() > first.events()[1].sequence());
+        let cursor = first.next_cursor().expect("cursor");
+        let second = store
+            .terminal_audit_page(vault_id, Some(cursor), 2)
+            .expect("second page");
+        assert_eq!(second.events().len(), 1);
+        assert!(second.events()[0].sequence() < cursor);
+        assert_eq!(second.next_cursor(), None);
+    }
+
+    #[test]
+    fn migrates_v1_metadata_to_v5_without_replacing_existing_rows() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("v5 store");
         let vault_id = VaultId::generate();
         let key_id = KeyId::generate();
         let record = metadata(vault_id, key_id);
@@ -1930,7 +2246,11 @@ mod tests {
 
         let connection = Connection::open(&database_path).expect("connection");
         connection
-            .execute_batch("DROP TABLE key_operation_journal; PRAGMA user_version = 1;")
+            .execute_batch(
+                "DROP TABLE key_operation_audit_event;
+                 DROP TABLE key_operation_journal;
+                 PRAGMA user_version = 1;",
+            )
             .expect("simulate v1 schema");
         drop(connection);
 
@@ -1939,7 +2259,7 @@ mod tests {
         assert_eq!(
             migrated.status().expect("status"),
             KeyMetadataStoreStatus {
-                schema_version: 4,
+                schema_version: 5,
                 key_count: 1,
                 active_pointer_count: 0,
                 incomplete_operation_count: 0,
@@ -1950,7 +2270,7 @@ mod tests {
     #[test]
     fn migrates_v2_journal_to_terminal_outcomes_without_losing_rows() {
         let root = TempDir::new().expect("tempdir");
-        let store = KeyMetadataStore::open(root.path()).expect("v4 store");
+        let store = KeyMetadataStore::open(root.path()).expect("v5 store");
         let database_path = store.database_path().to_path_buf();
         drop(store);
         let completed_key_id = KeyId::generate();
@@ -1959,7 +2279,8 @@ mod tests {
         let connection = Connection::open(&database_path).expect("connection");
         connection
             .execute_batch(
-                "DROP TABLE key_operation_journal;
+                "DROP TABLE key_operation_audit_event;
+                 DROP TABLE key_operation_journal;
                  CREATE TABLE key_operation_journal (
                     target_key_id TEXT PRIMARY KEY NOT NULL,
                     vault_id TEXT NOT NULL,
@@ -2003,7 +2324,7 @@ mod tests {
         drop(connection);
 
         let migrated = KeyMetadataStore::open(root.path()).expect("migrated");
-        assert_eq!(migrated.status().expect("status").schema_version, 4);
+        assert_eq!(migrated.status().expect("status").schema_version, 5);
         assert_eq!(
             migrated
                 .status()
@@ -2031,9 +2352,9 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v3_abandoned_orphan_to_v4_without_losing_audit_row() {
+    fn migrates_v3_abandoned_orphan_to_v5_and_seeds_audit_event() {
         let root = TempDir::new().expect("tempdir");
-        let store = KeyMetadataStore::open(root.path()).expect("v4 store");
+        let store = KeyMetadataStore::open(root.path()).expect("v5 store");
         let database_path = store.database_path().to_path_buf();
         drop(store);
         let vault_id = VaultId::generate();
@@ -2041,7 +2362,8 @@ mod tests {
         let connection = Connection::open(&database_path).expect("connection");
         connection
             .execute_batch(
-                "ALTER TABLE key_operation_journal RENAME TO key_operation_journal_v4;
+                "DROP TABLE key_operation_audit_event;
+                 ALTER TABLE key_operation_journal RENAME TO key_operation_journal_v4;
                  CREATE TABLE key_operation_journal (
                     target_key_id TEXT PRIMARY KEY NOT NULL,
                     vault_id TEXT NOT NULL,
@@ -2091,7 +2413,7 @@ mod tests {
         drop(connection);
 
         let migrated = KeyMetadataStore::open(root.path()).expect("migrated");
-        assert_eq!(migrated.status().expect("status").schema_version, 4);
+        assert_eq!(migrated.status().expect("status").schema_version, 5);
         let status = migrated.lifecycle_status(vault_id).expect("lifecycle");
         assert!(status.secure_cleanup_required());
         assert_eq!(
@@ -2105,6 +2427,58 @@ mod tests {
                 .as_str(),
             "abandoned_present"
         );
+        let audit = migrated
+            .terminal_audit_page(vault_id, None, 10)
+            .expect("audit page");
+        assert_eq!(audit.events().len(), 1);
+        assert_eq!(audit.events()[0].target_key_id(), key_id);
+        assert_eq!(audit.events()[0].outcome().as_str(), "abandoned_present");
+        assert_eq!(audit.events()[0].origin().as_str(), "migration_snapshot");
+    }
+
+    #[test]
+    fn migrates_v4_terminal_state_to_v5_immutable_audit() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("v5 store");
+        let database_path = store.database_path().to_path_buf();
+        drop(store);
+        let vault_id = VaultId::generate();
+        let key_id = KeyId::generate();
+        let connection = Connection::open(&database_path).expect("connection");
+        connection
+            .execute(
+                "INSERT INTO key_operation_journal (
+                    target_key_id, vault_id, purpose, action, previous_key_id,
+                    stage, outcome, started_at, updated_at
+                 ) VALUES (?1, ?2, 'protected_index', 'provision', NULL,
+                           'secure_created', 'abandoned_missing', ?3, ?3)",
+                rusqlite::params![
+                    key_id.to_string(),
+                    vault_id.to_string(),
+                    timestamp(0).to_string(),
+                ],
+            )
+            .expect("v4 terminal row");
+        connection
+            .execute_batch(
+                "DROP TABLE key_operation_audit_event;
+                 PRAGMA user_version = 4;",
+            )
+            .expect("v4 schema");
+        drop(connection);
+
+        let migrated = KeyMetadataStore::open(root.path()).expect("migrated");
+        assert_eq!(migrated.status().expect("status").schema_version, 5);
+        let audit = migrated
+            .terminal_audit_page(vault_id, None, 10)
+            .expect("audit");
+        assert_eq!(audit.events().len(), 1);
+        assert_eq!(audit.events()[0].target_key_id(), key_id);
+        assert_eq!(
+            audit.events()[0].outcome(),
+            KeyOperationOutcome::AbandonedMissing
+        );
+        assert_eq!(audit.events()[0].origin().as_str(), "migration_snapshot");
     }
 
     #[test]

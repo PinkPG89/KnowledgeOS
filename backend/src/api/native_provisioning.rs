@@ -1,6 +1,9 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
+    extract::{
+        DefaultBodyLimit, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -37,6 +40,8 @@ use crate::{
 };
 
 const MAX_NATIVE_OPERATION_BODY_BYTES: usize = 256;
+const DEFAULT_AUDIT_PAGE_SIZE: usize = 50;
+const MAX_AUDIT_PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +157,32 @@ struct ReconciliationOptionResponse {
     required_confirmation: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyAuditQuery {
+    cursor: Option<String>,
+    limit: Option<String>,
+}
+
+#[derive(Serialize)]
+struct KeyAuditPageResponse {
+    events: Vec<KeyAuditEventResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct KeyAuditEventResponse {
+    sequence: u64,
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    purpose: KeyPurpose,
+    action: &'static str,
+    stage: &'static str,
+    outcome: &'static str,
+    origin: &'static str,
+    occurred_at: Timestamp,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReconciliationActionDto {
@@ -200,8 +231,79 @@ pub fn router() -> Router<AppState> {
         .route("/native/provisioning/challenges", post(issue_challenge))
         .route("/native/provisioning/execute", post(execute_challenge))
         .route("/native/provisioning/reconcile", post(reconcile_operation))
+        .route("/native/provisioning/audit", get(key_operation_audit))
         .route("/native/provisioning/status", get(lifecycle_status))
         .layer(DefaultBodyLimit::max(MAX_NATIVE_OPERATION_BODY_BYTES))
+}
+
+/// Active Vault의 immutable terminal key-operation audit event를 반환합니다.
+///
+/// # Errors
+///
+/// Session/query가 유효하지 않거나 durable audit snapshot을 읽을 수 없으면 구조화된 오류를 반환합니다.
+pub async fn key_operation_audit(
+    session: AuthenticatedLocalSession,
+    State(state): State<AppState>,
+    raw: Result<Query<KeyAuditQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let resources = state
+        .native_provisioning
+        .as_ref()
+        .ok_or_else(ApiError::native_session_unavailable)?;
+    if session.vault_id() != resources.vault_id() {
+        return Err(ApiError::invalid_local_session());
+    }
+    let Query(raw) = raw.map_err(|_| ApiError::invalid_key_audit_parameters())?;
+    let cursor = raw
+        .cursor
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(ApiError::invalid_key_audit_parameters)
+        })
+        .transpose()?;
+    let limit = raw
+        .limit
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .map_err(|_| ApiError::invalid_key_audit_parameters())
+        })
+        .transpose()?
+        .unwrap_or(DEFAULT_AUDIT_PAGE_SIZE);
+    if !(1..=MAX_AUDIT_PAGE_SIZE).contains(&limit) {
+        return Err(ApiError::invalid_key_audit_parameters());
+    }
+    let page = resources
+        .key_lifecycle_runtime()
+        .terminal_audit_page(resources.vault_id(), cursor, limit)
+        .await
+        .map_err(|_| ApiError::key_audit_unavailable())?;
+    let mut response = Json(KeyAuditPageResponse {
+        events: page
+            .events()
+            .iter()
+            .map(|event| KeyAuditEventResponse {
+                sequence: event.sequence(),
+                target_key_id: event.target_key_id(),
+                purpose: event.purpose(),
+                action: action_name(event.action()),
+                stage: event.stage().as_str(),
+                outcome: event.outcome().as_str(),
+                origin: event.origin().as_str(),
+                occurred_at: event.occurred_at(),
+            })
+            .collect(),
+        next_cursor: page.next_cursor().map(|cursor| cursor.to_string()),
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, private"),
+    );
+    Ok(response)
 }
 
 /// Active Vault의 non-secret key metadata readiness를 반환합니다.

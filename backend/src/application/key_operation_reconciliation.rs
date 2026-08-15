@@ -561,6 +561,7 @@ mod tests {
     };
     use crate::{
         application::{
+            key_operation_audit::KeyOperationAuditRepository,
             key_operation_journal::{
                 KeyOperationJournal, KeyOperationOutcome, KeyOperationRecord, KeyOperationStage,
             },
@@ -1003,6 +1004,24 @@ mod tests {
             assert_eq!(
                 status.recent_terminal_operations()[0].outcome(),
                 Some(KeyOperationOutcome::AbandonedCleaned)
+            );
+            let audit = store
+                .terminal_audit_page(vault_id, None, 10)
+                .expect("audit");
+            assert_eq!(audit.events().len(), 2);
+            assert_eq!(
+                audit.events()[0].outcome(),
+                KeyOperationOutcome::AbandonedCleaned
+            );
+            assert_eq!(
+                audit.events()[1].outcome(),
+                KeyOperationOutcome::AbandonedPresent
+            );
+            assert!(
+                audit
+                    .events()
+                    .iter()
+                    .all(|event| event.origin().as_str() == "recorded")
             );
         }
     }

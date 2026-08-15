@@ -9,6 +9,7 @@ use crate::{
             KeyMaterialGenerator, ProvisionedKey, RotatedKey, SecureKeyStore,
         },
         key_lifecycle_status::{KeyLifecycleStatus, KeyLifecycleStatusRepository},
+        key_operation_audit::{KeyOperationAuditPage, KeyOperationAuditRepository},
         key_operation_journal::KeyOperationJournal,
         key_operation_reconciliation::{
             ExactSecureKeyDelete, ExactSecureKeyProbe, ExplicitKeyReconciliationApproval,
@@ -188,6 +189,30 @@ where
         let repository = self.service.repository().clone();
         self.blocking
             .run(move || repository.lifecycle_status(vault_id))
+            .await
+            .map_err(NativeKeyLifecycleRuntimeError::Status)
+    }
+
+    /// Immutable terminal audit event를 newest-first cursor page로 조회합니다.
+    ///
+    /// # Errors
+    ///
+    /// Blocking executor 또는 durable audit snapshot read가 실패하면 오류를 반환합니다.
+    pub async fn terminal_audit_page(
+        &self,
+        vault_id: VaultId,
+        before_sequence: Option<u64>,
+        limit: usize,
+    ) -> Result<
+        KeyOperationAuditPage,
+        NativeKeyLifecycleRuntimeError<G::Error, S::Error, <R as KeyLifecycleRepository>::Error>,
+    >
+    where
+        R: KeyOperationAuditRepository<Error = <R as KeyLifecycleRepository>::Error>,
+    {
+        let repository = self.service.repository().clone();
+        self.blocking
+            .run(move || repository.terminal_audit_page(vault_id, before_sequence, limit))
             .await
             .map_err(NativeKeyLifecycleRuntimeError::Status)
     }

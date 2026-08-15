@@ -454,6 +454,26 @@ impl ApiError {
         )
     }
 
+    #[must_use]
+    pub fn invalid_key_audit_parameters() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_key_audit_parameters",
+            "Key operation audit cursor or limit is invalid",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn key_audit_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "key_audit_unavailable",
+            "Key operation audit is unavailable",
+            None,
+        )
+    }
+
     /// 저장소 경계 관리(Vault) 에러를 수신하여 적절한 HTTP 코드로 분기합니다.
     fn from_read_vault(error: VaultError) -> Self {
         match error {

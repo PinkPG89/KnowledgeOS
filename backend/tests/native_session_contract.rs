@@ -478,6 +478,56 @@ async fn authenticated_status_reports_metadata_only_uninitialized_readiness() {
 }
 
 #[tokio::test]
+async fn authenticated_key_audit_is_no_store_and_validates_cursor_page() {
+    let fixture = Fixture::new();
+    let cookie = fixture.exchange_cookie().await;
+    let request = Request::builder()
+        .method("GET")
+        .uri("/api/native/provisioning/audit?limit=10")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("audit request");
+    let response = fixture
+        .application
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("audit response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .expect("cache control"),
+        "no-store, private"
+    );
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+    assert!(payload["events"].as_array().is_some_and(Vec::is_empty));
+    assert!(payload["next_cursor"].is_null());
+
+    let invalid = Request::builder()
+        .method("GET")
+        .uri("/api/native/provisioning/audit?cursor=0")
+        .header(header::ORIGIN, &fixture.origin)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("invalid request");
+    let response = fixture
+        .application
+        .oneshot(invalid)
+        .await
+        .expect("invalid response");
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn reconciliation_requires_session_origin_and_exact_confirmation() {
     let fixture = Fixture::new();
     let target_key_id = knowledgeos_backend::domain::knowledge_object::identity::KeyId::generate();

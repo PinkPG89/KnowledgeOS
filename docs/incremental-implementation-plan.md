@@ -145,7 +145,7 @@
 - `GET /api/native/provisioning/status`가 authenticated metadata-only snapshot을 제공한다. Purpose별
   `uninitialized/ready/review_required`, active key generation, 정상 `retiring_keys`, 실제 review item을
   분리하며 key material이나 OS credential을 읽지 않는다.
-- `key-metadata.sqlite` schema v4에 non-secret durable operation journal을 둔다. Secure create 전에
+- `key-metadata.sqlite` schema v5에 non-secret durable operation journal을 둔다. Secure create 전에
   `planned`를 기록하고 `secure_created -> verified -> metadata_inserted -> active_published -> completed`를
   인접 단계 CAS로만 전진시킨다. v1 metadata와 pointer는 transaction migration으로 보존한다.
 - Status는 미완료 journal을 동일 SQLite snapshot의 metadata/pointer와 교차 확인해
@@ -160,7 +160,7 @@
   Rotation이면 이전 `Active` metadata를 같은 transaction에서 `Retiring`으로 전환하며 이미 Retiring이면
   idempotent하게 유지한다. 요청 action과 관찰 상태가 맞지 않거나 resume 대상 key가 missing이면
   `202 review_required`로 진단만 반환하고 metadata/journal을 변경하지 않는다.
-- Schema v4 terminal outcome은 정상 `succeeded`와 `abandoned_present`, `abandoned_missing`,
+- Schema v5 terminal outcome은 정상 `succeeded`와 `abandoned_present`, `abandoned_missing`,
   `abandoned_cleaned`를 구분한다.
   V2의 기존 completed/incomplete row는 transaction migration에서 각각 `succeeded`/NULL outcome으로
   보존한다. Resume은 present key와 현재 pointer generation을 다시 확인해 metadata insert, active publish,
@@ -172,9 +172,16 @@
   metadata와 active pointer가 없는 동일 journal row를 다시 확인한 뒤 exact OS credential 하나만
   삭제하고 삭제 후 부재를 검증한다. 삭제 직후 중단된 재시도는 `AlreadyMissing`으로 수렴하며 journal을
   `abandoned_cleaned`로 전이한다.
-- Terminal journal은 security audit 원장이므로 자동 prune하지 않는다. API의 최근 32개 제한은 조회
+- Terminal journal은 durable operational history이므로 자동 prune하지 않는다. API의 최근 32개 제한은 조회
   projection일 뿐 durable retention 삭제가 아니다. 자동 retention/archival은 별도 정책과 export 경계가
   정의되기 전까지 금지한다.
+- Mutable terminal journal과 별도로 schema v5에 append-only `key_operation_audit_event`를 둔다.
+  Terminal outcome과 orphan cleanup outcome은 journal update와 같은 SQLite transaction에서 event로
+  append된다. v1~v4 migration은 현재 terminal state를 `origin=migration_snapshot`으로 seed해 실제 v5
+  이후의 `origin=recorded` event와 구분한다.
+- Authenticated `GET /api/native/provisioning/audit`은 key material 없이 active Vault event를 sequence
+  내림차순으로 반환한다. `cursor`는 마지막 반환 sequence보다 오래된 event를 읽는 stable keyset이며
+  page size는 1~100이다. Response는 `no-store, private`이고 자동 archival이나 삭제를 수행하지 않는다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

@@ -12,6 +12,9 @@ pub mod key_lifecycle_status;
 /// Secure key 변경을 외부 효과 이전부터 추적하는 durable operation journal 계약입니다.
 pub mod key_operation_journal;
 
+/// Immutable terminal key-operation audit event 조회 계약입니다.
+pub mod key_operation_audit;
+
 /// Exact secure-key probe와 명시 승인 기반 interrupted operation reconciliation입니다.
 pub mod key_operation_reconciliation;
 
