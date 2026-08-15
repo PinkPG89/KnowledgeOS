@@ -1,14 +1,14 @@
 # Incremental Implementation Plan
 
 - 상태: Knowledge Object 전환 전 legacy implementation baseline
-- 최종 갱신: 2026-08-04
+- 최종 갱신: 2026-08-15
 
 ## 전환 안내
 
 이 문서는 Markdown 중심 구현 단위와 완료 이력을 보존한다. 2026-07-28 이후의 active
 구현 순서는 [Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)과
-[Voice Knowledge Object 최소 수직 프로토타입](voice-knowledge-object-prototype-plan.md)을
-따른다.
+[Voice Knowledge Object 최소 수직 프로토타입](voice-knowledge-object-prototype-plan.md),
+[Ink Knowledge Object 최소 수직 프로토타입](ink-knowledge-object-prototype-plan.md)을 따른다.
 
 - 완료된 C02 tolerant Markdown projection parser는 object의 `note.md`와 Markdown
   projection에 재사용한다.
@@ -16,6 +16,9 @@
   재사용하되 path 중심 schema를 그대로 확장하지 않는다.
 - 기존 미완료 항목은 자동으로 이어서 구현하지 않고 object 전환 phase에서 필요성을 다시
   판단한다.
+- Ink prototype은 범용 필기 앱 parity가 아니라 architecture sketch의 spatial evidence,
+  optional audio와 승인 기반 ADR/task 생성 workflow를 검증한다. 첫 구현 단위는 source
+  schema와 cross-runtime fixture를 고정하는 `I00`이다.
 - `ObjectId`, `ArtifactId`, `BlobId`와 strict manifest validation pure domain을 완료했다
   (`78b8176`).
 - streaming SHA-256, 크기 제한, immutable publish, deduplication과 failure cleanup을

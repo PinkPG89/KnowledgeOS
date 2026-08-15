@@ -348,3 +348,60 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 - remote AI 전송 정책을 감사 가능한 형태로 보장할 수 없음
 
 상세 contract는 [Secure RAG와 Knowledge Object 접근 경계](secure-rag-architecture-decision.md)를 따른다.
+
+## ADR-010: Ink를 원본 evidence로 보존하고 native Android capture로 수집한다
+
+상태: Accepted for prototype design
+
+### 결정
+
+- KnowledgeOS는 범용 S펜 필기 앱 기능 parity가 아니라 architecture sketch를 근거 기반
+  검토·결정·실행으로 연결하는 workflow를 검증한다.
+- Android capture는 Jetpack Ink stable API를 사용하는 native feature로 구현하고 기존 PWA는
+  object 탐색, 검색, Markdown 편집과 AI review에 유지한다.
+- 장기 원본은 Android runtime serialization 자체가 아니라 KnowledgeOS가 versioning하는
+  fixed-point coordinate 기반 Ink document다.
+- 원본 stroke와 선택적 audio는 immutable blob으로 보존하고 render, OCR, diagram graph와
+  미채택 AI 결과는 재생성 가능한 derived data로 취급한다.
+- `EvidenceLocation`에 원본 ArtifactId와 document coordinate를 가진 spatial region을 추가한다.
+  audio time range는 별도 evidence로 유지하고 capture-session provenance로 연결한다.
+- remote AI에는 whole canvas가 아니라 policy를 통과한 region render와 sanitized projection만
+  전달한다.
+- AI가 만든 ADR와 작업 목록은 사용자가 채택하기 전까지 proposal이며 승인 없는 repository
+  write를 허용하지 않는다.
+
+### 선택 이유
+
+- Samsung Notes와 Goodnotes가 이미 필기, 검색, text 변환과 audio sync를 제공하므로 기능
+  목록만으로는 차별화하기 어렵다.
+- KnowledgeOS의 기존 object identity, immutable blob, governed retrieval과 provenance는
+  원본 그림 영역을 실행 결과까지 연결하는 데 재사용할 수 있다.
+- native capture는 stylus latency와 palm rejection 품질을 확보하고, application-owned source
+  contract는 Samsung device나 하나의 Android library에 장기 데이터를 종속시키지 않는다.
+
+### 장점
+
+- 원본을 보존해 OCR·diagram·AI model을 다시 적용할 수 있다.
+- AI 답변과 accepted artifact를 정확한 그림 영역과 음성 구간으로 역추적할 수 있다.
+- Android capture와 desktop knowledge management의 책임이 분리된다.
+
+### 단점
+
+- native Android와 web frontend 두 client surface를 운영해야 한다.
+- spatial evidence, original revision과 stale reference 처리가 추가된다.
+- 초기 필기 기능 breadth는 전문 필기 앱보다 제한적이다.
+
+### 대안
+
+- PWA-only ink: code sharing은 유리하지만 production stylus UX 위험 때문에 제외한다.
+- Samsung 전용 API: Galaxy 최적화에는 유리하지만 platform portability 때문에 제외한다.
+- 필기 엔진 자체 개발: 핵심 제품 가설과 무관한 구현 비용 때문에 제외한다.
+
+### 재검토 조건
+
+- 실기기 capture 품질이나 offline 원본 보존이 완료 기준을 통과하지 못함
+- region evidence가 원본 revision과 안정적으로 결합되지 않음
+- 사용자가 근거 기반 architecture review보다 일반 필기 기능을 더 중요하게 평가함
+
+상세 contract와 단계별 gate는
+[Ink Knowledge Object 최소 수직 프로토타입](ink-knowledge-object-prototype-plan.md)을 따른다.

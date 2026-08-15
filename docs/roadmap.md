@@ -1,7 +1,7 @@
 # Roadmap
 
-- 상태: Knowledge Object 전환 전 legacy baseline
-- 최종 갱신: 2026-07-28
+- 상태: Knowledge Object 전환 active roadmap + legacy baseline
+- 최종 갱신: 2026-08-15
 
 ## 2026-07-28 방향 전환
 
@@ -10,12 +10,16 @@ active roadmap은 다음 문서를 따른다.
 
 1. [Knowledge Object 전환 분석](knowledge-object-transition-analysis.md)
 2. [Voice Knowledge Object 최소 수직 프로토타입](voice-knowledge-object-prototype-plan.md)
-3. [Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)
-4. [ADR-008](decision-record.md#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)
+3. [Ink Knowledge Object 최소 수직 프로토타입](ink-knowledge-object-prototype-plan.md)
+4. [Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)
+5. [ADR-008](decision-record.md#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)
+6. [ADR-010](decision-record.md#adr-010-ink를-원본-evidence로-보존하고-native-android-capture로-수집한다)
 
-다음 구현 단계는 migration plan의 Phase 1 `Object domain과 storage seam`이다. 기존
-Markdown roadmap의 미완료 항목은 자동으로 재개하지 않고, object 전환 과정에서 필요한
-기능만 재평가한다.
+Phase 1의 object identity, immutable blob, atomic manifest와 governed retrieval 기반은
+구현되어 있다. 다음 Ink 구현 단위는 Phase 2A의 `I00 Contract fixture`다. Voice Object
+계약은 취소하지 않고 Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다.
+기존 Markdown roadmap의 미완료 항목은 자동으로 재개하지 않고 object 전환 과정에서
+필요한 기능만 재평가한다.
 
 ## 시각화
 

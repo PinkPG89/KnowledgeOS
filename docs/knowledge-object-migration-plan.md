@@ -14,6 +14,7 @@ multimodal artifact가 추가되는 시점에만 object bundle을 만든다.
 Phase 0  복구 지점과 결정 문서
 Phase 1  object domain/storage seam
 Phase 2  Voice Object 수직 기능
+Phase 2A Ink Object와 architecture review 수직 기능
 Phase 3  제품·복구 gate
 Phase 4  unified read/search
 Phase 5  object 중심 기본 UX
@@ -120,6 +121,42 @@ KnowledgeEntryRef
 - `object-index.sqlite`와 job state만 재생성하거나 제거한다.
 - 이전 frontend asset으로 배포해도 legacy Markdown 기능은 계속 동작해야 한다.
 
+## Phase 2A — Ink Object와 architecture review 수직 기능
+
+Voice Object의 identity, blob publish, optional audio와 timed evidence를 재사용하되 Ink를
+Voice manifest의 extension으로 억지로 넣지 않는다. `InkNote`, original stroke artifact와
+spatial evidence를 명시적인 domain contract로 추가한다.
+
+### 작업
+
+- KnowledgeOS-owned versioned Ink document schema와 fixture
+- Voice invariant를 유지하는 manifest enum generalization
+- `ArtifactRegion` spatial evidence와 original revision binding
+- Jetpack Ink stable API 기반 native Android capture
+- app-private offline commit, resumable upload와 idempotent Ink Object finalize
+- deterministic preview/region render와 local OCR/diagram projection
+- optional audio capture timeline alignment
+- evidence-bearing architecture review와 ADR/task proposal accept flow
+
+상세 순서와 gate는
+[Ink Knowledge Object 최소 수직 프로토타입](ink-knowledge-object-prototype-plan.md)을 따른다.
+
+### 완료 조건
+
+- native process kill과 offline 이후에도 동일 original ink를 복원·publish할 수 있다.
+- spatial evidence가 정확한 original ArtifactId와 region으로 이동한다.
+- derived projection을 삭제하고 source에서 rebuild할 수 있다.
+- accepted ADR/task에서 input region, optional audio range, model과 policy decision을
+  역추적할 수 있다.
+- Voice Object와 legacy Markdown 회귀 test가 통과한다.
+
+### rollback
+
+- Android capture entry와 Ink route를 feature flag로 비활성화한다.
+- 이미 publish한 original ink/audio object는 삭제하지 않는다.
+- render/OCR/diagram cache와 projection만 재생성하거나 제거한다.
+- `VoiceNote`와 기존 `EvidenceLocation` variant의 serialized contract는 유지한다.
+
 ## Phase 3 — 제품·복구 gate
 
 코어 교체는 구현 완료가 아니라 다음 증거를 통과한 뒤 결정한다.
@@ -129,6 +166,8 @@ KnowledgeEntryRef
 - Android에서 capture 성공률과 원본 유실률을 측정할 수 있다.
 - desktop 검색 결과에서 transcript와 원본 구간을 함께 확인할 수 있다.
 - 사용자가 object와 일반 Markdown의 차이를 이해할 수 있다.
+- architecture sketch의 region evidence에서 AI 답변과 accepted ADR/task를 역추적할 수 있다.
+- 일반 필기 기능이 아니라 근거 기반 검토 workflow에 반복 사용 가치가 있음을 확인한다.
 
 ### 데이터 gate
 
