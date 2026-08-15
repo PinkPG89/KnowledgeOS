@@ -106,6 +106,7 @@ struct TerminalOperationResponse {
     stage: &'static str,
     outcome: &'static str,
     updated_at: Timestamp,
+    reconciliation_options: Vec<ReconciliationOptionResponse>,
 }
 
 #[derive(Serialize)]
@@ -157,6 +158,7 @@ enum ReconciliationActionDto {
     CompleteCommitted,
     Resume,
     Abandon,
+    DeleteOrphan,
 }
 
 impl From<ReconciliationActionDto> for KeyReconciliationAction {
@@ -165,6 +167,7 @@ impl From<ReconciliationActionDto> for KeyReconciliationAction {
             ReconciliationActionDto::CompleteCommitted => Self::CompleteCommitted,
             ReconciliationActionDto::Resume => Self::Resume,
             ReconciliationActionDto::Abandon => Self::Abandon,
+            ReconciliationActionDto::DeleteOrphan => Self::DeleteOrphan,
         }
     }
 }
@@ -286,6 +289,11 @@ pub async fn lifecycle_status(
                         stage: operation.stage().as_str(),
                         outcome: outcome.as_str(),
                         updated_at: operation.updated_at(),
+                        reconciliation_options: terminal_reconciliation_options(
+                            status.vault_id(),
+                            operation.target_key_id(),
+                            outcome,
+                        ),
                     })
             })
             .collect(),
@@ -326,6 +334,14 @@ pub async fn reconcile_operation(
         .map_err(|_| ApiError::provisioning_confirmation_mismatch())?;
     let changed_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc())
         .map_err(|_| ApiError::key_operation_review_required())?;
+    if action == KeyReconciliationAction::DeleteOrphan {
+        let report = resources
+            .key_lifecycle_runtime()
+            .cleanup_orphan(approval, changed_at)
+            .await
+            .map_err(|error| map_reconciliation_error(&error))?;
+        return Ok(orphan_cleanup_response(report));
+    }
     let report = resources
         .key_lifecycle_runtime()
         .reconcile(approval, changed_at)
@@ -398,6 +414,27 @@ pub async fn reconcile_operation(
     Ok(response)
 }
 
+fn orphan_cleanup_response(
+    report: crate::application::key_operation_reconciliation::OrphanKeyCleanupReport,
+) -> Response {
+    let mut response = Json(ReconcileKeyOperationResponse {
+        target_key_id: report.target_key_id(),
+        observation: "abandoned_orphan",
+        secure_key: "missing",
+        outcome: "orphan_key_cleaned",
+        review_reason: None,
+        previous_key_moved_to_retiring: false,
+        generation: None,
+        terminal_outcome: Some("abandoned_cleaned"),
+    })
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, private"),
+    );
+    response
+}
+
 fn map_reconciliation_error(
     error: &crate::native_key_lifecycle_runtime::NativeKeyLifecycleRuntimeError<
         OsRandomKeyGeneratorError,
@@ -409,6 +446,7 @@ fn map_reconciliation_error(
         error,
         NativeKeyLifecycleRuntimeError::Reconciliation(BoundedBlockingError::Operation(
             KeyOperationReconciliationError::OperationNotFound(_)
+                | KeyOperationReconciliationError::OrphanCleanupNotAllowed(_)
         ))
     ) {
         ApiError::key_lifecycle_conflict()
@@ -416,6 +454,21 @@ fn map_reconciliation_error(
         tracing::error!("native key reconciliation requires review");
         ApiError::key_operation_review_required()
     }
+}
+
+fn terminal_reconciliation_options(
+    vault_id: crate::domain::knowledge_object::identity::VaultId,
+    target_key_id: crate::domain::knowledge_object::identity::KeyId,
+    outcome: crate::application::key_operation_journal::KeyOperationOutcome,
+) -> Vec<ReconciliationOptionResponse> {
+    if outcome != crate::application::key_operation_journal::KeyOperationOutcome::AbandonedPresent {
+        return Vec::new();
+    }
+    let request = KeyReconciliationRequest::delete_orphan(vault_id, target_key_id);
+    vec![ReconciliationOptionResponse {
+        action: reconciliation_action_name(KeyReconciliationAction::DeleteOrphan),
+        required_confirmation: request.required_confirmation(),
+    }]
 }
 
 fn reconciliation_options(
@@ -460,6 +513,9 @@ const fn reconciliation_request(
         KeyReconciliationAction::Abandon => {
             KeyReconciliationRequest::abandon(vault_id, target_key_id)
         }
+        KeyReconciliationAction::DeleteOrphan => {
+            KeyReconciliationRequest::delete_orphan(vault_id, target_key_id)
+        }
     }
 }
 
@@ -468,6 +524,7 @@ const fn reconciliation_action_name(action: KeyReconciliationAction) -> &'static
         KeyReconciliationAction::CompleteCommitted => "complete_committed",
         KeyReconciliationAction::Resume => "resume",
         KeyReconciliationAction::Abandon => "abandon",
+        KeyReconciliationAction::DeleteOrphan => "delete_orphan",
     }
 }
 
@@ -749,11 +806,14 @@ const fn journal_stage_name(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_challenge_id, reconciliation_options, review_key};
+    use super::{
+        is_challenge_id, reconciliation_options, review_key, terminal_reconciliation_options,
+    };
     use crate::{
         application::{
             key_lifecycle_service::KeyLifecycleServiceError,
             key_lifecycle_status::InterruptedOperationObservation,
+            key_operation_journal::KeyOperationOutcome,
         },
         bounded_blocking::BoundedBlockingError,
         domain::knowledge_object::identity::{KeyId, VaultId},
@@ -812,5 +872,26 @@ mod tests {
         assert_eq!(committed.len(), 1);
         assert_eq!(committed[0].action, "complete_committed");
         assert!(committed[0].required_confirmation.starts_with("RECONCILE "));
+
+        let cleanup = terminal_reconciliation_options(
+            vault_id,
+            key_id,
+            KeyOperationOutcome::AbandonedPresent,
+        );
+        assert_eq!(cleanup.len(), 1);
+        assert_eq!(cleanup[0].action, "delete_orphan");
+        assert!(
+            cleanup[0]
+                .required_confirmation
+                .starts_with("DELETE-ORPHAN ")
+        );
+        assert!(
+            terminal_reconciliation_options(
+                vault_id,
+                key_id,
+                KeyOperationOutcome::AbandonedCleaned,
+            )
+            .is_empty()
+        );
     }
 }

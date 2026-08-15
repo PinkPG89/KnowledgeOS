@@ -31,7 +31,7 @@ use crate::domain::{
 };
 
 const DATABASE_FILE_NAME: &str = "key-metadata.sqlite";
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const RECENT_TERMINAL_OPERATION_LIMIT: usize = 32;
 
@@ -72,7 +72,7 @@ const CREATE_SCHEMA_SQL: &str = r"
             'active_published', 'completed'
         )),
         outcome TEXT CHECK (outcome IN (
-            'succeeded', 'abandoned_present', 'abandoned_missing'
+            'succeeded', 'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
         )),
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -83,13 +83,15 @@ const CREATE_SCHEMA_SQL: &str = r"
         CHECK (
             (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
             (stage != 'completed' AND (
-                outcome IS NULL OR outcome IN ('abandoned_present', 'abandoned_missing')
+                outcome IS NULL OR outcome IN (
+                    'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
+                )
             ))
         )
     ) STRICT;
 ";
 
-const MIGRATE_V1_TO_V3_SQL: &str = r"
+const MIGRATE_V1_TO_V4_SQL: &str = r"
     CREATE TABLE key_operation_journal (
         target_key_id TEXT PRIMARY KEY NOT NULL,
         vault_id TEXT NOT NULL,
@@ -102,7 +104,7 @@ const MIGRATE_V1_TO_V3_SQL: &str = r"
             'active_published', 'completed'
         )),
         outcome TEXT CHECK (outcome IN (
-            'succeeded', 'abandoned_present', 'abandoned_missing'
+            'succeeded', 'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
         )),
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -113,13 +115,15 @@ const MIGRATE_V1_TO_V3_SQL: &str = r"
         CHECK (
             (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
             (stage != 'completed' AND (
-                outcome IS NULL OR outcome IN ('abandoned_present', 'abandoned_missing')
+                outcome IS NULL OR outcome IN (
+                    'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
+                )
             ))
         )
     ) STRICT;
 ";
 
-const MIGRATE_V2_TO_V3_SQL: &str = r"
+const MIGRATE_V2_TO_V4_SQL: &str = r"
     ALTER TABLE key_operation_journal RENAME TO key_operation_journal_v2;
     CREATE TABLE key_operation_journal (
         target_key_id TEXT PRIMARY KEY NOT NULL,
@@ -133,7 +137,7 @@ const MIGRATE_V2_TO_V3_SQL: &str = r"
             'active_published', 'completed'
         )),
         outcome TEXT CHECK (outcome IN (
-            'succeeded', 'abandoned_present', 'abandoned_missing'
+            'succeeded', 'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
         )),
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -144,7 +148,9 @@ const MIGRATE_V2_TO_V3_SQL: &str = r"
         CHECK (
             (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
             (stage != 'completed' AND (
-                outcome IS NULL OR outcome IN ('abandoned_present', 'abandoned_missing')
+                outcome IS NULL OR outcome IN (
+                    'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
+                )
             ))
         )
     ) STRICT;
@@ -157,6 +163,47 @@ const MIGRATE_V2_TO_V3_SQL: &str = r"
            started_at, updated_at
     FROM key_operation_journal_v2;
     DROP TABLE key_operation_journal_v2;
+";
+
+const MIGRATE_V3_TO_V4_SQL: &str = r"
+    ALTER TABLE key_operation_journal RENAME TO key_operation_journal_v3;
+    CREATE TABLE key_operation_journal (
+        target_key_id TEXT PRIMARY KEY NOT NULL,
+        vault_id TEXT NOT NULL,
+        purpose TEXT NOT NULL
+            CHECK (purpose IN ('protected_index', 'vault_key_encryption')),
+        action TEXT NOT NULL CHECK (action IN ('provision', 'rotate')),
+        previous_key_id TEXT,
+        stage TEXT NOT NULL CHECK (stage IN (
+            'planned', 'secure_created', 'verified', 'metadata_inserted',
+            'active_published', 'completed'
+        )),
+        outcome TEXT CHECK (outcome IN (
+            'succeeded', 'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
+        )),
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (
+            (action = 'provision' AND previous_key_id IS NULL) OR
+            (action = 'rotate' AND previous_key_id IS NOT NULL)
+        ),
+        CHECK (
+            (stage = 'completed' AND outcome IS NOT NULL AND outcome = 'succeeded') OR
+            (stage != 'completed' AND (
+                outcome IS NULL OR outcome IN (
+                    'abandoned_present', 'abandoned_missing', 'abandoned_cleaned'
+                )
+            ))
+        )
+    ) STRICT;
+    INSERT INTO key_operation_journal (
+        target_key_id, vault_id, purpose, action, previous_key_id,
+        stage, outcome, started_at, updated_at
+    )
+    SELECT target_key_id, vault_id, purpose, action, previous_key_id,
+           stage, outcome, started_at, updated_at
+    FROM key_operation_journal_v3;
+    DROP TABLE key_operation_journal_v3;
 ";
 
 /// key material을 포함하지 않는 lifecycle metadata의 저장 상태입니다.
@@ -430,7 +477,7 @@ impl KeyMetadataStore {
                 verify_base_schema(&connection, &self.database_path)?;
                 let transaction = immediate_transaction(&mut connection, &self.database_path)?;
                 transaction
-                    .execute_batch(MIGRATE_V1_TO_V3_SQL)
+                    .execute_batch(MIGRATE_V1_TO_V4_SQL)
                     .map_err(|source| self.database_error(source))?;
                 transaction
                     .pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -442,7 +489,19 @@ impl KeyMetadataStore {
                 verify_v2_schema(&connection, &self.database_path)?;
                 let transaction = immediate_transaction(&mut connection, &self.database_path)?;
                 transaction
-                    .execute_batch(MIGRATE_V2_TO_V3_SQL)
+                    .execute_batch(MIGRATE_V2_TO_V4_SQL)
+                    .map_err(|source| self.database_error(source))?;
+                transaction
+                    .pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(|source| self.database_error(source))?;
+                transaction
+                    .commit()
+                    .map_err(|source| self.database_error(source))?;
+            } else if version == 3 {
+                verify_v3_schema(&connection, &self.database_path)?;
+                let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+                transaction
+                    .execute_batch(MIGRATE_V3_TO_V4_SQL)
                     .map_err(|source| self.database_error(source))?;
                 transaction
                     .pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -622,6 +681,75 @@ impl KeyOperationJournal for KeyMetadataStore {
 }
 
 impl KeyOperationReconciliationRepository for KeyMetadataStore {
+    fn abandoned_orphan_cleanup_eligible(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+    ) -> Result<bool, Self::Error> {
+        let _guard = self.lock_lifecycle()?;
+        let connection = self.open_connection()?;
+        connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM key_operation_journal journal
+                    WHERE journal.vault_id = ?1
+                      AND journal.target_key_id = ?2
+                      AND journal.outcome = 'abandoned_present'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM key_metadata metadata
+                          WHERE metadata.key_id = journal.target_key_id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM active_key_pointer pointer
+                          WHERE pointer.vault_id = journal.vault_id
+                            AND pointer.key_id = journal.target_key_id
+                      )
+                 )",
+                rusqlite::params![vault_id.to_string(), target_key_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.database_error(source))
+    }
+
+    fn mark_abandoned_orphan_cleaned(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        changed_at: Timestamp,
+    ) -> Result<(), Self::Error> {
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        let changed = transaction
+            .execute(
+                "UPDATE key_operation_journal AS journal
+                 SET outcome = 'abandoned_cleaned', updated_at = ?1
+                 WHERE vault_id = ?2 AND target_key_id = ?3
+                   AND outcome = 'abandoned_present' AND updated_at <= ?1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM key_metadata metadata
+                       WHERE metadata.key_id = journal.target_key_id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM active_key_pointer pointer
+                       WHERE pointer.vault_id = journal.vault_id
+                         AND pointer.key_id = journal.target_key_id
+                   )",
+                rusqlite::params![
+                    changed_at.to_string(),
+                    vault_id.to_string(),
+                    target_key_id.to_string(),
+                ],
+            )
+            .map_err(|source| self.database_error(source))?;
+        if changed != 1 {
+            return Err(KeyMetadataStoreError::InvalidOperationReconciliation);
+        }
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))
+    }
+
     fn complete_committed_operation(
         &self,
         vault_id: VaultId,
@@ -1437,6 +1565,27 @@ fn verify_schema(
             && sql.contains("previous_key_id")
             && sql.contains("outcome TEXT")
             && sql.contains("abandoned_present")
+            && sql.contains("abandoned_cleaned")
+            && sql.contains("STRICT")
+    }) {
+        return Err(KeyMetadataStoreError::InvalidSchema);
+    }
+    Ok(())
+}
+
+fn verify_v3_schema(
+    connection: &Connection,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    verify_base_schema(connection, database_path)?;
+    let journal = table_sql(connection, "key_operation_journal", database_path)?;
+    if !journal.as_deref().is_some_and(|sql| {
+        sql.contains("target_key_id TEXT PRIMARY KEY")
+            && sql.contains("active_published")
+            && sql.contains("previous_key_id")
+            && sql.contains("outcome TEXT")
+            && sql.contains("abandoned_present")
+            && !sql.contains("abandoned_cleaned")
             && sql.contains("STRICT")
     }) {
         return Err(KeyMetadataStoreError::InvalidSchema);
@@ -1722,7 +1871,7 @@ mod tests {
         assert_eq!(
             store.status().expect("status"),
             KeyMetadataStoreStatus {
-                schema_version: 3,
+                schema_version: 4,
                 key_count: 0,
                 active_pointer_count: 0,
                 incomplete_operation_count: 0,
@@ -1769,9 +1918,9 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_metadata_to_v3_without_replacing_existing_rows() {
+    fn migrates_v1_metadata_to_v4_without_replacing_existing_rows() {
         let root = TempDir::new().expect("tempdir");
-        let store = KeyMetadataStore::open(root.path()).expect("v3 store");
+        let store = KeyMetadataStore::open(root.path()).expect("v4 store");
         let vault_id = VaultId::generate();
         let key_id = KeyId::generate();
         let record = metadata(vault_id, key_id);
@@ -1790,7 +1939,7 @@ mod tests {
         assert_eq!(
             migrated.status().expect("status"),
             KeyMetadataStoreStatus {
-                schema_version: 3,
+                schema_version: 4,
                 key_count: 1,
                 active_pointer_count: 0,
                 incomplete_operation_count: 0,
@@ -1801,7 +1950,7 @@ mod tests {
     #[test]
     fn migrates_v2_journal_to_terminal_outcomes_without_losing_rows() {
         let root = TempDir::new().expect("tempdir");
-        let store = KeyMetadataStore::open(root.path()).expect("v3 store");
+        let store = KeyMetadataStore::open(root.path()).expect("v4 store");
         let database_path = store.database_path().to_path_buf();
         drop(store);
         let completed_key_id = KeyId::generate();
@@ -1854,7 +2003,7 @@ mod tests {
         drop(connection);
 
         let migrated = KeyMetadataStore::open(root.path()).expect("migrated");
-        assert_eq!(migrated.status().expect("status").schema_version, 3);
+        assert_eq!(migrated.status().expect("status").schema_version, 4);
         assert_eq!(
             migrated
                 .status()
@@ -1879,6 +2028,83 @@ mod tests {
             .expect("incomplete outcome");
         assert_eq!(completed_outcome, "succeeded");
         assert_eq!(incomplete_outcome, None);
+    }
+
+    #[test]
+    fn migrates_v3_abandoned_orphan_to_v4_without_losing_audit_row() {
+        let root = TempDir::new().expect("tempdir");
+        let store = KeyMetadataStore::open(root.path()).expect("v4 store");
+        let database_path = store.database_path().to_path_buf();
+        drop(store);
+        let vault_id = VaultId::generate();
+        let key_id = KeyId::generate();
+        let connection = Connection::open(&database_path).expect("connection");
+        connection
+            .execute_batch(
+                "ALTER TABLE key_operation_journal RENAME TO key_operation_journal_v4;
+                 CREATE TABLE key_operation_journal (
+                    target_key_id TEXT PRIMARY KEY NOT NULL,
+                    vault_id TEXT NOT NULL,
+                    purpose TEXT NOT NULL
+                        CHECK (purpose IN ('protected_index', 'vault_key_encryption')),
+                    action TEXT NOT NULL CHECK (action IN ('provision', 'rotate')),
+                    previous_key_id TEXT,
+                    stage TEXT NOT NULL CHECK (stage IN (
+                        'planned', 'secure_created', 'verified', 'metadata_inserted',
+                        'active_published', 'completed'
+                    )),
+                    outcome TEXT CHECK (outcome IN (
+                        'succeeded', 'abandoned_present', 'abandoned_missing'
+                    )),
+                    started_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    CHECK (
+                        (action = 'provision' AND previous_key_id IS NULL) OR
+                        (action = 'rotate' AND previous_key_id IS NOT NULL)
+                    ),
+                    CHECK (
+                        (stage = 'completed' AND outcome = 'succeeded') OR
+                        (stage != 'completed' AND (
+                            outcome IS NULL OR
+                            outcome IN ('abandoned_present', 'abandoned_missing')
+                        ))
+                    )
+                 ) STRICT;
+                 DROP TABLE key_operation_journal_v4;
+                 PRAGMA user_version = 3;",
+            )
+            .expect("v3 schema");
+        connection
+            .execute(
+                "INSERT INTO key_operation_journal (
+                    target_key_id, vault_id, purpose, action, previous_key_id,
+                    stage, outcome, started_at, updated_at
+                 ) VALUES (?1, ?2, 'protected_index', 'provision', NULL,
+                           'secure_created', 'abandoned_present', ?3, ?3)",
+                rusqlite::params![
+                    key_id.to_string(),
+                    vault_id.to_string(),
+                    timestamp(0).to_string(),
+                ],
+            )
+            .expect("v3 audit row");
+        drop(connection);
+
+        let migrated = KeyMetadataStore::open(root.path()).expect("migrated");
+        assert_eq!(migrated.status().expect("status").schema_version, 4);
+        let status = migrated.lifecycle_status(vault_id).expect("lifecycle");
+        assert!(status.secure_cleanup_required());
+        assert_eq!(
+            status.recent_terminal_operations()[0].target_key_id(),
+            key_id
+        );
+        assert_eq!(
+            status.recent_terminal_operations()[0]
+                .outcome()
+                .expect("outcome")
+                .as_str(),
+            "abandoned_present"
+        );
     }
 
     #[test]

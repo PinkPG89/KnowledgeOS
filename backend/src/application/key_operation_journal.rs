@@ -144,6 +144,7 @@ pub enum KeyOperationOutcome {
     Succeeded,
     AbandonedPresent,
     AbandonedMissing,
+    AbandonedCleaned,
 }
 
 impl KeyOperationOutcome {
@@ -153,6 +154,7 @@ impl KeyOperationOutcome {
             Self::Succeeded => "succeeded",
             Self::AbandonedPresent => "abandoned_present",
             Self::AbandonedMissing => "abandoned_missing",
+            Self::AbandonedCleaned => "abandoned_cleaned",
         }
     }
 
@@ -162,6 +164,7 @@ impl KeyOperationOutcome {
             "succeeded" => Some(Self::Succeeded),
             "abandoned_present" => Some(Self::AbandonedPresent),
             "abandoned_missing" => Some(Self::AbandonedMissing),
+            "abandoned_cleaned" => Some(Self::AbandonedCleaned),
             _ => None,
         }
     }

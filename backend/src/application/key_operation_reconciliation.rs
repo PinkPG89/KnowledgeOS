@@ -32,8 +32,51 @@ pub trait ExactSecureKeyProbe {
     ) -> Result<SecureKeyProbeResult, Self::Error>;
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecureKeyDeleteResult {
+    Deleted,
+    AlreadyMissing,
+}
+
+/// Exact locator 하나만 삭제하고 삭제 후 부재를 검증하는 secure-store port입니다.
+pub trait ExactSecureKeyDelete {
+    type Error: StdError + Send + Sync + 'static;
+
+    /// # Errors
+    ///
+    /// Secure store가 잠겼거나 exact key의 삭제 후 부재를 검증할 수 없으면 실패합니다.
+    fn delete_exact_key(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+    ) -> Result<SecureKeyDeleteResult, Self::Error>;
+}
+
 /// 이미 active pointer가 commit된 operation만 transaction으로 마감하는 repository port입니다.
 pub trait KeyOperationReconciliationRepository: KeyLifecycleStatusRepository {
+    /// Metadata와 active pointer가 없는 `abandoned_present` exact operation인지 확인합니다.
+    ///
+    /// # Errors
+    ///
+    /// Durable snapshot을 읽거나 invariant를 검증할 수 없으면 repository 오류를 반환합니다.
+    fn abandoned_orphan_cleanup_eligible(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+    ) -> Result<bool, Self::Error>;
+
+    /// Exact orphan의 정리 완료를 audit journal에 terminal outcome으로 남깁니다.
+    ///
+    /// # Errors
+    ///
+    /// CAS 조건이 달라졌거나 durable update가 실패하면 repository 오류를 반환합니다.
+    fn mark_abandoned_orphan_cleaned(
+        &self,
+        vault_id: VaultId,
+        target_key_id: KeyId,
+        changed_at: Timestamp,
+    ) -> Result<(), Self::Error>;
+
     /// # Errors
     ///
     /// Journal/pointer가 예상 상태와 다르거나 rotation의 이전 metadata를 안전하게 전환할 수 없으면
@@ -107,6 +150,7 @@ pub enum KeyReconciliationAction {
     CompleteCommitted,
     Resume,
     Abandon,
+    DeleteOrphan,
 }
 
 impl KeyReconciliationAction {
@@ -116,6 +160,7 @@ impl KeyReconciliationAction {
             Self::CompleteCommitted => "RECONCILE",
             Self::Resume => "RESUME",
             Self::Abandon => "ABANDON",
+            Self::DeleteOrphan => "DELETE-ORPHAN",
         }
     }
 }
@@ -165,6 +210,15 @@ impl KeyReconciliationRequest {
     pub const fn abandon(vault_id: VaultId, target_key_id: KeyId) -> Self {
         Self {
             action: KeyReconciliationAction::Abandon,
+            vault_id,
+            target_key_id,
+        }
+    }
+
+    #[must_use]
+    pub const fn delete_orphan(vault_id: VaultId, target_key_id: KeyId) -> Self {
+        Self {
+            action: KeyReconciliationAction::DeleteOrphan,
             vault_id,
             target_key_id,
         }
@@ -277,6 +331,24 @@ pub enum KeyReconciliationOutcome {
         outcome: KeyOperationOutcome,
     },
     ReviewRequired(KeyReconciliationReviewReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OrphanKeyCleanupReport {
+    target_key_id: KeyId,
+    delete_result: SecureKeyDeleteResult,
+}
+
+impl OrphanKeyCleanupReport {
+    #[must_use]
+    pub const fn target_key_id(self) -> KeyId {
+        self.target_key_id
+    }
+
+    #[must_use]
+    pub const fn delete_result(self) -> SecureKeyDeleteResult {
+        self.delete_result
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -412,6 +484,50 @@ where
     }
 }
 
+impl<R, S> KeyOperationReconciliationService<R, S>
+where
+    R: KeyOperationReconciliationRepository,
+    S: ExactSecureKeyDelete,
+{
+    /// 승인된 `abandoned_present` exact orphan만 삭제하고 audit outcome을 전이합니다.
+    ///
+    /// Secure delete 후 process가 중단되면 journal은 그대로 남고, 재시도 시 `AlreadyMissing`으로
+    /// 수렴합니다.
+    ///
+    /// # Errors
+    ///
+    /// 대상이 orphan cleanup invariant를 만족하지 않거나 delete/audit write가 실패하면 오류를
+    /// 반환합니다.
+    pub fn cleanup_orphan(
+        &self,
+        approval: ExplicitKeyReconciliationApproval,
+        changed_at: Timestamp,
+    ) -> Result<OrphanKeyCleanupReport, KeyOperationReconciliationError<R::Error, S::Error>> {
+        let request = approval.into_request();
+        if request.action() != KeyReconciliationAction::DeleteOrphan
+            || !self
+                .repository
+                .abandoned_orphan_cleanup_eligible(request.vault_id(), request.target_key_id())
+                .map_err(KeyOperationReconciliationError::RepositoryRead)?
+        {
+            return Err(KeyOperationReconciliationError::OrphanCleanupNotAllowed(
+                request.target_key_id(),
+            ));
+        }
+        let delete_result = self
+            .secure_probe
+            .delete_exact_key(request.vault_id(), request.target_key_id())
+            .map_err(KeyOperationReconciliationError::SecureDelete)?;
+        self.repository
+            .mark_abandoned_orphan_cleaned(request.vault_id(), request.target_key_id(), changed_at)
+            .map_err(KeyOperationReconciliationError::RepositoryWrite)?;
+        Ok(OrphanKeyCleanupReport {
+            target_key_id: request.target_key_id(),
+            delete_result,
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum KeyOperationReconciliationError<R, S>
 where
@@ -420,10 +536,14 @@ where
 {
     #[error("interrupted key operation was not found: {0}")]
     OperationNotFound(KeyId),
+    #[error("abandoned secure-key orphan cleanup was not allowed: {0}")]
+    OrphanCleanupNotAllowed(KeyId),
     #[error("key reconciliation status read failed")]
     RepositoryRead(#[source] R),
     #[error("exact secure key probe failed")]
     SecureProbe(#[source] S),
+    #[error("exact secure key deletion failed")]
+    SecureDelete(#[source] S),
     #[error("committed key operation repair failed")]
     RepositoryWrite(#[source] R),
 }
@@ -435,8 +555,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ExactSecureKeyProbe, KeyOperationReconciliationService, KeyReconciliationApprovalError,
-        KeyReconciliationOutcome, KeyReconciliationRequest, SecureKeyProbeResult,
+        ExactSecureKeyDelete, ExactSecureKeyProbe, KeyOperationReconciliationService,
+        KeyReconciliationApprovalError, KeyReconciliationOutcome, KeyReconciliationRequest,
+        SecureKeyDeleteResult, SecureKeyProbeResult,
     };
     use crate::{
         application::{
@@ -466,6 +587,21 @@ mod tests {
             _vault_id: VaultId,
             _key_id: KeyId,
         ) -> Result<SecureKeyProbeResult, Self::Error> {
+            Ok(self.0)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct FixedDelete(SecureKeyDeleteResult);
+
+    impl ExactSecureKeyDelete for FixedDelete {
+        type Error = Infallible;
+
+        fn delete_exact_key(
+            &self,
+            _vault_id: VaultId,
+            _key_id: KeyId,
+        ) -> Result<SecureKeyDeleteResult, Self::Error> {
             Ok(self.0)
         }
     }
@@ -526,6 +662,17 @@ mod tests {
             request.confirm(&phrase.to_lowercase()),
             Err(KeyReconciliationApprovalError::ConfirmationMismatch)
         ));
+
+        let cleanup =
+            KeyReconciliationRequest::delete_orphan(VaultId::generate(), KeyId::generate());
+        assert_eq!(
+            cleanup.required_confirmation(),
+            format!(
+                "DELETE-ORPHAN {} {}",
+                cleanup.vault_id(),
+                cleanup.target_key_id()
+            )
+        );
     }
 
     #[test]
@@ -802,6 +949,61 @@ mod tests {
                 )
                 .expect("outcome");
             assert_eq!(stored, expected_outcome.as_str());
+        }
+    }
+
+    #[test]
+    fn approved_orphan_cleanup_is_audited_and_clears_required_status() {
+        for delete_result in [
+            SecureKeyDeleteResult::Deleted,
+            SecureKeyDeleteResult::AlreadyMissing,
+        ] {
+            let root = TempDir::new().expect("tempdir");
+            let store = KeyMetadataStore::open(root.path()).expect("store");
+            let vault_id = VaultId::generate();
+            let key_id = KeyId::generate();
+            store
+                .begin_operation(&KeyOperationRecord::planned(
+                    key_id,
+                    vault_id,
+                    KeyPurpose::ProtectedIndex,
+                    KeyProvisioningAction::Provision,
+                    None,
+                    timestamp(1),
+                ))
+                .expect("begin");
+            let abandon = KeyOperationReconciliationService::new(
+                store.clone(),
+                FixedProbe(SecureKeyProbeResult::Present),
+            );
+            let request = KeyReconciliationRequest::abandon(vault_id, key_id);
+            abandon
+                .reconcile(
+                    request
+                        .confirm(&request.required_confirmation())
+                        .expect("approval"),
+                    timestamp(2),
+                )
+                .expect("abandon");
+
+            let cleanup =
+                KeyOperationReconciliationService::new(store.clone(), FixedDelete(delete_result));
+            let request = KeyReconciliationRequest::delete_orphan(vault_id, key_id);
+            let report = cleanup
+                .cleanup_orphan(
+                    request
+                        .confirm(&request.required_confirmation())
+                        .expect("approval"),
+                    timestamp(3),
+                )
+                .expect("cleanup");
+            assert_eq!(report.delete_result(), delete_result);
+            let status = store.lifecycle_status(vault_id).expect("status");
+            assert!(!status.secure_cleanup_required());
+            assert_eq!(
+                status.recent_terminal_operations()[0].outcome(),
+                Some(KeyOperationOutcome::AbandonedCleaned)
+            );
         }
     }
 }

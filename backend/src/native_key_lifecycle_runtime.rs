@@ -11,9 +11,9 @@ use crate::{
         key_lifecycle_status::{KeyLifecycleStatus, KeyLifecycleStatusRepository},
         key_operation_journal::KeyOperationJournal,
         key_operation_reconciliation::{
-            ExactSecureKeyProbe, ExplicitKeyReconciliationApproval,
+            ExactSecureKeyDelete, ExactSecureKeyProbe, ExplicitKeyReconciliationApproval,
             KeyOperationReconciliationError, KeyOperationReconciliationRepository,
-            KeyOperationReconciliationService, KeyReconciliationReport,
+            KeyOperationReconciliationService, KeyReconciliationReport, OrphanKeyCleanupReport,
         },
         key_provisioning_approval::{ExplicitKeyProvisioningApproval, KeyProvisioningAction},
     },
@@ -216,6 +216,34 @@ where
         );
         self.blocking
             .run(move || service.reconcile(approval, changed_at))
+            .await
+            .map_err(NativeKeyLifecycleRuntimeError::Reconciliation)
+    }
+
+    /// Exact approval을 소비해 audit상 `abandoned_present`인 orphan key 하나만 정리합니다.
+    ///
+    /// # Errors
+    ///
+    /// Blocking executor, secure delete/verification 또는 audit write가 실패하면 redacted 오류를
+    /// 반환합니다.
+    pub async fn cleanup_orphan(
+        &self,
+        approval: ExplicitKeyReconciliationApproval,
+        changed_at: Timestamp,
+    ) -> Result<
+        OrphanKeyCleanupReport,
+        NativeKeyLifecycleRuntimeError<G::Error, <S as SecureKeyStore>::Error, R::Error>,
+    >
+    where
+        R: KeyOperationReconciliationRepository,
+        S: ExactSecureKeyDelete<Error = <S as SecureKeyStore>::Error>,
+    {
+        let service = KeyOperationReconciliationService::new(
+            self.service.repository().clone(),
+            self.service.secure_store().clone(),
+        );
+        self.blocking
+            .run(move || service.cleanup_orphan(approval, changed_at))
             .await
             .map_err(NativeKeyLifecycleRuntimeError::Reconciliation)
     }

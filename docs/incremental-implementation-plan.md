@@ -145,7 +145,7 @@
 - `GET /api/native/provisioning/status`가 authenticated metadata-only snapshot을 제공한다. Purpose별
   `uninitialized/ready/review_required`, active key generation, 정상 `retiring_keys`, 실제 review item을
   분리하며 key material이나 OS credential을 읽지 않는다.
-- `key-metadata.sqlite` schema v3에 non-secret durable operation journal을 둔다. Secure create 전에
+- `key-metadata.sqlite` schema v4에 non-secret durable operation journal을 둔다. Secure create 전에
   `planned`를 기록하고 `secure_created -> verified -> metadata_inserted -> active_published -> completed`를
   인접 단계 CAS로만 전진시킨다. v1 metadata와 pointer는 transaction migration으로 보존한다.
 - Status는 미완료 journal을 동일 SQLite snapshot의 metadata/pointer와 교차 확인해
@@ -160,14 +160,21 @@
   Rotation이면 이전 `Active` metadata를 같은 transaction에서 `Retiring`으로 전환하며 이미 Retiring이면
   idempotent하게 유지한다. 요청 action과 관찰 상태가 맞지 않거나 resume 대상 key가 missing이면
   `202 review_required`로 진단만 반환하고 metadata/journal을 변경하지 않는다.
-- Schema v3 terminal outcome은 정상 `succeeded`와 `abandoned_present`, `abandoned_missing`을 구분한다.
+- Schema v4 terminal outcome은 정상 `succeeded`와 `abandoned_present`, `abandoned_missing`,
+  `abandoned_cleaned`를 구분한다.
   V2의 기존 completed/incomplete row는 transaction migration에서 각각 `succeeded`/NULL outcome으로
   보존한다. Resume은 present key와 현재 pointer generation을 다시 확인해 metadata insert, active publish,
   rotation retirement와 journal 성공 종료를 한 SQLite transaction으로 처리한다. Abandon은 target
   metadata/pointer가 없을 때만 허용하며 secure key를 삭제하지 않는다.
 - Status는 최근 terminal operation 최대 32개와 `secure_cleanup_required`를 제공한다. 따라서
-  `abandoned_present` orphan은 journal 종료 후에도 운영자에게 숨겨지지 않는다. 다음 구현 단위는 이
-  orphan을 대상으로 하는 별도 delete 승인과 recovery/audit retention 정책이다.
+  `abandoned_present` orphan은 journal 종료 후에도 운영자에게 숨겨지지 않는다. 해당 terminal row는
+  exact `DELETE-ORPHAN <VaultId> <KeyId>` option만 제공한다. Authenticated reconciliation 요청은
+  metadata와 active pointer가 없는 동일 journal row를 다시 확인한 뒤 exact OS credential 하나만
+  삭제하고 삭제 후 부재를 검증한다. 삭제 직후 중단된 재시도는 `AlreadyMissing`으로 수렴하며 journal을
+  `abandoned_cleaned`로 전이한다.
+- Terminal journal은 security audit 원장이므로 자동 prune하지 않는다. API의 최근 32개 제한은 조회
+  projection일 뿐 durable retention 삭제가 아니다. 자동 retention/archival은 별도 정책과 export 경계가
+  정의되기 전까지 금지한다.
   Windows named pipe ACL adapter와 Android Keystore adapter는 같은 application contract의 별도
   platform 단위로 진행한다.
 

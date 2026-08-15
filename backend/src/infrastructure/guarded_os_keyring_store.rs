@@ -13,7 +13,9 @@ use zeroize::Zeroizing;
 use crate::{
     application::{
         key_lifecycle_service::SecureKeyStore,
-        key_operation_reconciliation::{ExactSecureKeyProbe, SecureKeyProbeResult},
+        key_operation_reconciliation::{
+            ExactSecureKeyDelete, ExactSecureKeyProbe, SecureKeyDeleteResult, SecureKeyProbeResult,
+        },
     },
     domain::knowledge_object::identity::{KeyId, VaultId},
 };
@@ -143,6 +145,41 @@ impl GuardedOsSecretStore {
         }
         Ok(())
     }
+
+    pub(super) fn delete_exact(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+    ) -> Result<SecureKeyDeleteResult, GuardedOsKeyringStoreError> {
+        if vault_id != self.vault_id {
+            return Err(GuardedOsKeyringStoreError::VaultMismatch {
+                expected: self.vault_id,
+                actual: vault_id,
+            });
+        }
+        let lock_file = open_lock_file(&self.lock_path)?;
+        FileExt::lock(&lock_file).map_err(|source| GuardedOsKeyringStoreError::Lock {
+            path: self.lock_path.clone(),
+            source,
+        })?;
+        let account = self.account_name(key_id);
+        match self.backend.read_secret(self.service_name, &account) {
+            Ok(material) => drop(material),
+            Err(GuardedOsKeyringStoreError::MissingKey) => {
+                return Ok(SecureKeyDeleteResult::AlreadyMissing);
+            }
+            Err(error) => return Err(error),
+        }
+        self.backend.delete_secret(self.service_name, &account)?;
+        match self.backend.read_secret(self.service_name, &account) {
+            Err(GuardedOsKeyringStoreError::MissingKey) => Ok(SecureKeyDeleteResult::Deleted),
+            Ok(material) => {
+                drop(material);
+                Err(GuardedOsKeyringStoreError::DeleteVerificationFailed(key_id))
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl fmt::Debug for GuardedOsSecretStore {
@@ -259,6 +296,18 @@ impl ExactSecureKeyProbe for GuardedOsKeyringStore {
     }
 }
 
+impl ExactSecureKeyDelete for GuardedOsKeyringStore {
+    type Error = GuardedOsKeyringStoreError;
+
+    fn delete_exact_key(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+    ) -> Result<SecureKeyDeleteResult, Self::Error> {
+        self.inner.delete_exact(vault_id, key_id)
+    }
+}
+
 pub(super) trait CredentialBackend: Send + Sync {
     fn read_secret(
         &self,
@@ -272,6 +321,9 @@ pub(super) trait CredentialBackend: Send + Sync {
         account: &str,
         material: &[u8],
     ) -> Result<(), GuardedOsKeyringStoreError>;
+
+    fn delete_secret(&self, service: &str, account: &str)
+    -> Result<(), GuardedOsKeyringStoreError>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -316,6 +368,26 @@ impl CredentialBackend for NativeCredentialBackend {
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             let _ = (service, account, material);
+            Err(GuardedOsKeyringStoreError::UnsupportedPlatform)
+        }
+    }
+
+    fn delete_secret(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<(), GuardedOsKeyringStoreError> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            let entry =
+                keyring::Entry::new(service, account).map_err(|error| map_keyring_error(&error))?;
+            entry
+                .delete_credential()
+                .map_err(|error| map_keyring_error(&error))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = (service, account);
             Err(GuardedOsKeyringStoreError::UnsupportedPlatform)
         }
     }
@@ -482,6 +554,8 @@ pub enum GuardedOsKeyringStoreError {
     InvalidStoredKeyLength { actual: usize },
     #[error("secure key write verification failed for {0}")]
     WriteVerificationMismatch(KeyId),
+    #[error("secure key deletion verification failed for {0}")]
+    DeleteVerificationFailed(KeyId),
 }
 
 /// Encryption key와 local authentication token이 공유하는 guarded OS secret core 오류입니다.
@@ -507,7 +581,10 @@ mod tests {
     use crate::{
         application::{
             key_lifecycle_service::SecureKeyStore,
-            key_operation_reconciliation::{ExactSecureKeyProbe, SecureKeyProbeResult},
+            key_operation_reconciliation::{
+                ExactSecureKeyDelete, ExactSecureKeyProbe, SecureKeyDeleteResult,
+                SecureKeyProbeResult,
+            },
         },
         domain::knowledge_object::identity::{KeyId, VaultId},
     };
@@ -582,6 +659,19 @@ mod tests {
             *self.writes.lock().expect("writes lock") += 1;
             Ok(())
         }
+
+        fn delete_secret(
+            &self,
+            service: &str,
+            account: &str,
+        ) -> Result<(), GuardedOsKeyringStoreError> {
+            self.secrets
+                .lock()
+                .expect("secrets lock")
+                .remove(&(service.to_owned(), account.to_owned()))
+                .map(|_| ())
+                .ok_or(GuardedOsKeyringStoreError::MissingKey)
+        }
     }
 
     #[test]
@@ -636,6 +726,36 @@ mod tests {
             store
                 .probe_exact_key(vault_id, KeyId::generate())
                 .expect("missing"),
+            SecureKeyProbeResult::Missing
+        );
+    }
+
+    #[test]
+    fn exact_delete_is_verified_and_missing_retry_is_idempotent() {
+        let root = TempDir::new().expect("tempdir");
+        let vault_id = VaultId::generate();
+        let key_id = KeyId::generate();
+        let backend = Arc::new(FakeCredentialBackend::default());
+        backend.insert(
+            SERVICE_NAME,
+            &format!("{vault_id}:{key_id}"),
+            vec![0x22; 32],
+        );
+        let store =
+            GuardedOsKeyringStore::with_backend(vault_id, root.path(), backend).expect("store");
+
+        assert_eq!(
+            store.delete_exact_key(vault_id, key_id).expect("delete"),
+            SecureKeyDeleteResult::Deleted
+        );
+        assert_eq!(
+            store
+                .delete_exact_key(vault_id, key_id)
+                .expect("idempotent retry"),
+            SecureKeyDeleteResult::AlreadyMissing
+        );
+        assert_eq!(
+            store.probe_exact_key(vault_id, key_id).expect("probe"),
             SecureKeyProbeResult::Missing
         );
     }

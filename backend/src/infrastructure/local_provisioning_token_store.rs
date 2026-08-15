@@ -223,6 +223,19 @@ mod tests {
                 Entry::Occupied(_) => Err(GuardedOsKeyringStoreError::PlatformFailure),
             }
         }
+
+        fn delete_secret(
+            &self,
+            service: &str,
+            account: &str,
+        ) -> Result<(), GuardedOsKeyringStoreError> {
+            self.secrets
+                .lock()
+                .expect("secrets")
+                .remove(&(service.to_owned(), account.to_owned()))
+                .map(|_| ())
+                .ok_or(GuardedOsKeyringStoreError::MissingKey)
+        }
     }
 
     #[derive(Clone, Copy, Debug)]
