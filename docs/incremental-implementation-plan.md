@@ -1,7 +1,7 @@
 # Incremental Implementation Plan
 
 - 상태: Knowledge Object 전환 전 legacy implementation baseline
-- 최종 갱신: 2026-08-15
+- 최종 갱신: 2026-08-17
 
 ## 전환 안내
 
@@ -19,6 +19,10 @@
 - Ink prototype은 범용 필기 앱 parity가 아니라 architecture sketch의 spatial evidence,
   optional audio와 승인 기반 ADR/task 생성 workflow를 검증한다. 첫 구현 단위는 source
   schema와 cross-runtime fixture를 고정하는 `I00`이다.
+- `I00`의 KnowledgeOS Ink JSON Schema, 16 MiB 선행 byte limit, fixed-point canvas/stroke
+  contract, UUIDv7 identity, monotonic sample과 pressure/tilt/orientation 검증을 구현했다.
+  Rust valid/invalid fixture contract는 완료했고 Android encoder cross-runtime fixture는
+  native UI보다 먼저 별도 단위로 진행한다.
 - `ObjectId`, `ArtifactId`, `BlobId`와 strict manifest validation pure domain을 완료했다
   (`78b8176`).
 - streaming SHA-256, 크기 제한, immutable publish, deduplication과 failure cleanup을

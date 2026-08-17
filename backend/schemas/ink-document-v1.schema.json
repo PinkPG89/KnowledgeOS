@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/schemas/ink-document-v1.schema.json",
+  "title": "KnowledgeOS Ink Document v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "document_id", "canvas", "timeline", "layers"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "document_id": { "$ref": "#/$defs/uuidV7" },
+    "canvas": { "$ref": "#/$defs/canvas" },
+    "timeline": { "$ref": "#/$defs/timeline" },
+    "layers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/layer" }
+    },
+    "extensions": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "pattern": "^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$"
+      }
+    }
+  },
+  "$defs": {
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "rgba": {
+      "type": "string",
+      "pattern": "^#[0-9a-f]{8}$"
+    },
+    "canvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width_um", "height_um", "background"],
+      "properties": {
+        "width_um": { "type": "integer", "minimum": 1, "maximum": 10000000 },
+        "height_um": { "type": "integer", "minimum": 1, "maximum": 10000000 },
+        "background": { "$ref": "#/$defs/rgba" }
+      }
+    },
+    "timeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration_us", "clock"],
+      "properties": {
+        "duration_us": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000000
+        },
+        "clock": { "const": "capture_monotonic" }
+      }
+    },
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer_id", "name", "visible", "locked", "strokes"],
+      "properties": {
+        "layer_id": { "$ref": "#/$defs/uuidV7" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!\\s)(?!.*\\s$)[^\\x00-\\x1f\\x7f]+$"
+        },
+        "visible": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "strokes": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": { "$ref": "#/$defs/stroke" }
+        }
+      }
+    },
+    "stroke": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stroke_id", "tool", "brush", "samples"],
+      "properties": {
+        "stroke_id": { "$ref": "#/$defs/uuidV7" },
+        "tool": { "enum": ["pen", "highlighter"] },
+        "brush": { "$ref": "#/$defs/brush" },
+        "samples": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000000,
+          "items": { "$ref": "#/$defs/sample" }
+        }
+      }
+    },
+    "brush": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["color", "size_um"],
+      "properties": {
+        "color": { "$ref": "#/$defs/rgba" },
+        "size_um": { "type": "integer", "minimum": 1, "maximum": 100000 }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x_um",
+        "y_um",
+        "elapsed_us",
+        "pressure_milli",
+        "tilt_millirad",
+        "orientation_millirad"
+      ],
+      "properties": {
+        "x_um": { "type": "integer", "minimum": -1000000, "maximum": 11000000 },
+        "y_um": { "type": "integer", "minimum": -1000000, "maximum": 11000000 },
+        "elapsed_us": { "type": "integer", "minimum": 0, "maximum": 86400000000 },
+        "pressure_milli": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "tilt_millirad": { "type": "integer", "minimum": 0, "maximum": 1571 },
+        "orientation_millirad": { "type": "integer", "minimum": -3142, "maximum": 3142 }
+      }
+    }
+  }
+}

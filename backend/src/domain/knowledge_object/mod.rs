@@ -4,4 +4,5 @@
 //! 물리 path, filesystem, SQLite와 분리합니다.
 
 pub mod identity;
+pub mod ink_document;
 pub mod manifest;

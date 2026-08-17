@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "document_id": "019c1234-0000-7000-8000-000000000001",
+  "canvas": {
+    "width_um": 420000,
+    "height_um": 297000,
+    "background": "#ffffffff"
+  },
+  "timeline": {
+    "duration_us": 0,
+    "clock": "capture_monotonic"
+  },
+  "layers": [
+    {
+      "layer_id": "019c1234-0001-7000-8000-000000000002",
+      "name": "architecture",
+      "visible": true,
+      "locked": false,
+      "strokes": []
+    }
+  ]
+}

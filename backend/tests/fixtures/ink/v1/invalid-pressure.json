@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "document_id": "019c1234-0000-7000-8000-000000000001",
+  "canvas": {
+    "width_um": 420000,
+    "height_um": 297000,
+    "background": "#ffffffff"
+  },
+  "timeline": {
+    "duration_us": 2000000,
+    "clock": "capture_monotonic"
+  },
+  "layers": [
+    {
+      "layer_id": "019c1234-0001-7000-8000-000000000002",
+      "name": "architecture",
+      "visible": true,
+      "locked": false,
+      "strokes": [
+        {
+          "stroke_id": "019c1234-0002-7000-8000-000000000003",
+          "tool": "pen",
+          "brush": { "color": "#000000ff", "size_um": 700 },
+          "samples": [
+            {
+              "x_um": 1000,
+              "y_um": 1000,
+              "elapsed_us": 1,
+              "pressure_milli": 1001,
+              "tilt_millirad": 0,
+              "orientation_millirad": 0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

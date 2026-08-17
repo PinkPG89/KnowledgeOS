@@ -289,10 +289,11 @@ bounded region, 정해진 목적(`preview`, `ai_context`)과 서버 제한 안�
 
 ### I00 — Contract fixture
 
-- JSON schema와 valid/invalid fixture 작성
-- Android encode와 Rust strict decode round-trip fixture
-- fixed-point coordinate, sample ordering과 limit test
-- 완료 기준: native runtime 없이 Rust에서 source validation 가능
+- 상태: Rust source contract 완료(2026-08-17), Android cross-runtime fixture 대기
+- 완료: JSON Schema, valid/invalid fixture와 Rust strict decode/round-trip
+- 완료: fixed-point coordinate, UUIDv7 uniqueness, sample ordering과 resource limit test
+- 잔여: Android encoder가 같은 valid fixture 의미를 생성하는 cross-runtime contract test
+- 완료 기준: native UI 없이 Android encode와 Rust decode 결과가 같은 source semantics를 가짐
 
 ### I01 — Pure domain generalization
 

@@ -88,6 +88,9 @@ uuid_v7_id!(RetrievalRequestId, "retrieval request");
 uuid_v7_id!(EvidenceId, "evidence");
 uuid_v7_id!(VaultId, "vault");
 uuid_v7_id!(KeyId, "key");
+uuid_v7_id!(InkDocumentId, "ink document");
+uuid_v7_id!(InkLayerId, "ink layer");
+uuid_v7_id!(InkStrokeId, "ink stroke");
 
 /// 실제 byte content를 식별하는 SHA-256 content identity입니다.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

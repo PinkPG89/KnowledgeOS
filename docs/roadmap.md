@@ -16,10 +16,12 @@ active roadmap은 다음 문서를 따른다.
 6. [ADR-010](decision-record.md#adr-010-ink를-원본-evidence로-보존하고-native-android-capture로-수집한다)
 
 Phase 1의 object identity, immutable blob, atomic manifest와 governed retrieval 기반은
-구현되어 있다. 다음 Ink 구현 단위는 Phase 2A의 `I00 Contract fixture`다. Voice Object
-계약은 취소하지 않고 Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다.
-기존 Markdown roadmap의 미완료 항목은 자동으로 재개하지 않고 object 전환 과정에서
-필요한 기능만 재평가한다.
+구현되어 있다. Phase 2A `I00`의 JSON Schema, Rust strict parser와 fixture는 완료했다.
+다음 Ink 구현 단위는 native UI를 만들기 전 Android encoder와 Rust decoder가 같은 fixture
+semantics를 공유하는 cross-runtime contract test다. Voice Object 계약은 취소하지 않고
+Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다. 기존 Markdown
+roadmap의 미완료 항목은 자동으로 재개하지 않고 object 전환 과정에서 필요한 기능만
+재평가한다.
 
 ## 시각화
 
