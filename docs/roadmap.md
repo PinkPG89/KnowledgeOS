@@ -1,7 +1,9 @@
 # Roadmap
 
 - 상태: Knowledge Object 전환 active roadmap + legacy baseline
-- 최종 갱신: 2026-08-15
+- 최종 갱신: 2026-12-11
+
+제품은 단일 Rust/Axum 백엔드와 PostgreSQL을 사용한다. **웹 Markdown 작성·저장 → 서버와 웹의 Object·AI 기능 → Galaxy 앱** 순서로 개발한다. React 화면에서 Axum을 통한 Markdown 저장을 검증했다. [제품 구현 순서](product-redesign.md#구현-순서) · [현재 작업](../TODO.md)
 
 ## 2026-07-28 방향 전환
 
@@ -17,11 +19,9 @@ active roadmap은 다음 문서를 따른다.
 
 Phase 1의 object identity, immutable blob, atomic manifest와 governed retrieval 기반은
 구현되어 있다. Phase 2A `I00`의 JSON Schema, Rust strict parser와 fixture는 완료했다.
-다음 Ink 구현 단위는 native UI를 만들기 전 Android encoder와 Rust decoder가 같은 fixture
+Galaxy 단계의 첫 Ink 구현 단위는 Android encoder와 Rust decoder가 같은 fixture
 semantics를 공유하는 cross-runtime contract test다. Voice Object 계약은 취소하지 않고
-Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다. 기존 Markdown
-roadmap의 미완료 항목은 자동으로 재개하지 않고 object 전환 과정에서 필요한 기능만
-재평가한다.
+Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다. 웹 Markdown의 현재 작업 범위는 [TODO](../TODO.md)를 따른다.
 
 ## 시각화
 

@@ -1,3 +1,8 @@
+<!--
+  [PWA Status Notification Toast/Panel Component]
+  화면 하단 고정 알림으로 Service Worker 오프라인 준비 완료,
+  신규 앱 업데이트 가능 알림 및 업데이트 버튼을 제공하는 컴포넌트입니다.
+-->
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
 
@@ -88,3 +93,4 @@ const { offlineReady, updateAvailable, registrationFailed } = storeToRefs(pwa)
   color: var(--color-text) !important;
 }
 </style>
+

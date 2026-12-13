@@ -1,3 +1,7 @@
+<!--
+  [404 Not Found View Component]
+  존재하지 않는 페이지 경로로 접근했을 때 표시되는 404 안내 화면 컴포넌트입니다.
+-->
 <template>
   <main class="not-found">
     <p>404</p>
@@ -32,3 +36,4 @@
   font-weight: 700;
 }
 </style>
+

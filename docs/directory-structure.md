@@ -1,20 +1,11 @@
 # Directory Structure
 
 - 상태: Accepted
-- 최종 갱신: 2026-07-12
+- 최종 갱신: 2026-12-11
 
 ## 결론
 
-KnowledgeOS는 앱 코드와 사용자 지식을 분리합니다. 앱은 `backend/`, `frontend/`에 있고, 사용자의 영속 지식 원본은 `knowledge/`에만 둡니다. 원격 AI adapter는 실제 요구가 생길 때 root `adapters/`로 추가합니다.
-
-```text
-KnowledgeOS/
-├── backend/
-├── docker/
-├── docs/
-├── frontend/
-└── knowledge/
-```
+KnowledgeOS는 앱 코드, Portable Markdown 원본, 서버 상태를 분리합니다. 앱은 `backend/`와 `frontend/`에 있고, 활성 Markdown Vault와 서버 상태는 각각 환경 변수로 지정합니다. Knowledge Object의 manifest와 원본 blob은 해당 저장소 모듈이 관리합니다.
 
 ## 선택 이유
 
@@ -24,14 +15,43 @@ AI Agent, CLI, Git, 백업 도구가 같은 Markdown 파일을 직접 다루려�
 
 ```text
 KnowledgeOS/
-├── backend/         # REST API, filesystem adapter, search indexer
-├── docker/          # Compose, container build, deployment config
+├── backend/         # Rust/Axum, 데이터 정책, 저장소 연동
+├── compose.yaml     # 로컬 backend 컨테이너
+├── docker/          # 이미지 빌드, 프록시, smoke test
 ├── docs/            # Architecture and implementation notes
-├── frontend/        # Mobile-first PWA
-└── knowledge/       # User-owned Markdown source of truth
+├── frontend/        # React/TypeScript PWA 및 Vue 비교 테스트
+├── knowledge/       # 기본 Markdown Vault 위치
+└── scripts/         # 저장소 작업에 필요한 스크립트
 ```
 
 운영 환경에서는 `knowledge/`를 별도 volume으로 마운트합니다. 앱 배포와 사용자 데이터 백업 주기를 분리하기 위해서입니다.
+
+## Backend 모듈
+
+| 경로 | 책임 |
+| --- | --- |
+| [`backend/src/main.rs`](../backend/src/main.rs) · [`state.rs`](../backend/src/state.rs) | 설정을 읽고 활성 Vault, Markdown 저장소, 검색 인덱스와 웹·Native 세션을 조립합니다. |
+| [`backend/src/api/`](../backend/src/api/) | Axum 라우팅, 요청 추출, 쿠키·origin 확인, JSON과 HTTP 오류 변환을 담당합니다. 파일·트리·검색 handler는 인증된 요청을 받습니다. |
+| [`backend/src/application/`](../backend/src/application/) | Markdown 쓰기와 인덱스 갱신, 키 작업, 근거 조회의 실행 흐름을 묶습니다. |
+| [`backend/src/application/web_access/`](../backend/src/application/web_access/) | `accounts.rs`는 계정 설정과 로그인 키 확인, `permissions.rs`는 역할과 파일·트리·검색 범위, `sessions.rs`는 세션 발급·갱신·만료·폐기를 맡습니다. HTTP 응답과 쿠키는 [`api/web_session.rs`](../backend/src/api/web_session.rs)에서 구성합니다. |
+| [`backend/src/domain/`](../backend/src/domain/) | 정규화 경로, Markdown·Knowledge Object 모델, 키·근거 정책처럼 저장소나 HTTP와 독립적인 데이터 규칙을 정의합니다. |
+| [`backend/src/infrastructure/`](../backend/src/infrastructure/) | 파일시스템, SQLite, blob·manifest, OS keyring, Native IPC를 구현합니다. |
+| [`backend/tests/`](../backend/tests/) | Axum의 파일·트리·검색·웹 세션 계약, 저장소와 인덱스의 기동·복구 흐름을 검증합니다. |
+
+웹 로그인이나 쿠키 정책을 바꿀 때는 HTTP adapter에서 응답을 결정하고, 로그인 자격·세션 수명·Vault 범위는 `application/web_access/`에서 확인합니다. PostgreSQL을 연결할 때는 데이터 저장을 `infrastructure/`에서 구현하고, Object 게시·revision 처리를 `application/`에서 조립합니다. [서버와 저장소 경계](hosting-redesign.md#서버와-저장소-경계)
+
+## Frontend 모듈
+
+| 경로 | 책임 |
+| --- | --- |
+| [`frontend/src/react/main.tsx`](../frontend/src/react/main.tsx) · [`route.ts`](../frontend/src/react/route.ts) | Vite에서 React를 시작하고 `/files/…` 딥링크와 문서 경로를 연결합니다. |
+| [`react/workspace/`](../frontend/src/react/workspace/) | 로그인 진입점, 작업공간 레이아웃, 문서 이동과 PWA 상태를 담당합니다. |
+| [`react/session/`](../frontend/src/react/session/) | 로그인·로그아웃, 탭 간 세션 상태 확인, 계정에 묶인 Markdown·트리·검색 요청을 관리합니다. |
+| [`react/navigation/`](../frontend/src/react/navigation/) | 파일 트리, 문서 생성과 검색을 제공합니다. |
+| [`react/document/`](../frontend/src/react/document/) | Markdown 읽기·편집·저장, 미리보기, 브라우저 초안 복구를 처리합니다. |
+| [`frontend/src/services/`](../frontend/src/services/) · [`models/`](../frontend/src/models/) · [`utils/`](../frontend/src/utils/) | HTTP 응답 검증, IndexedDB, Markdown 렌더러와 공통 데이터 형식을 제공합니다. |
+
+Vue 진입점과 관련 컴포넌트·스토어는 전환 비교에 사용합니다. PWA 제품 번들은 `index.html`에서 React 진입점을 불러옵니다. [화면 구성](frontend-components.md)
 
 ## `knowledge/` 구조
 
@@ -76,26 +96,28 @@ Markdown에서는 상대 경로를 우선합니다.
 ![screenshot](../../_attachments/2026/mobile-editor.png)
 ```
 
-## 설정 파일
+## 서버 상태와 설정
 
 사용자 지식과 앱 설정은 분리합니다.
 
 ```text
 KnowledgeOS/
 ├── .knowledgeos/
-│   ├── config.json
 │   ├── index.sqlite
-│   └── locks/
+│   ├── vault-identity.json
+│   ├── key-metadata.sqlite
+│   ├── vault-identity.lock
+│   └── keyring-write.lock
 └── knowledge/
 ```
 
-Production에서는 같은 경계를 `/data/AppData/knowledgeos/state`와 `/data/AppData/knowledgeos/vault`처럼 별도 bind mount로 구성합니다. Backend는 `KNOWLEDGEOS_STATE_ROOT`와 `KNOWLEDGEOS_KNOWLEDGE_ROOT`로 두 위치를 각각 받습니다.
+Backend는 `KNOWLEDGEOS_STATE_ROOT`와 `KNOWLEDGEOS_KNOWLEDGE_ROOT`로 두 위치를 각각 받습니다. 로컬 Compose는 `/data/state`와 `/data/knowledge`에 별도 bind mount를 사용합니다.
 
-- `.knowledgeos/config.json`: 앱 설정, root path, backup 정책입니다.
-- `.knowledgeos/index.sqlite`: 검색, backlink, tag 캐시입니다.
-- `.knowledgeos/locks/`: 파일 저장 충돌 방지용 lock 또는 lease입니다.
+- `index.sqlite`는 Markdown에서 재생성할 수 있는 FTS5 검색 인덱스입니다.
+- `vault-identity.json`과 `key-metadata.sqlite`는 Vault 식별자, 키 상태와 작업 이력을 보존합니다. 해당 어댑터는 동기화에 lock 파일을 사용합니다.
+- 계정 설정은 `KNOWLEDGEOS_WEB_ACCOUNTS_FILE`에 지정한 Vault 외부 JSON에서 읽습니다. 로그인 키 digest와 폴더 권한은 이 파일에, 발급한 웹 세션은 프로세스 메모리에 둡니다.
 
-`.knowledgeos/`는 재생성 가능해야 합니다. 단, 사용자 preference처럼 복구가 불가능한 값은 export/import 경로를 별도로 제공합니다.
+서버 상태에는 재생성 가능한 인덱스와 복구에 필요한 키 메타데이터가 함께 있습니다. 복구 범위는 [Git 백업 정책](git-backup.md)과 [키 수명주기 설계](secure-key-lifecycle-plan.md)를 확인합니다.
 
 ## 파일명 규칙
 

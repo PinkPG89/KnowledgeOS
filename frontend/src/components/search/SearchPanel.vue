@@ -1,3 +1,8 @@
+<!--
+  [Full-Text Search Panel Component]
+  사이드바 검색 창 컴포넌트입니다.
+  FTS5 키워드 입력, 디바운스/제출, 결과 항목 키보드 탐색 및 하이라이트 스니펫 렌더링을 담당합니다.
+-->
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, type ComponentPublicInstance } from 'vue'
 
@@ -7,6 +12,7 @@ import {
   SearchClientError,
   type SearchClient,
 } from '@/services/searchClient'
+
 
 type SearchStatus = 'idle' | 'loading' | 'loaded' | 'error'
 

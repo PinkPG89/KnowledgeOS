@@ -1,3 +1,8 @@
+<!--
+  [Markdown HTML Preview Component]
+  마크다운 원문을 안전하게 렌더링된 HTML로 표시하며,
+  코드 블록 복사 버튼 클릭 이벤트 델리게이션 및 클립보드 복사 기능을 제공하는 컴포넌트입니다.
+-->
 <script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue'
 
@@ -8,6 +13,7 @@ const props = defineProps<{
 }>()
 
 const renderedHtml = computed(() => renderMarkdown(props.source))
+
 const resetTimers = new Map<HTMLButtonElement, number>()
 
 async function handlePreviewClick(event: MouseEvent) {

@@ -8,7 +8,13 @@
 //!   이러한 격리는 비즈니스 로직이 웹 프레임워크인 `Axum`에 직접 의존하지 않게 만들며, 향후 gRPC, CLI 등 다른 프로토콜로 쉽게 확장할 수 있도록 도와줍니다.
 
 // 헬스체크 관련 API 엔드포인트 핸들러와 라우터를 포함하는 하위 모듈을 공개합니다.
-use axum::{Router, routing::post};
+use axum::{
+    Router,
+    http::{HeaderValue, header},
+    middleware,
+    response::Response,
+    routing::post,
+};
 
 use crate::state::AppState;
 
@@ -19,14 +25,26 @@ pub mod native_provisioning;
 pub mod native_session;
 pub mod search;
 pub mod tree;
+mod web_session;
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .merge(health::router())
-        .merge(native_session::router())
-        .merge(native_provisioning::router())
+    let web = Router::new()
+        .merge(web_session::router())
         .merge(search::router())
         .merge(tree::router())
         .route("/files", post(files::create_file))
         .nest("/files", files::router())
+        .layer(middleware::map_response(
+            |mut response: Response| async move {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response
+            },
+        ));
+    Router::new()
+        .merge(health::router())
+        .merge(native_session::router())
+        .merge(native_provisioning::router())
+        .merge(web)
 }

@@ -2,6 +2,8 @@ import { beforeEach, vi } from 'vitest'
 
 import { createMatchMediaController } from './matchMedia'
 
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
 Range.prototype.getClientRects = vi.fn(() => ({
   length: 0,
   item: () => null,

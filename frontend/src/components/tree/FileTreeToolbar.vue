@@ -1,3 +1,7 @@
+<!--
+  [File Tree Toolbar Component]
+  파일 트리 상단의 새 문서 만들기 버튼 및 트리 새로고침 버튼 툴바 컴포넌트입니다.
+-->
 <script setup lang="ts">
 defineProps<{
   createDisabled: boolean
@@ -5,6 +9,7 @@ defineProps<{
 }>()
 const emit = defineEmits<{ create: []; refresh: [] }>()
 </script>
+
 
 <template>
   <div class="file-tree__toolbar">

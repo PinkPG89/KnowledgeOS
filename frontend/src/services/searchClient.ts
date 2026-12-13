@@ -1,12 +1,21 @@
+/**
+ * [Search API HTTP Client Service]
+ * 
+ * 백엔드의 SQLite FTS5 검색 API(`/api/search`)를 호출하고
+ * 응답 데이터 구조(JSON schema)를 엄격히 검증하는 검색 클라이언트 모듈입니다.
+ */
+
 import type { SearchResponse, SearchResult } from '@/models/search'
 import { isCanonicalRelativePath, isMarkdownPath } from '@/utils/canonicalPath'
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
+/** 검색 클라이언트 인터페이스 */
 export interface SearchClient {
   search(query: string, signal?: AbortSignal): Promise<SearchResponse>
 }
 
+/** 검색 클라이언트 커스텀 에러 클래스 */
 export class SearchClientError extends Error {
   constructor(
     readonly code: string,
@@ -18,11 +27,13 @@ export class SearchClientError extends Error {
   }
 }
 
+/** HTTP 기반 검색 클라이언트 구현체 */
 export class HttpSearchClient implements SearchClient {
   constructor(
     private readonly fetcher: Fetcher = (...arguments_) => globalThis.fetch(...arguments_),
   ) {}
 
+  /** 키워드 검색 수행 메서드 */
   async search(query: string, signal?: AbortSignal): Promise<SearchResponse> {
     const normalizedQuery = query.trim()
     const parameters = new URLSearchParams({ q: normalizedQuery })
@@ -46,8 +57,10 @@ export class HttpSearchClient implements SearchClient {
   }
 }
 
+/** 전역 기본 SearchClient 인스턴스 */
 export const searchClient: SearchClient = new HttpSearchClient()
 
+/** HTTP 응답 body를 JSON으로 안전하게 응답을 추출하는 헬퍼 함수 */
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json()
@@ -60,6 +73,7 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** API 에러 응답 객체 파싱 및 예외 생성 */
 function parseApiError(status: number, body: unknown): SearchClientError {
   if (!isRecord(body) || !isRecord(body.error)) {
     return new SearchClientError('http_error', '검색 요청이 실패했습니다.', status)
@@ -71,6 +85,7 @@ function parseApiError(status: number, body: unknown): SearchClientError {
   return new SearchClientError(code, message, status)
 }
 
+/** 검색 응답 구조 검증 및 SearchResponse 인스턴스로 변환 */
 function parseSearchResponse(body: unknown, requestedQuery: string): SearchResponse {
   if (
     !isRecord(body) ||
@@ -98,6 +113,7 @@ function parseSearchResponse(body: unknown, requestedQuery: string): SearchRespo
   }
 }
 
+/** 개별 검색 결과 항목 검증 */
 function parseSearchResult(value: unknown): SearchResult {
   if (
     !isRecord(value) ||
@@ -130,3 +146,4 @@ function invalidResponse(): SearchClientError {
     null,
   )
 }
+

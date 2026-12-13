@@ -1,3 +1,8 @@
+<!--
+  [Tree Directory State Row Component]
+  하위 디렉토리 지연 로딩 진행 상태(로딩 중, 빈 디렉토리, 로딩 실패 및 재시도 버튼)를
+  트리 노드 아래 인라인으로 렌더링하는 컴포넌트입니다.
+-->
 <script setup lang="ts">
 import { computed, type CSSProperties } from 'vue'
 
@@ -8,6 +13,7 @@ const props = defineProps<{
   path: string
   state?: TreeDirectoryState
 }>()
+
 const emit = defineEmits<{ retry: [] }>()
 const rowStyle = computed(() => ({ '--tree-depth': props.depth }) as CSSProperties)
 const visible = computed(

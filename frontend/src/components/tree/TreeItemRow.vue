@@ -1,3 +1,8 @@
+<!--
+  [Tree Item Row Component]
+  트리 구조의 단일 노드(디렉토리 토글 또는 마크다운 파일) 행을 렌더링하고
+  선택, 포커스, 키보드 탐색 및 인덴트 간격을 적용하는 컴포넌트입니다.
+-->
 <script setup lang="ts">
 import { computed, ref, type CSSProperties } from 'vue'
 
@@ -10,6 +15,7 @@ const props = defineProps<{
   selected: boolean
   tabIndex: 0 | -1
 }>()
+
 const emit = defineEmits<{
   activate: []
   focus: []

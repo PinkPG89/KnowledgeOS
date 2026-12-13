@@ -303,9 +303,17 @@ impl SearchIndex {
     /// Lifecycle lock, `SQLite` query 또는 indexed path 검증이 실패하면
     /// [`SearchIndexError`]를 반환합니다.
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, SearchIndexError> {
+        self.search_scoped(query, None)
+    }
+
+    pub(crate) fn search_scoped(
+        &self,
+        query: &SearchQuery,
+        scope: Option<&CanonicalPath>,
+    ) -> Result<Vec<SearchResult>, SearchIndexError> {
         let _guard = self.lock_lifecycle()?;
         let connection = self.open_connection()?;
-        search_documents(&connection, query, &self.database_path)
+        search_documents(&connection, query, scope, &self.database_path)
     }
 
     fn initialize(&self) -> Result<(), SearchIndexError> {
@@ -327,6 +335,7 @@ impl SearchIndex {
 fn search_documents(
     connection: &Connection,
     query: &SearchQuery,
+    scope: Option<&CanonicalPath>,
     database_path: &Path,
 ) -> Result<Vec<SearchResult>, SearchIndexError> {
     let fts_query = literal_fts_query(&query.text);
@@ -337,10 +346,12 @@ fn search_documents(
                 d.path,
                 d.title,
                 snippet(search_documents, -1, '', '', ' … ', 24) AS snippet,
-                bm25(search_documents, 0.0, 5.0, 1.0, 2.0) AS rank
+                CASE WHEN :scope IS NULL THEN bm25(search_documents, 0.0, 5.0, 1.0, 2.0)
+                     ELSE 0.0 END AS rank
              FROM search_documents
              JOIN documents AS d ON d.path = search_documents.path
              WHERE search_documents MATCH :query
+               AND (:scope IS NULL OR substr(d.path, 1, length(:scope) + 1) = :scope || '/')
                AND (
                     :path_prefix IS NULL
                     OR d.path = :path_prefix
@@ -358,6 +369,7 @@ fn search_documents(
             rusqlite::named_params! {
                 ":query": fts_query,
                 ":path_prefix": path_prefix,
+                ":scope": scope.map(CanonicalPath::as_str),
                 ":limit": query.limit,
             },
             |row| {

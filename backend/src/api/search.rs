@@ -13,7 +13,7 @@ use crate::{
     state::AppState,
 };
 
-use super::error::ApiError;
+use super::{error::ApiError, web_session::AuthenticatedWebRequest};
 
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 const MAX_SEARCH_LIMIT: u32 = 100;
@@ -31,20 +31,26 @@ struct RawSearchQuery {
 }
 
 async fn search(
+    AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
     raw: Result<Query<RawSearchQuery>, QueryRejection>,
 ) -> Result<Json<SearchResponse>, ApiError> {
     let Query(raw) = raw.map_err(|error| ApiError::invalid_search_parameters(&error))?;
     let query = validate_query(raw)?;
+    let root = access
+        .search_root(query.path_prefix.as_ref())
+        .map_err(|_| ApiError::web_access_denied())?
+        .cloned();
     let index = state
         .search_index
         .clone()
         .ok_or_else(ApiError::search_unavailable)?;
     let search_query = query.clone();
-    let results = tokio::task::spawn_blocking(move || index.search(&search_query))
-        .await
-        .map_err(|error| ApiError::task_failure(&error))?
-        .map_err(|error| ApiError::from_search(&error))?;
+    let results =
+        tokio::task::spawn_blocking(move || index.search_scoped(&search_query, root.as_ref()))
+            .await
+            .map_err(|error| ApiError::task_failure(&error))?
+            .map_err(|error| ApiError::from_search(&error))?;
     Ok(Json(SearchResponse::from_query(query, results)))
 }
 

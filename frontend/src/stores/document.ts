@@ -1,3 +1,11 @@
+/**
+ * [Markdown Document & Editor State Pinia Store]
+ * 
+ * 현재 열린 마크다운 문서의 내용, 로딩/저장 상태,
+ * 낙관적 락 기반 동시성 제어(Conflict detection), 디바운스 초안(Draft) 임시저장
+ * 및 서버 업데이트 수신을 관리하는 핵심 문서 Pinia 스토어입니다.
+ */
+
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 
@@ -13,6 +21,7 @@ import type {
 } from '@/models/markdown'
 import { getBrowserDraftRepository, type DraftRepository } from '@/services/draftRepository'
 import { MarkdownClientError, markdownClient, type MarkdownClient } from '@/services/markdownClient'
+
 
 const DRAFT_PERSIST_DELAY_MS = 300
 

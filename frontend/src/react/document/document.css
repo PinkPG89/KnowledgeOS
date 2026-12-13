@@ -1,0 +1,560 @@
+.react-document {
+  min-width: 0;
+  min-height: 100%;
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+.react-document__state {
+  display: grid;
+  min-height: min(72vh, 48rem);
+  align-content: center;
+  justify-items: center;
+  padding: clamp(2rem, 8vw, 7rem);
+  text-align: center;
+}
+
+.react-document__eyebrow {
+  color: var(--accent-strong);
+  font-size: 0.73rem;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+
+.react-document__state h1 {
+  max-width: 40rem;
+  margin: 1rem 0 0.65rem;
+  font-family: Georgia, 'Noto Serif KR', serif;
+  font-size: clamp(2rem, 4.8vw, 3.6rem);
+  font-weight: 550;
+  letter-spacing: -0.045em;
+  line-height: 1.18;
+}
+
+.react-document__state p {
+  max-width: 32rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1.8;
+}
+
+.react-document__state {
+  gap: 0.7rem;
+  color: var(--muted);
+}
+
+.react-document__state--error {
+  color: var(--ink);
+}
+
+.react-document__state button,
+.react-document__feedback button {
+  min-height: 2.6rem;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.react-document__spinner {
+  width: 1.1rem;
+  height: 1.1rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent-strong);
+  border-radius: 50%;
+  animation: react-document-spin 0.8s linear infinite;
+}
+
+@keyframes react-document-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.react-document__article {
+  width: min(100%, 82rem);
+  margin: 0 auto;
+  padding: clamp(1rem, 3vw, 2.6rem) clamp(1rem, 4vw, 3.5rem) 3rem;
+}
+
+.react-document__path {
+  overflow: hidden;
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.react-document__header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 2rem;
+  padding: 0 0 1.4rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.react-document__header h1 {
+  margin: 0.4rem 0 0;
+  font-family: Georgia, 'Noto Serif KR', serif;
+  font-size: clamp(1.8rem, 4vw, 3rem);
+  font-weight: 560;
+  letter-spacing: -0.045em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.react-document__header dl {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 1.4rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.react-document__header dl div {
+  display: grid;
+  gap: 0.25rem;
+}
+.react-document__header dt {
+  color: var(--muted);
+}
+.react-document__header dd {
+  margin: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.react-document__controls {
+  display: flex;
+  min-height: 4.25rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.react-document__save-state {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.react-document__save-state > span:not(.react-document__status-dot) {
+  padding-left: 0.55rem;
+  border-left: 1px solid var(--line);
+}
+
+.react-document__status-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.react-document__save-state--dirty .react-document__status-dot,
+.react-document__save-state--saving .react-document__status-dot {
+  background: #bf842e;
+}
+.react-document__save-state--conflict .react-document__status-dot,
+.react-document__save-state--error .react-document__status-dot {
+  background: var(--danger);
+}
+
+.react-document__actions,
+.react-document__mode {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.react-document__mode {
+  padding: 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.72rem;
+  background: var(--surface);
+}
+
+.react-document__mode button {
+  min-height: 2.2rem;
+  padding: 0.35rem 0.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.react-document__mode button[aria-pressed='true'] {
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.react-document__save {
+  min-height: 2.7rem;
+  padding: 0.4rem 1.2rem;
+  border: 1px solid var(--accent-strong);
+  border-radius: 0.68rem;
+  background: var(--accent-strong);
+  color: white;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+.react-document__save:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.react-document__save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.react-document__feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  margin: 0 0 1rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius: 0.8rem;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+.react-document__feedback p {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.react-document__feedback--danger {
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+}
+.react-document__feedback-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.45rem;
+}
+.react-document__secondary {
+  background: transparent !important;
+}
+
+.react-document__workspace {
+  min-width: 0;
+}
+.react-document__editor,
+.react-document__preview {
+  min-height: min(64vh, 48rem);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.react-document__editor[hidden],
+.react-document__preview[hidden] {
+  display: none;
+}
+
+.react-document__toolbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  min-height: 3.3rem;
+  align-items: center;
+  gap: 0.2rem;
+  overflow-x: auto;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  scrollbar-width: thin;
+  backdrop-filter: blur(0.7rem);
+}
+
+.react-document__toolbar button {
+  flex: 0 0 auto;
+  min-width: 2.45rem;
+  min-height: 2.35rem;
+  padding: 0 0.58rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.react-document__toolbar button:hover {
+  border-color: var(--line);
+  background: var(--surface-raised);
+}
+.react-document__toolbar button code {
+  font: inherit;
+  font-size: 0.72rem;
+}
+.react-document__toolbar i {
+  width: 1px;
+  height: 1.35rem;
+  flex: 0 0 auto;
+  margin: 0 0.35rem;
+  background: var(--line);
+}
+
+.react-document__editor-host .cm-editor {
+  min-height: min(64vh, 48rem);
+  background: transparent;
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.93rem;
+  line-height: 1.75;
+}
+
+.react-document__editor-host .cm-scroller {
+  overflow: auto;
+  font-family: inherit;
+}
+.react-document__editor-host .cm-content {
+  min-height: min(64vh, 48rem);
+  padding: 1.35rem clamp(1rem, 3vw, 2.25rem) 5rem;
+  caret-color: var(--accent-strong);
+}
+.react-document__editor-host .cm-gutters {
+  border-right-color: var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+.react-document__editor-host .cm-activeLine,
+.react-document__editor-host .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.react-document__editor-host .cm-focused {
+  outline: 2px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  outline-offset: -2px;
+}
+
+.react-document__preview {
+  overflow: auto;
+  padding: clamp(1.2rem, 4vw, 3rem);
+  font-size: 1rem;
+  line-height: 1.82;
+  overflow-wrap: anywhere;
+}
+
+.react-document__preview > :first-child {
+  margin-top: 0;
+}
+.react-document__preview > :last-child {
+  margin-bottom: 0;
+}
+.react-document__preview h1,
+.react-document__preview h2,
+.react-document__preview h3,
+.react-document__preview h4 {
+  margin: 1.7em 0 0.65em;
+  font-family: Georgia, 'Noto Serif KR', serif;
+  letter-spacing: -0.025em;
+  line-height: 1.35;
+}
+.react-document__preview h1 {
+  padding-bottom: 0.4em;
+  border-bottom: 1px solid var(--line);
+  font-size: clamp(1.8rem, 4vw, 2.5rem);
+}
+.react-document__preview h2 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--line);
+  font-size: clamp(1.4rem, 3vw, 1.9rem);
+}
+.react-document__preview h3 {
+  font-size: 1.3rem;
+}
+.react-document__preview p,
+.react-document__preview ul,
+.react-document__preview ol,
+.react-document__preview blockquote,
+.react-document__preview pre,
+.react-document__preview .markdown-code-block,
+.react-document__preview table {
+  margin: 0 0 1.1rem;
+}
+.react-document__preview ul,
+.react-document__preview ol {
+  padding-left: 1.6rem;
+}
+.react-document__preview li + li {
+  margin-top: 0.3rem;
+}
+.react-document__preview a {
+  color: var(--accent-strong);
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.18em;
+}
+.react-document__preview blockquote {
+  margin-left: 0;
+  padding: 0.2rem 1rem;
+  border-left: 3px solid var(--accent);
+  color: var(--muted);
+}
+.react-document__preview code {
+  padding: 0.12em 0.35em;
+  border-radius: 0.3rem;
+  background: var(--canvas);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+}
+.react-document__preview pre {
+  overflow: auto;
+  padding: 1rem;
+  border-radius: 0.55rem;
+  background: #202a24;
+  color: #f4f4ee;
+}
+.react-document__preview pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+.react-document__preview .markdown-code-block {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: #202a24;
+}
+.react-document__preview .markdown-code-block__toolbar {
+  display: flex;
+  min-height: 2.7rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0.65rem 0.35rem 0.9rem;
+  border-bottom: 1px solid #ffffff24;
+  color: #d2d8cf;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.72rem;
+}
+.react-document__preview .markdown-code-block__copy {
+  min-height: 2rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid #ffffff38;
+  border-radius: 0.45rem;
+  background: #ffffff12;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+.react-document__preview .markdown-code-block pre {
+  margin: 0;
+  border-radius: 0;
+}
+.react-document__preview table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.react-document__preview th,
+.react-document__preview td {
+  min-width: 7rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.react-document__preview th {
+  background: var(--canvas);
+  font-weight: 700;
+}
+.react-document__preview hr {
+  height: 1px;
+  margin: 2rem 0;
+  border: 0;
+  background: var(--line);
+}
+
+.react-document__footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 0.2rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  overflow-wrap: anywhere;
+}
+
+.react-document__footer code {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.react-document button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 44rem) {
+  .react-document__article {
+    padding-right: 0.85rem;
+    padding-left: 0.85rem;
+  }
+  .react-document__header {
+    align-items: start;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+  .react-document__header dl {
+    gap: 1.2rem;
+  }
+  .react-document__controls {
+    align-items: start;
+    flex-direction: column;
+    padding: 0.85rem 0;
+  }
+  .react-document__actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .react-document__feedback {
+    align-items: start;
+    flex-direction: column;
+  }
+  .react-document__feedback-actions {
+    flex-wrap: wrap;
+  }
+  .react-document__preview {
+    border-radius: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-document__spinner {
+    animation-duration: 2s;
+  }
+  .react-document__save {
+    transition: none;
+  }
+}

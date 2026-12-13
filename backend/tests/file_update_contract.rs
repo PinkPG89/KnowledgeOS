@@ -13,7 +13,10 @@ use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 
-use knowledgeos_backend::{build_router, config::AppConfig};
+use knowledgeos_backend::config::AppConfig;
+
+#[path = "support/web.rs"]
+mod web;
 
 /// 입력받은 문자열 콘텐츠의 SHA-256 해시 체크섬을 계산하여 "sha256:<hex>" 형식의 문자열로 반환하는 헬퍼 함수입니다.
 fn content_hash(content: &str) -> String {
@@ -30,22 +33,28 @@ fn encoded_path(path: &str) -> String {
 }
 
 /// 테스트에 적합하도록 최대 파일 크기 제한을 적용한 가상 Axum HTTP 라우터 인스턴스를 빌드해 반환합니다.
-fn router(vault: &TempDir, max_bytes: u64) -> Router {
+async fn router(vault: &TempDir, max_bytes: u64) -> (Router, String) {
     let mut config = AppConfig::for_test(vault.path());
     config.max_markdown_bytes = max_bytes;
-    build_router(config).expect("test Vault should initialize")
+    web::editor_router(config).await
 }
 
 /// 가상의 HTTP PUT 요청을 생성하여 특정 경로의 파일 수정을 요청하고 응답 결과를 파싱하여 반환받는 비동기 헬퍼 함수입니다.
 ///
-/// * `router`: 테스트 대상 Axum 라우터 서비스 인스턴스
+/// * `session`: 테스트 라우터와 편집자 세션 쿠키
 /// * `path`: 수정하고자 하는 파일의 상대 경로
 /// * `payload`: 수정될 본문 내용 및 optimistic lock 검증을 위한 `base_hash`를 담은 JSON 구조체
-async fn update_request(router: Router, path: &str, payload: Value) -> (StatusCode, Value) {
+async fn update_request(
+    (app, cookie): (Router, String),
+    path: &str,
+    payload: Value,
+) -> (StatusCode, Value) {
     // 1. tower::ServiceExt::oneshot을 경유해 실제 TCP 연결 없이 메모리상에서 PUT 요청을 흘려보냅니다.
-    let response = router
+    let response = app
         .oneshot(
             Request::builder()
+                .header("cookie", cookie)
+                .header("origin", web::ORIGIN)
                 .method("PUT")
                 .uri(format!("/api/files/{}", encoded_path(path)))
                 .header("content-type", "application/json")
@@ -87,7 +96,7 @@ async fn updates_nested_unicode_markdown_and_returns_the_new_document() {
 
     // 4. 가상 HTTP PUT 요청을 보내 업데이트를 시도합니다.
     let (status, payload) = update_request(
-        router(&vault, 5 * 1024 * 1024),
+        router(&vault, 5 * 1024 * 1024).await,
         "프로젝트/지식 노트.md",
         json!({
             "content": "# 수정\n",
@@ -131,7 +140,7 @@ async fn stale_hash_returns_conflict_and_preserves_the_original() {
 
     // 2. 이미 만료된(stale) 이전 해시값("stale" 해시)을 base_hash로 조작해 PUT 요청을 전송해 봅니다.
     let (status, payload) = update_request(
-        router(&vault, 1024),
+        router(&vault, 1024).await,
         "note.md",
         json!({ "content": "replacement", "base_hash": content_hash("stale") }),
     )
@@ -221,7 +230,7 @@ async fn maps_update_validation_and_target_errors() {
     // 3. 각 실패 케이스별 응답 대응 유효성을 단언합니다.
     for (path, base_hash, expected_status, expected_code) in cases {
         let (status, payload) = update_request(
-            router(&vault, 1024),
+            router(&vault, 1024).await,
             path,
             json!({ "content": "replacement", "base_hash": base_hash }),
         )
@@ -244,7 +253,7 @@ async fn rejects_oversized_content_before_replacing_the_original() {
 
     // 9바이트짜리 대용량(?) 수정 요청을 최대 8바이트 제한 서버에 날려봅니다.
     let (status, payload) = update_request(
-        router(&vault, 8),
+        router(&vault, 8).await,
         "note.md",
         json!({ "content": "123456789", "base_hash": content_hash("current") }),
     )
@@ -271,7 +280,7 @@ async fn concurrent_updates_with_one_base_hash_allow_only_one_success() {
         .expect("original Markdown should be written");
 
     // 2. 동시 비동기 처리를 테스트하기 위해 라우터와 최초 원본 해시값을 준비합니다.
-    let router = router(&vault, 1024);
+    let router = router(&vault, 1024).await;
     let base_hash = content_hash("original");
 
     // 3. tokio::join! 매크로에 비동기 태스크 2개를 묶어 공급해 동시에 비동기 IO 연산을 경유하도록 실행합니다.
@@ -329,7 +338,7 @@ async fn rejects_descendant_symlinks_without_leaking_absolute_paths() {
 
     // 4. 해당 심볼릭 링크 파일을 타겟으로 수정 PUT 요청을 날립니다.
     let (status, payload) = update_request(
-        router(&vault, 1024),
+        router(&vault, 1024).await,
         "linked.md",
         json!({ "content": "replacement", "base_hash": content_hash("secret") }),
     )

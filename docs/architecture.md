@@ -1,7 +1,7 @@
 # Architecture
 
 - 상태: Accepted
-- 최종 갱신: 2026-07-12
+- 최종 갱신: 2026-12-11
 
 ## 결론
 
@@ -53,17 +53,9 @@ knowledge/
 
 파일명, 경로, 본문, frontmatter가 실제 상태입니다.
 
-### 2. DB는 캐시
+### 2. 검색 인덱스와 영속 상태
 
-SQLite를 쓰더라도 용도는 제한합니다.
-
-- 검색 캐시
-- backlink 캐시
-- tag 캐시
-- 최근 파일 목록
-- UI preference
-
-DB를 삭제해도 `knowledge/`만 있으면 전체 상태를 복구할 수 있어야 합니다.
+Markdown FTS5 인덱스는 원본에서 다시 만들 수 있습니다. Vault 식별자, 키 수명주기와 작업 이력은 별도의 영속 상태로 관리합니다. 호스팅 설계에서 PostgreSQL은 Knowledge Object의 revision, 권한, 기기 동기화 상태를 맡습니다. [디렉터리와 상태 파일](directory-structure.md#서버-상태와-설정) · [호스팅 설계](hosting-redesign.md#서버와-저장소-경계)
 
 ### 3. 인덱스는 재생성 가능
 
@@ -114,7 +106,7 @@ Application state 위치는 `KNOWLEDGEOS_STATE_ROOT`로 Vault와 별도 지정�
 
 Frontend 결정 상태:
 
-- Vue 3, TypeScript, Pinia: Accepted
+- 제품 PWA는 React와 TypeScript를 사용합니다. Vue와 Pinia는 전환 비교 테스트에 사용합니다.
 - PWA: Accepted
 - CodeMirror 6: Provisional, B06 구현 완료 및 iPhone/Android 실기기 검증 대기
 - CSS custom properties와 component-scoped CSS: Accepted for B01–B02
@@ -158,12 +150,12 @@ Frontend 결정 상태:
 
 - `knowledge/`: legacy Markdown와 Portable Knowledge Object의 원본입니다. Secure Vault의
   보호된 원본은 broker가 관리하는 별도 storage boundary를 사용합니다.
-- `.knowledgeos/`: 설정, 캐시, lock, index를 둡니다.
+- `.knowledgeos/`: Markdown 인덱스, 활성 Vault 식별자, 키 메타데이터와 관련 lock을 둡니다.
 - Vault Git repository: version history와 감사 로그입니다.
 - 별도 bare repository 또는 offsite storage: 장치 장애 복구용 복제본입니다.
 - Browser IndexedDB: 저장 전 editor draft를 복구하기 위한 임시 projection입니다.
 
-`knowledge/`와 `.knowledgeos/`는 의존 방향이 반대입니다. `.knowledgeos/`는 `knowledge/`에서 재생성할 수 있지만, `knowledge/`는 `.knowledgeos/`에 의존하면 안 됩니다.
+Portable Markdown 파일은 인덱스 없이 열 수 있습니다. 키 수명주기와 작업 이력을 복구하려면 Vault 식별자와 키 메타데이터도 보존해야 합니다. [서버 상태와 설정](directory-structure.md#서버-상태와-설정)
 
 Browser IndexedDB draft도 source of truth가 아니며 browser profile이나 origin이 바뀌면 사라질 수 있습니다. Draft는 path와 server base hash를 함께 저장하고 hash 불일치 시 자동 적용하지 않습니다.
 
@@ -175,12 +167,12 @@ MVP는 process 하나당 하나의 활성 Vault를 사용합니다. `KNOWLEDGEOS
 
 ```text
 PWA editor
-  ↓ PUT /files/{path}
-Backend validates path
+  ↓ PUT /api/files/{path}
+Backend checks session, path scope and base hash
   ↓
 Write markdown file
   ↓
-Invalidate/rebuild index
+Update the Markdown search projection
   ↓
 Optional Git version snapshot
 ```
@@ -192,9 +184,7 @@ Optional Git version snapshot
 ```text
 AI writes knowledge/*.md
   ↓
-Filesystem watcher detects change
-  ↓
-Invalidate/rebuild index
+Reconcile on backend startup
   ↓
 UI reflects updated file
   ↓

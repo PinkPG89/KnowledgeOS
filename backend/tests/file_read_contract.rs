@@ -11,7 +11,10 @@ use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 
-use knowledgeos_backend::{build_router, config::AppConfig};
+use knowledgeos_backend::config::AppConfig;
+
+#[path = "support/web.rs"]
+mod web;
 
 /// 경로의 각 세그먼트(폴더명, 파일명 등)를 개별적으로 퍼센트 인코딩(Percent Encoding)한 뒤 다시 연결합니다.
 ///
@@ -37,12 +40,14 @@ async fn request(vault: &TempDir, path: &str, max_bytes: u64) -> (StatusCode, Va
     config.max_markdown_bytes = max_bytes;
 
     // 2. build_router를 통해 HTTP 라우터를 구동 준비 상태로 빌드합니다.
-    let response = build_router(config)
-        .expect("test Vault should initialize")
+    let (app, cookie) = web::editor_router(config).await;
+    let response = app
         // 3. tower::ServiceExt::oneshot을 사용해 실제 TCP 포트를 열지 않고,
         //    가상의 HTTP GET 요청을 라우터에 주입하여 단발성으로 처리한 후 결과를 받습니다.
         .oneshot(
             Request::builder()
+                .header("cookie", cookie)
+                .header("origin", web::ORIGIN)
                 .uri(format!("/api/files/{}", encoded_path(path)))
                 .body(Body::empty())
                 .expect("test request should be valid"),

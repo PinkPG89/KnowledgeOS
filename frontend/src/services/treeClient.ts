@@ -1,3 +1,10 @@
+/**
+ * [Lazy Tree API HTTP Client Service]
+ * 
+ * 백엔드의 디렉토리 트리 탐색 API(`/api/tree?path=...`)를 호출하여
+ * 파일 시스템 목록(Lazy Tree Listing)을 수집하고 데이터를 검증하는 모듈입니다.
+ */
+
 import type { TreeListing, TreeNode, TreeNodeKind } from '@/models/tree'
 import {
   directParentPath,
@@ -8,10 +15,12 @@ import {
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
+/** 트리 조회 클라이언트 인터페이스 */
 export interface TreeClient {
   listDirectory(path: string): Promise<TreeListing>
 }
 
+/** 트리 클라이언트 커스텀 에러 클래스 */
 export class TreeClientError extends Error {
   constructor(
     readonly code: string,
@@ -23,11 +32,13 @@ export class TreeClientError extends Error {
   }
 }
 
+/** HTTP 기반 트리 클라이언트 구현체 */
 export class HttpTreeClient implements TreeClient {
   constructor(
     private readonly fetcher: Fetcher = (...arguments_) => globalThis.fetch(...arguments_),
   ) {}
 
+  /** 지정된 디렉토리 경로의 하위 파일 및 폴더 목록 조회 (GET /api/tree?path=...) */
   async listDirectory(path: string): Promise<TreeListing> {
     const url = new URL('/api/tree', globalThis.location.origin)
     if (path) url.searchParams.set('path', path)
@@ -48,8 +59,10 @@ export class HttpTreeClient implements TreeClient {
   }
 }
 
+/** 기본 전역 TreeClient 싱글톤 인스턴스 */
 export const treeClient: TreeClient = new HttpTreeClient()
 
+/** JSON 응답 안전 파싱 */
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json()
@@ -62,6 +75,7 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** API 에러 응답 객체 파싱 */
 function parseApiError(status: number, body: unknown): TreeClientError {
   if (!isRecord(body) || !isRecord(body.error)) {
     return new TreeClientError('http_error', 'Tree API 요청이 실패했습니다.', status)
@@ -73,6 +87,7 @@ function parseApiError(status: number, body: unknown): TreeClientError {
   return new TreeClientError(code, message, status)
 }
 
+/** 디렉토리 목록 응답 객체 파싱 및 구조 검증 */
 function parseTreeListing(body: unknown, requestedPath: string): TreeListing {
   if (!isRecord(body) || typeof body.path !== 'string' || !Array.isArray(body.entries)) {
     throw invalidResponse()
@@ -87,6 +102,7 @@ function parseTreeListing(body: unknown, requestedPath: string): TreeListing {
   }
 }
 
+/** 개별 트리 노드(파일/폴더) 데이터 구조 파싱 및 검증 */
 function parseTreeNode(value: unknown, parentPath: string): TreeNode {
   if (
     !isRecord(value) ||
@@ -153,3 +169,4 @@ function invalidResponse(): TreeClientError {
     null,
   )
 }
+

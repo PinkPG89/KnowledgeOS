@@ -1,3 +1,8 @@
+<!--
+  [Responsive Workspace Shell Component]
+  KnowledgeOS의 전체 레이아웃 구성을 담당하는 메인 반응형 셸입니다.
+  헤더(네트워크 상태, 사이드바 토글 버튼), 좌측 사이드바(파일 트리/검색 패널), 메인 문서 영역을 결합합니다.
+-->
 <script setup lang="ts">
 import NetworkStatus from '@/components/NetworkStatus.vue'
 import MarkdownDocumentPane from '@/components/editor/MarkdownDocumentPane.vue'
@@ -8,6 +13,7 @@ import { useDocumentStore } from '@/stores/document'
 import { getBrowserStorage } from '@/utils/browserStorage'
 
 const layout = useResponsiveLayout()
+
 const documentState = useDocumentStore()
 const emit = defineEmits<{ documentCreated: [path: string]; openFile: [path: string] }>()
 

@@ -10,7 +10,10 @@ use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 
-use knowledgeos_backend::{build_router, config::AppConfig};
+use knowledgeos_backend::config::AppConfig;
+
+#[path = "support/web.rs"]
+mod web;
 
 /// JSON 형식의 Value를 입력받아 직렬화한 후, `raw_request`를 통해 파일 생성 API를 호출하는 헬퍼 함수입니다.
 async fn create_request(vault: &TempDir, payload: Value, max_bytes: u64) -> (StatusCode, Value) {
@@ -33,12 +36,14 @@ async fn raw_request(vault: &TempDir, body: Vec<u8>, max_bytes: u64) -> (StatusC
     config.max_markdown_bytes = max_bytes;
 
     // 2. HTTP 라우터를 구동 준비 상태로 빌드합니다.
-    let response = build_router(config)
-        .expect("test Vault should initialize")
+    let (app, cookie) = web::editor_router(config).await;
+    let response = app
         // 3. tower::ServiceExt::oneshot을 사용해 실제 포트를 할당하지 않고,
         //    가상의 HTTP POST /api/files 요청을 라우터에 주입하여 실행합니다.
         .oneshot(
             Request::builder()
+                .header("cookie", cookie)
+                .header("origin", web::ORIGIN)
                 .method("POST")
                 .uri("/api/files")
                 .header("content-type", "application/json")

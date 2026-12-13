@@ -40,6 +40,8 @@ pub enum AppError {
         "non-loopback bind addresses require HTTPS or an explicit loopback HTTP trusted origin"
     )]
     InsecureTrustedOrigin,
+    #[error("KNOWLEDGEOS_WEB_ACCOUNTS_FILE could not be read or contains invalid accounts")]
+    InvalidWebAccounts,
 
     /// 실행 파일에 지원하지 않는 command 또는 추가 인자가 전달됐습니다.
     #[error("unsupported KnowledgeOS command")]

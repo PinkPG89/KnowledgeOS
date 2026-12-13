@@ -1,3 +1,8 @@
+<!--
+  [Lazy Loading File Tree Panel Component]
+  사이드바 파일 트리 패널 컴포넌트입니다.
+  지연 로딩(Lazy loading), 디렉토리 토글, ARIA 접근성 키보드 조작 및 인라인 신규 파일 생성 UI를 담당합니다.
+-->
 <script setup lang="ts">
 import {
   computed,
@@ -7,6 +12,7 @@ import {
   type ComponentPublicInstance,
   type CSSProperties,
 } from 'vue'
+
 
 import type { TreeDirectoryState } from '@/models/tree'
 import {

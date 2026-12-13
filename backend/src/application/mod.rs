@@ -35,3 +35,6 @@ pub mod local_provisioning_token;
 
 /// 검색 근거에 scope와 민감정보 policy를 적용해 context를 조립합니다.
 pub mod retrieval_service;
+
+/// 웹 계정, Markdown 경로 권한과 브라우저 세션을 관리합니다.
+pub mod web_access;

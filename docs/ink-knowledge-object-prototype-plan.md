@@ -8,9 +8,10 @@
 
 ## 결론
 
-KnowledgeOS는 범용 필기 앱을 새로 만들지 않는다. Android의 검증된 low-latency ink
-runtime을 capture/render adapter로 사용하고, KnowledgeOS는 원본 stroke, 음성 timeline,
-공간 evidence, AI provenance와 승인 기반 실행을 하나의 Knowledge Object로 관리한다.
+KnowledgeOS는 삼성 노트 수준의 일상 필기 경험을 제품 목표로 둔다. 이 프로토타입에서는
+Android의 low-latency ink runtime으로 필기를 수집하고, 원본 stroke, 음성 timeline,
+공간 evidence, AI provenance를 하나의 Knowledge Object로 연결한다. 전체 제품의 품질 기준은
+[제품 재설계](product-redesign.md#품질-검증)를 따른다.
 
 첫 제품 검증 흐름은 다음으로 제한한다.
 
@@ -25,9 +26,8 @@ S펜으로 아키텍처 작성 + 선택적 음성 설명
   → 사용자 승인 후 durable artifact로 채택
 ```
 
-브러시 marketplace, 종이 template, PDF planner와 필기 인식 엔진 자체 개발은 이
-prototype의 목표가 아니다. 차별점은 필기감이 아니라 `생각 → 근거 기반 검토 → 결정 →
-실행 이력`의 연결이다.
+첫 프로토타입은 한 장의 필기에서 `생각 → 근거 기반 검토 → 결정 → 실행 이력`을 연결하고
+Galaxy Tab에서 필기 반응과 저장 복구를 측정한다.
 
 ## 검증할 제품 가설
 
@@ -38,7 +38,7 @@ prototype의 목표가 아니다. 차별점은 필기감이 아니라 `생각 �
    반복 사용 가치가 생긴다.
 4. 원본 전체가 아니라 선택된 영역만 local render해 AI에 전달하면 privacy와 context
    효율을 함께 개선할 수 있다.
-5. native Android capture와 현재 Rust object core·Vue desktop workspace를 결합해도
+5. native Android capture와 Rust object core·React desktop workspace를 결합해도
    두 번째 독립 제품을 만들지 않고 유지할 수 있다.
 
 ## 범위

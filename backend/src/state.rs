@@ -1,5 +1,5 @@
 use crate::{
-    application::indexed_markdown_writer::IndexedMarkdownWriter,
+    application::{indexed_markdown_writer::IndexedMarkdownWriter, web_access::WebSessions},
     config::AppConfig,
     infrastructure::{
         index_sync::SearchIndexSynchronizer,
@@ -22,6 +22,7 @@ use crate::{
 /// `#[derive(Clone, Debug)]` 매크로는 이 공유 상태 구조체가 안전하게 복제(Clone)되고 포맷 출력(Debug)될 수 있음을 증명합니다.
 #[derive(Clone, Debug)]
 pub struct AppState {
+    pub(crate) web_sessions: WebSessions,
     /// 검증 완료된 읽기 전용 전역 설정 정보
     pub config: AppConfig,
     /// 물리적 파일 시스템의 경계와 보안 격리를 관리하는 Vault 리소스를 저장
@@ -129,6 +130,7 @@ impl AppState {
         );
 
         Ok(Self {
+            web_sessions: WebSessions::default(),
             config,
             vault,
             markdown_reader,

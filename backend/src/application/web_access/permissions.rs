@@ -1,0 +1,76 @@
+use serde::{Deserialize, Serialize};
+
+use crate::domain::path::{CanonicalPath, MarkdownPath};
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    Reader,
+    Editor,
+}
+
+#[derive(Clone)]
+pub(crate) struct WebAccess {
+    pub(crate) id: String,
+    pub(crate) role: Role,
+    pub(crate) root: Option<CanonicalPath>,
+}
+
+pub(crate) enum DirectoryAccess<'a> {
+    List,
+    /// The next segment of the configured path can be shown without reading the filesystem.
+    ShowChild(&'a str),
+    Denied,
+}
+
+pub(crate) struct AccessDenied;
+
+impl WebAccess {
+    pub(crate) fn can_edit(&self) -> bool {
+        matches!(self.role, Role::Editor)
+    }
+
+    pub(crate) fn includes_file(&self, path: &MarkdownPath) -> bool {
+        self.root.as_ref().is_none_or(|root| {
+            path.as_canonical() != root && suffix_in(path.as_canonical(), root).is_some()
+        })
+    }
+
+    pub(crate) fn directory_access(&self, path: Option<&CanonicalPath>) -> DirectoryAccess<'_> {
+        let Some(root) = &self.root else {
+            return DirectoryAccess::List;
+        };
+        let remainder = match path {
+            Some(path) if suffix_in(path, root).is_some() => return DirectoryAccess::List,
+            Some(path) => suffix_in(root, path),
+            None => Some(root.as_str()),
+        };
+        remainder.map_or(DirectoryAccess::Denied, |path| {
+            DirectoryAccess::ShowChild(path.split_once('/').map_or(path, |(first, _)| first))
+        })
+    }
+
+    /// Intersect the requested prefix with the account scope. The index receives the account root
+    /// independently so an ancestor prefix never broadens the rows that can be returned.
+    pub(crate) fn search_root(
+        &self,
+        prefix: Option<&CanonicalPath>,
+    ) -> Result<Option<&CanonicalPath>, AccessDenied> {
+        let root = self.root.as_ref();
+        if root.zip(prefix).is_some_and(|(root, prefix)| {
+            suffix_in(prefix, root).is_none() && suffix_in(root, prefix).is_none()
+        }) {
+            return Err(AccessDenied);
+        }
+        Ok(root)
+    }
+}
+
+fn suffix_in<'a>(path: &'a CanonicalPath, root: &CanonicalPath) -> Option<&'a str> {
+    let suffix = path.as_str().strip_prefix(root.as_str())?;
+    if suffix.is_empty() {
+        Some(suffix)
+    } else {
+        suffix.strip_prefix('/')
+    }
+}

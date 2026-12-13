@@ -1,6 +1,6 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
-use crate::error::AppError;
+use crate::{application::web_access::WebAccounts, error::AppError};
 
 /// 애플리케이션 시작 시 최초에 한 번 로드하고 검증을 거친 전역 설정 정보 구조체입니다.
 ///
@@ -18,14 +18,15 @@ pub struct AppConfig {
     pub bind_address: SocketAddr,
     /// 마크다운 문서들이 보관되는 단일 활성 Vault의 설정 경로
     pub knowledge_root: PathBuf,
-    /// 검색 index 등 재생성 가능한 application state를 저장하는 Vault 외부 경로
+    /// 검색 인덱스와 Vault 식별자, 키 작업 이력을 저장하는 Vault 외부 경로
     pub state_root: PathBuf,
     /// 로깅 시스템(`tracing`)에서 적용할 로그 범위와 필터 옵션
     pub log_filter: String,
     /// API가 한 번에 읽을 수 있는 Markdown file의 최대 byte 수
     pub max_markdown_bytes: u64,
-    /// Native session exchange에서 허용할 exact browser origin입니다.
+    /// 웹 세션과 Native 세션에 사용하는 브라우저 origin입니다.
     pub trusted_origin: String,
+    pub web_accounts: WebAccounts,
 }
 
 impl AppConfig {
@@ -77,6 +78,16 @@ impl AppConfig {
             Err(env::VarError::NotUnicode(_)) => return Err(AppError::InvalidTrustedOrigin),
         };
         validate_trusted_origin_for_bind(bind_address, &trusted_origin)?;
+        let web_accounts = if let Some(path) = env::var_os("KNOWLEDGEOS_WEB_ACCOUNTS_FILE") {
+            let source = std::fs::read(path).map_err(|_| AppError::InvalidWebAccounts)?;
+            if !trusted_origin.starts_with("https://") && !is_loopback_http_origin(&trusted_origin)
+            {
+                return Err(AppError::InsecureTrustedOrigin);
+            }
+            WebAccounts::from_json(&source).map_err(|_| AppError::InvalidWebAccounts)?
+        } else {
+            WebAccounts::default()
+        };
 
         // 생성된 값을 가진 설정 구조체를 감싸서 반환(Ok)합니다.
         Ok(Self {
@@ -88,6 +99,7 @@ impl AppConfig {
                 .unwrap_or_else(|_| Self::DEFAULT_LOG_FILTER.to_owned()),
             max_markdown_bytes,
             trusted_origin,
+            web_accounts,
         })
     }
 
@@ -109,6 +121,7 @@ impl AppConfig {
             log_filter: Self::DEFAULT_LOG_FILTER.to_owned(),
             max_markdown_bytes: Self::DEFAULT_MAX_MARKDOWN_BYTES,
             trusted_origin: "http://127.0.0.1:3000".to_owned(),
+            web_accounts: WebAccounts::default(),
         }
     }
 

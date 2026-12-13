@@ -1,3 +1,8 @@
+<!--
+  [Markdown Document Pane Component]
+  선택된 마크다운 문서의 에디터/프리뷰 패널 영역입니다.
+  문서 로드/저장/충돌 상태 표시, 탭(편집/미리보기) 전환, 초안(Draft) 복구 알림 툴바를 제공합니다.
+-->
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
@@ -8,6 +13,7 @@ const MarkdownEditorSpike = defineAsyncComponent(
   () => import('@/components/editor/MarkdownEditorSpike.vue'),
 )
 const documentState = useDocumentStore()
+
 const compositionActive = ref(false)
 const documentMode = ref<'edit' | 'preview'>('preview')
 

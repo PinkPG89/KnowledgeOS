@@ -1,8 +1,7 @@
 # API Draft
 
 - 상태: Draft
-- 구현 상태: `/api/health`, `GET·PUT /api/files/{*path}`, `POST /api/files` Implemented, 나머지는 Planned
-- 최종 갱신: 2026-07-19
+- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정, Tree, Search
 
 ## 원칙
 
@@ -17,6 +16,16 @@ API는 UI를 위한 얇은 파일 시스템 래퍼입니다. 원본 상태는 AP
 금지: ../../etc/passwd
 금지: /absolute/path/file.md
 ```
+
+## 웹 세션과 Markdown 권한
+
+- `POST /api/web/session`은 JSON `{"id":"editor","token":"<로그인 키>"}`를 받는다. 성공 시 계정 `id`, `role`, `root`와 HttpOnly, SameSite=Strict 쿠키를 반환한다. HTTPS에서는 Secure와 `__Host-` 접두사를 적용한다. 세션은 발급 후 8시간 유효하다.
+- `GET /api/web/session`은 현재 계정 정보를 반환한다. `DELETE /api/web/session`은 세션을 폐기하고 쿠키를 만료시킨다.
+- `/api/files`, `/api/files/{*path}`, `/api/tree`, `/api/search`는 웹 세션이 필요하다. `reader`는 계정의 `root` 아래를 조회·검색하고 `editor`는 같은 범위에서 생성·수정할 수 있다. Tree는 루트에서 허용 폴더에 이르는 경로를 표시한다. 범위 제한 계정의 검색 결과는 허용 경로를 기준으로 정렬한다.
+- 로그인·로그아웃·파일 생성·수정 요청은 설정한 브라우저 origin과 정확히 일치하는 `Origin`을 요구한다. React가 보내는 `X-KnowledgeOS-Account`는 현재 세션과 일치해야 한다.
+- 인증이 없거나 만료되면 `401 web_login_required`, 권한 또는 origin 검증이 실패하면 `403 web_access_denied`를 반환한다. 웹 세션과 보호된 Markdown 응답은 `Cache-Control: no-store`를 사용한다.
+
+[로컬 계정 구성 및 재현](development.md#로컬-실행)
 
 ## Endpoints
 

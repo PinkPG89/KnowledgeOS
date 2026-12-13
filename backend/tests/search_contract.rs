@@ -10,17 +10,22 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use knowledgeos_backend::{build_router, config::AppConfig};
+use knowledgeos_backend::config::AppConfig;
+
+#[path = "support/web.rs"]
+mod web;
 
 fn encode(value: &str) -> String {
     utf8_percent_encode(value, NON_ALPHANUMERIC).to_string()
 }
 
 async fn request(config: AppConfig, query: &str) -> (StatusCode, Value) {
-    let response = build_router(config)
-        .expect("test Vault should initialize")
+    let (app, cookie) = web::editor_router(config).await;
+    let response = app
         .oneshot(
             Request::builder()
+                .header("cookie", cookie)
+                .header("origin", web::ORIGIN)
                 .uri(format!("/api/search?{query}"))
                 .body(Body::empty())
                 .expect("test request should be valid"),

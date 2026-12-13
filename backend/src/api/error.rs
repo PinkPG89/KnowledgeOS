@@ -311,6 +311,42 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn invalid_web_login() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_web_login",
+            "Invalid web login request",
+            None,
+        )
+    }
+
+    pub(crate) fn web_login_required() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "web_login_required",
+            "Sign in to KnowledgeOS",
+            None,
+        )
+    }
+
+    pub(crate) fn web_access_denied() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "web_access_denied",
+            "Access to this resource is denied",
+            None,
+        )
+    }
+
+    pub(crate) fn web_session_capacity() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "web_session_capacity",
+            "Web session capacity is exhausted",
+            None,
+        )
+    }
+
     #[must_use]
     pub fn native_origin_not_allowed() -> Self {
         Self::new(

@@ -1,3 +1,8 @@
+<!--
+  [Inline Document Create Form Component]
+  트리 내부 인라인 위치에서 신규 마크다운 파일(.md) 경로를 입력받아
+  생성 요청(createFile API)을 전송하는 양식 컴포넌트입니다.
+-->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
@@ -7,6 +12,7 @@ import {
   type MarkdownCreateClient,
 } from '@/services/markdownClient'
 import { isMarkdownPath } from '@/utils/canonicalPath'
+
 
 const props = defineProps<{
   client?: MarkdownCreateClient

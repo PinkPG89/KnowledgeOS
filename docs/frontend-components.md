@@ -1,7 +1,16 @@
 # Frontend Components
 
 - 상태: Accepted
-- 최종 갱신: 2026-07-22
+- 최종 갱신: 2026-12-11
+
+제품 진입점은 [`frontend/src/react/main.tsx`](../frontend/src/react/main.tsx)입니다. React 화면은 `/files/…` 딥링크, Axum 파일·트리·검색 API와 계정별 IndexedDB 초안을 사용합니다. Vue 소스와 테스트는 전환 결과를 비교하는 데 사용합니다. [호환성 검증](hosting-redesign.md#브라우저-ui-전환)
+
+| 디렉터리 | 현재 화면과 역할 |
+| --- | --- |
+| [`workspace/`](../frontend/src/react/workspace/) | `WebWorkspace`에서 로그인 상태에 맞는 화면을 열고, `Workspace`에서 데스크톱·모바일 배치와 문서 이동, 미저장 이탈을 처리합니다. `PwaNotice`는 오프라인과 업데이트를 안내합니다. |
+| [`session/`](../frontend/src/react/session/) | `useWebSession`이 세션 확인과 로그인·로그아웃, 탭 간 상태 갱신, 계정에 묶인 API 요청을 관리합니다. |
+| [`navigation/`](../frontend/src/react/navigation/) | `Navigation`이 파일과 검색 탭을 연결합니다. `useNavigationTree`와 `useNavigationSearch`가 요청과 상태를 관리하고, `FileTreePanel`과 `SearchPanel`이 각각의 화면을 표시합니다. 탭을 바꿔도 펼친 폴더와 검색 상태가 보존됩니다. |
+| [`document/`](../frontend/src/react/document/) | `DocumentPane`은 편집·미리보기 UI를 연결합니다. `useCodeMirrorEditor`는 편집기 인스턴스와 입력 조합을, `useDocumentWorkflow`는 문서 조회, hash 기반 저장, 충돌과 계정별 브라우저 초안 복구를 관리합니다. |
 
 ## 결론
 
@@ -11,7 +20,9 @@ KnowledgeOS의 frontend는 모바일 우선 파일 작업공간입니다. 첫 �
 
 목표 사용자는 짧은 모바일 캡처와 긴 PC 편집을 모두 수행합니다. 따라서 UI는 노트앱처럼 가볍게 열리고, 코드 에디터처럼 경로와 변경 상태를 명확히 보여줘야 합니다.
 
-## 화면 구조
+## 후속 화면 설계
+
+`InspectorPanel`, CommandPalette 등 후속 기능을 포함한 화면 구상입니다.
 
 ```text
 AppShell

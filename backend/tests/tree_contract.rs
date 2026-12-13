@@ -11,7 +11,10 @@ use tempfile::TempDir;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 
-use knowledgeos_backend::{build_router, config::AppConfig};
+use knowledgeos_backend::config::AppConfig;
+
+#[path = "support/web.rs"]
+mod web;
 
 fn encoded_query_path(path: &str) -> String {
     utf8_percent_encode(path, NON_ALPHANUMERIC).to_string()
@@ -22,10 +25,12 @@ async fn request(vault: &TempDir, path: Option<&str>) -> (StatusCode, Value) {
         || "/api/tree".to_owned(),
         |path| format!("/api/tree?path={}", encoded_query_path(path)),
     );
-    let response = build_router(AppConfig::for_test(vault.path()))
-        .expect("test Vault should initialize")
+    let (app, cookie) = web::editor_router(AppConfig::for_test(vault.path())).await;
+    let response = app
         .oneshot(
             Request::builder()
+                .header("cookie", cookie)
+                .header("origin", web::ORIGIN)
                 .uri(uri)
                 .body(Body::empty())
                 .expect("test request should be valid"),

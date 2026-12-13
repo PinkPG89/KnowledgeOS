@@ -355,8 +355,8 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 
 ### 결정
 
-- KnowledgeOS는 범용 S펜 필기 앱 기능 parity가 아니라 architecture sketch를 근거 기반
-  검토·결정·실행으로 연결하는 workflow를 검증한다.
+- 첫 프로토타입은 architecture sketch를 근거 기반 검토·결정·실행으로 연결한다. 장기 필기
+  품질과 일상 사용 기준은 [제품 재설계](product-redesign.md#품질-검증)를 따른다.
 - Android capture는 Jetpack Ink stable API를 사용하는 native feature로 구현하고 기존 PWA는
   object 탐색, 검색, Markdown 편집과 AI review에 유지한다.
 - 장기 원본은 Android runtime serialization 자체가 아니라 KnowledgeOS가 versioning하는
@@ -405,3 +405,10 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 
 상세 contract와 단계별 gate는
 [Ink Knowledge Object 최소 수직 프로토타입](ink-knowledge-object-prototype-plan.md)을 따른다.
+
+## ADR-011: 단일 Axum 백엔드와 PostgreSQL을 사용한다
+
+- 상태: 채택 (2026-12-10), 구현 전
+- 기존 KnowledgeOS 백엔드 하나에서 Markdown API와 Ink·Voice Object API를 제공한다. Baalda와 SilverBullet은 제품 배포 대상에서 제외한다.
+- PostgreSQL을 노트 revision, 권한과 기기 동기화에 필요한 상태를 관리하는 제품 DB로 채택한다. Markdown과 Knowledge Object의 원본 파일 보존은 [ADR-008](#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)을 따른다.
+- Markdown과 Object의 인증·저장 경로를 한 서버에서 운영한다. PostgreSQL과 파일에 걸친 쓰기 실패, 재시도와 복구의 일관성은 상세 설계에서 정의하고 검증한다. [호스팅 재설계](hosting-redesign.md#서버와-저장소-경계)

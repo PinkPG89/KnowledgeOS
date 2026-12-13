@@ -14,7 +14,7 @@ use crate::{
     state::AppState,
 };
 
-use super::error::ApiError;
+use super::{error::ApiError, web_session::AuthenticatedWebRequest};
 
 /// RFC3339 표준 규격에 밀리초 및 UTC 타임존('Z') 정보를 정밀 기입하도록 설계된 날짜 문자열 포맷팅 정보 상수입니다.
 const RFC3339_MILLISECONDS: &[FormatItem<'static>] =
@@ -28,46 +28,86 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/{*path}", get(read_file).put(update_file))
 }
 
+/// 마크다운 문서 신규 생성을 위한 HTTP 요청 본문 구조체입니다.
 #[derive(Debug, Deserialize)]
 struct CreateFileRequest {
+    /// 새로 생성할 마크다운 파일의 가상 상대 경로 (예: `projects/new-note.md`)
     path: String,
+    /// 파일에 저장될 텍스트 내용
     content: String,
 }
 
+/// 마크다운 문서 내용 수정을 위한 HTTP 요청 본문 구조체입니다.
 #[derive(Debug, Deserialize)]
 struct UpdateFileRequest {
+    /// 수정하여 기록할 새로운 텍스트 내용
     content: String,
+    /// 낙관적 동시성 제어(OCC)를 위해 클라이언트가 최종 확인했던 문서의 SHA-256 해시값 (예: "sha256:...")
     base_hash: String,
 }
 
-pub(crate) async fn create_file(
+/// 마크다운 파일을 신규 생성하는 비동기 HTTP POST 핸들러입니다.
+///
+/// ## 비동기 입출력 스레드 격리 (`tokio::task::spawn_blocking`)
+/// 파일 생성 작업 또한 동기식 파일 쓰기 및 디스크 동기화(`fsync`) 작업을 포함하는 블로킹 작업이므로,
+/// Axum의 경량 비동기 스레드를 보호하기 위해 별도 스레드 풀로 작업을 격리해 실행합니다.
+pub(super) async fn create_file(
+    AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
     body: Body,
 ) -> Result<(StatusCode, Json<FileResponse>), ApiError> {
+    if !access.can_edit() {
+        return Err(ApiError::web_access_denied());
+    }
     let maximum = state.config.max_markdown_bytes;
+    // 1. 요청 크기 제한을 적용하여 JSON 요청 바디를 역직렬화합니다.
     let request: CreateFileRequest = parse_json_body(body, maximum).await?;
+    // 2. 도메인 정책 규칙에 맞게 가상 상대 마크다운 경로를 파싱 및 검증합니다.
     let path = MarkdownPath::parse(&request.path)?;
+    if !access.includes_file(&path) {
+        return Err(ApiError::web_access_denied());
+    }
     let writer = state.markdown_writer.clone();
+
+    // 3. 파일 생성 작업을 블로킹 전용 스레드에서 배타적/안전하게 실행합니다.
     let document = tokio::task::spawn_blocking(move || writer.create(&path, request.content))
         .await
         .map_err(|error| ApiError::task_failure(&error))?
         .map_err(ApiError::from_write)?;
 
+    // 4. 성공 시 HTTP 201 Created 코드와 함께 생성된 문서 정보 구조체를 JSON으로 반환합니다.
     Ok((StatusCode::CREATED, Json(FileResponse::try_from(document)?)))
 }
 
+/// 기존 마크다운 파일의 내용을 수정하는 비동기 HTTP PUT 핸들러입니다.
+///
+/// ## 낙관적 동시성 제어 (Optimistic Concurrency Control, OCC)
+/// 클라이언트가 보낸 `base_hash`와 디스크 상의 최신 문서 해시를 비교하여,
+/// 다른 편집자의 최근 작업 내용을 실수로 덮어쓰는 동시성 충돌을 사전에 방지합니다.
 async fn update_file(
+    AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
     Path(raw_path): Path<String>,
     body: Body,
 ) -> Result<Json<FileResponse>, ApiError> {
+    if !access.can_edit() {
+        return Err(ApiError::web_access_denied());
+    }
     let maximum = state.config.max_markdown_bytes;
+    // 1. 요청 크기 제한을 적용하여 JSON 요청 바디를 역직렬화합니다.
     let request: UpdateFileRequest = parse_json_body(body, maximum).await?;
+    // 2. 가상 상대 마크다운 경로를 파싱 및 검증합니다.
     let path = MarkdownPath::parse(&raw_path)?;
+    if !access.includes_file(&path) {
+        return Err(ApiError::web_access_denied());
+    }
+    // 3. 제시된 base_hash가 유효한 SHA-256 형태인지 정규식 성격의 패턴 매칭으로 검사합니다.
     if !is_valid_sha256_hash(&request.base_hash) {
         return Err(ApiError::invalid_base_hash());
     }
     let writer = state.markdown_writer.clone();
+
+    // 4. 원자적 파일 교체(임시 파일 쓰기 후 rename) 작업을 블로킹 전용 스레드에서 실행합니다.
     let document = tokio::task::spawn_blocking(move || {
         writer.update(&path, request.content, &request.base_hash)
     })
@@ -75,9 +115,15 @@ async fn update_file(
     .map_err(|error| ApiError::task_failure(&error))?
     .map_err(ApiError::from_update)?;
 
+    // 5. 성공 시 수정된 최신 문서 정보 구조체를 JSON으로 반환합니다.
     Ok(Json(FileResponse::try_from(document)?))
 }
 
+/// HTTP 요청 본문(Body)을 수신하고 용량 한도를 넘지 않는지 검증한 뒤 JSON으로 파싱합니다.
+///
+/// ## 요청 본문 버퍼링 제한 정책
+/// - 본문의 원시 바이트 크기는 설정된 최대 마크다운 바이트 수의 약 6배에 64KB의 버퍼를 더한 값으로 상한선을 둡니다.
+/// - 이를 통해 악의적으로 엄청난 크기의 페이로드를 실어 보내 메모리를 고갈시키려는 서비스 거부 공격(DoS)을 방지합니다.
 async fn parse_json_body<T: DeserializeOwned>(body: Body, maximum: u64) -> Result<T, ApiError> {
     let body_limit = usize::try_from(maximum)
         .unwrap_or(usize::MAX)
@@ -89,6 +135,7 @@ async fn parse_json_body<T: DeserializeOwned>(body: Body, maximum: u64) -> Resul
     serde_json::from_slice(&bytes).map_err(|error| ApiError::invalid_request(&error))
 }
 
+/// 전달받은 문자열이 "sha256:" 접두사를 포함하고 그 뒤에 64자리의 16진수 문자(hex digest)가 따르는지 검증합니다.
 fn is_valid_sha256_hash(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|digest| {
         digest.len() == 64
@@ -100,6 +147,7 @@ fn is_valid_sha256_hash(value: &str) -> bool {
 
 /// 클라이언트가 보낸 마크다운 파일 경로를 읽어 JSON 포맷으로 돌려주는 비동기 HTTP GET 핸들러입니다.
 async fn read_file(
+    AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     // Axum이 보관 중인 읽기 전용 상태 구조체를 추출(Extract)합니다.
     State(state): State<AppState>,
     // 와일드카드 경로 문자열을 획득합니다.
@@ -107,6 +155,9 @@ async fn read_file(
 ) -> Result<Json<FileResponse>, ApiError> {
     // 1. 도메인 유효성 검사 규칙을 사용해 안전하고 규칙에 부합하는 마크다운 파일 경로인지 파싱합니다.
     let path = MarkdownPath::parse(&raw_path)?;
+    if !access.includes_file(&path) {
+        return Err(ApiError::web_access_denied());
+    }
     let reader = state.markdown_reader.clone();
 
     // 2. 디스크에서 마크다운 파일을 정적 스냅샷으로 판독합니다.

@@ -1,8 +1,16 @@
+/**
+ * [Markdown File CRUD API HTTP Client Service]
+ * 
+ * 백엔드의 파일 REST API (`/api/files/*`)를 통해 마크다운 문서를 
+ * 읽기(GET), 생성(POST), 수정(PUT - optimistic concurrency baseHash 지원)하는 서비스 모듈입니다.
+ */
+
 import type { MarkdownDocument } from '@/models/markdown'
 import { encodeCanonicalPath, isMarkdownPath, isRfc3339Milliseconds } from '@/utils/canonicalPath'
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
+/** Markdown 읽기 및 수정 클라이언트 인터페이스 */
 export interface MarkdownClient {
   readFile(path: string, signal?: AbortSignal): Promise<MarkdownDocument>
   updateFile(
@@ -13,10 +21,12 @@ export interface MarkdownClient {
   ): Promise<MarkdownDocument>
 }
 
+/** Markdown 신규 생성 클라이언트 인터페이스 */
 export interface MarkdownCreateClient {
   createFile(path: string, content: string, signal?: AbortSignal): Promise<MarkdownDocument>
 }
 
+/** Markdown API 통신 에러 클래스 (Optimistic Lock 충돌 시 currentHash 포함) */
 export class MarkdownClientError extends Error {
   constructor(
     readonly code: string,
@@ -29,11 +39,13 @@ export class MarkdownClientError extends Error {
   }
 }
 
-export class HttpMarkdownClient implements MarkdownClient {
+/** HTTP 기반 Markdown API 클라이언트 구현체 */
+export class HttpMarkdownClient implements MarkdownClient, MarkdownCreateClient {
   constructor(
     private readonly fetcher: Fetcher = (...arguments_) => globalThis.fetch(...arguments_),
   ) {}
 
+  /** 지정 경로의 Markdown 문서 내용 및 메타데이터 읽기 (GET /api/files/{path}) */
   async readFile(path: string, signal?: AbortSignal): Promise<MarkdownDocument> {
     if (!isMarkdownPath(path)) {
       throw new MarkdownClientError('invalid_path', '올바른 Markdown 경로가 아닙니다.', 400)
@@ -57,6 +69,7 @@ export class HttpMarkdownClient implements MarkdownClient {
     return parseMarkdownDocument(body, path)
   }
 
+  /** 새로운 Markdown 문서 생성 (POST /api/files) */
   async createFile(path: string, content: string, signal?: AbortSignal): Promise<MarkdownDocument> {
     if (!isMarkdownPath(path)) {
       throw new MarkdownClientError('invalid_path', '올바른 Markdown 경로가 아닙니다.', 400)
@@ -89,6 +102,7 @@ export class HttpMarkdownClient implements MarkdownClient {
     return document
   }
 
+  /** 기존 Markdown 문서 낙관적 락 기반 업데이트 (PUT /api/files/{path}) */
   async updateFile(
     path: string,
     content: string,
@@ -130,6 +144,7 @@ const httpMarkdownClient = new HttpMarkdownClient()
 export const markdownClient: MarkdownClient = httpMarkdownClient
 export const markdownCreateClient: MarkdownCreateClient = httpMarkdownClient
 
+/** JSON 파싱 헬퍼 */
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json()
@@ -142,6 +157,7 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** API 에러 파싱 */
 function parseApiError(status: number, body: unknown): MarkdownClientError {
   if (!isRecord(body) || !isRecord(body.error)) {
     return new MarkdownClientError('http_error', 'Markdown API 요청이 실패했습니다.', status)
@@ -159,6 +175,7 @@ function parseApiError(status: number, body: unknown): MarkdownClientError {
   return new MarkdownClientError(code, message, status, currentHash)
 }
 
+/** MarkdownDocument JSON Schema 구조 검증 및 모델 인스턴스화 */
 function parseMarkdownDocument(body: unknown, requestedPath: string): MarkdownDocument {
   if (
     !isRecord(body) ||
@@ -205,3 +222,4 @@ function invalidResponse(): MarkdownClientError {
     null,
   )
 }
+
