@@ -2,6 +2,10 @@
 .cargo-home/
 .rustup-home/
 backend/target/
+apps/macos/target/
+apps/galaxy/ink-contract/.gradle/
+apps/galaxy/ink-contract/.kotlin/
+apps/galaxy/ink-contract/build/
 __pycache__/
 .mypy_cache/
 .pytest_cache/

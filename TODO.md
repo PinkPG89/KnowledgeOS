@@ -21,12 +21,27 @@
 - [x] **React 전환 검증.** Chromium에서 Markdown 생성·저장·검색, `409` 충돌과 초안 복구를 확인했다. 같은 로컬 주소에서 Vue PWA를 React 빌드로 업데이트해 기존 딥링크와 IndexedDB 초안이 유지되고 디스크에 저장되는 것을 확인했다. [전환 기준](docs/hosting-redesign.md#브라우저-ui-전환)
 - [x] **웹 인증·권한.** 합성 Vault와 루프백 HTTPS의 Chromium에서 미인증 접근 거절, 폴더별 읽기·검색, 편집자의 생성·저장·재열람, 로그아웃 후 차단을 확인했다. `409` 충돌 시 디스크 원본과 계정별 IndexedDB 초안이 보존됐으며 같은 계정으로 로그인해 초안을 복구했다. 운영 Vault 적용 전 확인 항목은 호스팅 완료 조건을 따른다. [로컬 재현](docs/development.md#로컬-실행) · [호스팅 완료 조건](docs/hosting-redesign.md#phase-0-완료-조건)
 
+## Mac mini · macOS 데스크톱 앱
+
+기준 커밋은 `a542ae6`이다. [Mac 앱 실행](docs/development.md#macos-데스크톱-앱) · [디자인 기준](apps/macos/DESIGN.md)
+
+- [x] **첫 UI 구현.** MailOS의 Rust·egui 구조를 참고해 폴더, 문서·검색 결과, Markdown 열람을 연결했다.
+- [x] **합성 Vault 검증.** Mac mini에서 하위 폴더 이동, 문서 열기, `⌘F` 한글 검색과 연결 화면 복귀를 확인했다.
+- [x] **창 크기와 패키징.** macOS 27.2.1 arm64에서 1160pt와 700pt 창의 화면을 확인했다. arm64 릴리스 `.app` 빌드·로컬 서명 검증, 단위 테스트 3건과 Clippy가 통과했다.
+- [x] **Obsidian Vault 복제 리허설.** Mac 기본 Bash에서 이전 스크립트의 복사 오류를 수정했다. 합성 Vault의 노트·PNG·PDF·Canvas·Bases 파일 8개를 바이트 단위로 대조했다.
+- [x] **Mac에서 노트 작성과 저장.** Mac mini에서 로컬 Axum과 합성 Vault(`reader`·`editor`)를 연결해 허용 폴더·한글 검색·읽기 전용 차단·로그아웃과 한글·공백 경로 `.md` 생성·편집·`⌘S` 저장·재열람을 검증했다. YAML frontmatter와 링크 원문을 보존하고, `base_hash` `409` 충돌 시 디스크 원본과 Mac 초안을 모두 유지하며 앱 재실행 후 초안을 복구한다. 단위 테스트 10건, 로컬 Axum 통합 테스트 1건, Clippy와 arm64 `.app` 패키징이 통과했다.
+- [ ] **다음 · 노트 연결과 첨부.** 상대 Markdown 링크, `[[wikilink]]`와 제목 앵커, 백링크, `![[첨부]]`의 이미지·PDF를 사본에서 검증한다. 경로가 모호한 동명 노트는 선택할 수 있게 표시한다.
+- [ ] **Vault 정리와 전환 검증.** 폴더 생성, 이동·이름 변경 시 링크 갱신, 휴지통 복원을 검증한다. Ubuntu에 호스팅한 사본을 Mac에서 HTTPS로 열어 대표 작업을 반복하고, 원본으로 되돌리는 절차를 확인한다. [Obsidian 대체 완료 기준](docs/obsidian-vault-migration-plan.md#obsidian-대체-완료-기준)
+
 ## 2. 서버와 웹 확장
 
 - [ ] **PostgreSQL과 Object API 저장 계약.** 노트 ID, revision, 권한과 원본 파일 참조, 백업·복구 범위를 정한다. 합성 fixture로 Axum의 게시·조회와 웹 열람을 검증한다. [서버와 저장소 경계](docs/hosting-redesign.md#서버와-저장소-경계)
 - [ ] **AI 근거 확인.** 웹에서 허용된 원본을 인용해 초안을 만들고, 사용자가 채택한 내용을 다시 찾을 수 있는지 확인한다. [제품 흐름](docs/product-redesign.md#첫-사용-흐름)
 
-## 3. Galaxy 앱
+## 3. Galaxy 앱 · 삼성 노트 대체
 
-- [ ] **Ink `I00` 후속.** Android encoder와 Rust decoder의 fixture 호환성을 검증한다. [Ink 로드맵](docs/ink-knowledge-object-prototype-plan.md)
-- [ ] **S펜 캡처·동기화.** Galaxy에서 필기와 오프라인 복구를 검증하고, 동일 저장 요청을 재전송해도 웹에 노트 한 건과 같은 revision이 표시되는지 확인한다. [Ink 검증 기준](docs/hosting-redesign.md#후속-ink-검증-기준)
+- [x] **Ink `I00` Kotlin/JVM 검증.** Kotlin encoder가 생성한 JSON과 기존 Rust fixture가 같고, 기존 Rust decoder가 두 문서를 같게 복원했다. Mac에서 격리 실행했다. [Ink 로드맵](docs/ink-knowledge-object-prototype-plan.md#i00--contract-fixture)
+- [ ] **다음 · Galaxy에서 한 장 필기.** Jetpack Ink로 S펜 입력을 기록하고 오프라인 저장·앱 재실행 후 같은 획을 복원한다. 손바닥 오입력과 필기 반응을 실기기에서 확인한다.
+- [ ] **동기화와 재열람.** 재전송 후에도 노트가 한 건만 저장되고 Galaxy·Mac·웹에서 같은 노트 ID, revision과 필기 원본을 확인한다. [Ink 검증 기준](docs/hosting-redesign.md#후속-ink-검증-기준)
+- [ ] **일상 필기와 PDF 주석.** 여러 페이지, 지우개·올가미·실행 취소를 검증한다. PDF는 원본과 주석을 보존하고 공유용 PDF로 내보낸다.
+- [ ] **기존 노트 이전과 검색.** 삼성 노트에서 내보낸 PDF 사본을 가져오고 SDOCX 샘플의 복원 범위를 확인한다. 한국어 필기 검색과 텍스트 변환을 검증한다. [삼성 노트 대체 완료 기준](docs/product-redesign.md#삼성-노트-대체-완료-기준)

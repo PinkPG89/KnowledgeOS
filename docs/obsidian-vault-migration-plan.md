@@ -85,6 +85,22 @@ SilverBullet을 실행한 상태에서 source를 수정하지 않는 초기 복�
 - `.base`와 `.canvas`처럼 현재 UI가 표시하지 않는 format의 보존 위치 결정
 - `imports/obsidian`에서 projects, references, ai 등으로 옮길 문서의 명시적 mapping 작성
 
+#### Obsidian 대체 완료 기준
+
+Mac에서 기존 Vault 사본을 열고 일상적인 노트 작업을 이어갈 수 있어야 합니다.
+
+| 작업 | 사본에서 확인할 결과 |
+| --- | --- |
+| 노트 작성과 저장 | 한글·공백 경로에서 생성, 편집, `⌘S` 저장과 재열람이 동작합니다. YAML 속성과 본문의 링크 구문을 유지합니다. 외부 수정과 충돌하면 최신 원본과 Mac 초안을 모두 보존하며 앱 재실행 후 초안을 복구합니다. |
+| 탐색과 연결 | 한글 검색으로 노트를 찾고, 상대 Markdown 링크와 `[[wikilink]]`에서 대상 노트·제목으로 이동합니다. 동명 노트를 구분하고 백링크에서 참조한 노트로 이동합니다. |
+| 첨부파일 | 상대 링크와 `![[첨부]]`로 연결된 이미지·PDF를 열고 원본 바이트를 보존합니다. |
+| 파일 정리 | 폴더를 만들고 노트나 폴더를 이동·이름 변경한 뒤 기존 링크가 유효한지 확인합니다. 휴지통으로 보낸 노트를 복원할 수 있습니다. |
+| 전환과 복구 | 사본의 대표 문서를 Mac과 기존 Obsidian에서 각각 열고 저장 결과를 비교합니다. Canvas·Bases·Excalidraw와 플러그인 의존 문서는 사용 여부를 확인하고 필요한 열람·편집 기능이 준비될 때 전환합니다. Ubuntu 호스팅 사본의 HTTPS 연결과 원본 복귀 절차를 확인합니다. |
+
+Obsidian에서 사용하는 형식은 공식 문서를 기준으로 확인합니다. [내부 링크](https://obsidian.md/help/links) · [첨부 삽입](https://obsidian.md/help/embeds) · [속성](https://obsidian.md/help/properties) · [백링크](https://obsidian.md/help/plugins/backlinks)
+
+2026-12-13 Mac mini(macOS 27.2.1 arm64)에서 합성 Vault로 `--dry-run`, `--execute`, `--verify`를 검증했습니다. 한글·공백 경로와 동명 노트, YAML, 링크, PNG, PDF, Canvas·Bases·Excalidraw 파일 8개의 SHA-256이 일치했습니다. 기존 휴지통은 별도 경로에 복제됐고 `.obsidian`은 활성 Vault에서 제외됐습니다. 확인 범위는 파일 복제와 원본 보존이며, Mac 앱의 링크 해석과 첨부 열람은 위 기준에 따라 검증합니다.
+
 ### Phase 3: Write Freeze And Final Sync
 
 1. SilverBullet, Obsidian, Syncthing과 AI writer를 일시 중지합니다.

@@ -48,36 +48,28 @@ ensure_target_layout() {
 }
 
 sync_active_content() {
-  local -a mode_args=()
+  local -a rsync_args=(--archive --human-readable --itemize-changes)
   if [[ "${1:-}" == "--dry-run" ]]; then
-    mode_args+=(--dry-run)
+    rsync_args+=(--dry-run)
   fi
 
-  rsync \
-    --archive \
-    --human-readable \
-    --itemize-changes \
-    "${mode_args[@]}" \
+  rsync "${rsync_args[@]}" \
     --exclude='.*' \
     "$SOURCE_VAULT/" \
     "$ACTIVE_IMPORT/"
 }
 
 sync_legacy_trash() {
-  local -a mode_args=()
-  if [[ "${1:-}" == "--dry-run" ]]; then
-    mode_args+=(--dry-run)
-  fi
-
   if [[ ! -d "$SOURCE_VAULT/.trash" ]]; then
     return
   fi
 
-  rsync \
-    --archive \
-    --human-readable \
-    --itemize-changes \
-    "${mode_args[@]}" \
+  local -a rsync_args=(--archive --human-readable --itemize-changes)
+  if [[ "${1:-}" == "--dry-run" ]]; then
+    rsync_args+=(--dry-run)
+  fi
+
+  rsync "${rsync_args[@]}" \
     "$SOURCE_VAULT/.trash/" \
     "$TRASH_IMPORT/"
 }

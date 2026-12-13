@@ -58,6 +58,30 @@ React 초안은 브라우저 origin과 계정 ID별 IndexedDB에 저장된다. �
 
 컨테이너로 검증할 때는 [Docker 실행 안내](docker.md)를 확인한다. 저장소 루트 Compose는 backend 개발용이며 웹 로그인에 필요한 계정 파일의 읽기 전용 마운트와 환경 변수는 별도로 지정한다.
 
+## macOS 데스크톱 앱
+
+Mac mini에서 Rust 1.97 이상으로 빌드한다. 저장소 루트에서 다음 명령으로 서버 없이 합성 Vault를 열 수 있다.
+
+```sh
+cargo run --locked --manifest-path apps/macos/Cargo.toml -- --demo
+```
+
+로컬 Axum에 연결하려면 [합성 Vault와 계정 설정](#로컬-실행)의 환경 변수를 사용하고, Mac 앱용 서버의 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다. 접속 화면에서 `127.0.0.1:3000`과 `reader` 또는 `editor` 계정의 로그인 키를 입력한다. 다른 포트를 사용하면 바인드 주소, trusted origin, 앱 접속 주소의 포트를 일치시킨다. `editor` 계정은 현재 폴더에서 `+ 새 노트`(`⌘N`)로 `.md` 파일을 만들고 `편집` 모드에서 `⌘S`로 저장할 수 있으며, 미저장 초안은 `~/Library/Application Support/KnowledgeOS/drafts`(`KNOWLEDGEOS_MACOS_DRAFT_DIR`로 경로 재지정 가능)에 계정·origin별로 보관된다. 앱은 로컬 HTTP의 루프백 IP에 연결하며, HTTPS 원격 서버 연결은 후속 범위다.
+
+```sh
+cargo fmt --manifest-path apps/macos/Cargo.toml -- --check
+cargo clippy --locked --manifest-path apps/macos/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path apps/macos/Cargo.toml
+cargo build --locked --manifest-path backend/Cargo.toml
+KNOWLEDGEOS_BACKEND_BIN="$(pwd)/backend/target/debug/knowledgeos-backend" \
+  cargo test --locked --manifest-path apps/macos/Cargo.toml -- --include-ignored
+scripts/package-macos.sh
+```
+
+스크립트는 `aarch64-apple-darwin` 릴리스 빌드와 로컬 실행용 서명을 검증한 뒤 `.app` 경로를 출력한다. [디자인 기준](../apps/macos/DESIGN.md)
+
+Mac mini(arm64)에서 로컬 Axum 통합 테스트(`reader` 범위·한글 검색·쓰기 차단·로그아웃, `editor` 한글·공백 경로 `.md` 생성·편집·저장·재열람, YAML·링크 원문 보존, `409 write_conflict`와 앱 재실행 후 초안 복구), 단위 테스트 10건, Clippy, 릴리스 `.app` 패키징·서명 검증을 통과했다.
+
 ## 개발 항목과 검증
 
 | 영역 | 파일 또는 경로 | 검증 |

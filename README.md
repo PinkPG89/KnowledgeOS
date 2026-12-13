@@ -6,6 +6,8 @@ KnowledgeOS는 **삼성 노트 수준의 필기 완성도를 목표로 사람이
 
 첫 구현 범위는 **웹에서 `.md` 파일을 생성·편집·저장하고 다시 여는 흐름**이다. 웹과 서버의 기본 기능을 갖춘 뒤 Knowledge Object 기능을 확장하고, Galaxy 앱은 마지막 단계에 개발한다. [현재 작업](TODO.md)
 
+Apple Silicon Mac에는 별도 **Rust·egui 데스크톱 앱**을 제공한다. 첫 화면에서 폴더를 탐색하고 Markdown 문서를 검색·열람할 수 있다. [Mac 앱 실행](docs/development.md#macos-데스크톱-앱)
+
 | 문서 | 내용 |
 | --- | --- |
 | [제품 재설계](docs/product-redesign.md) | 삼성 노트 수준의 품질 목표, Galaxy·웹·AI 사용 흐름과 검증 기준 |

@@ -1,13 +1,13 @@
 # KnowledgeOS 제품 재설계
 
-**목표는 삼성 노트 수준의 일상 필기 완성도를 갖춘, 사람과 AI가 함께 쓰는 개인 지식창고다.** 기록을 여는 속도, S펜 필기감, 오프라인 저장과 복구, 검색과 재열람을 제품의 출시 품질로 본다. 여기에 원본을 인용하는 AI 검색과 정리, 결과를 다시 지식으로 축적하는 흐름을 연결한다. S펜 필기 편집과 PDF 주석은 Galaxy에서 사용 경험을 비교할 기준이다. [Samsung Notes 필기 가이드](https://www.samsung.com/us/support/answer/ANS10003634/) · [PDF 주석 가이드](https://www.samsung.com/us/support/answer/ANS10002404/)
+**목표는 Obsidian에서 하던 Markdown 작업과 삼성 노트에서 하던 S펜 필기를 한 지식창고에서 이어가는 것이다.** Mac과 웹에서 Markdown을 작성하고, Galaxy에서 오프라인으로 필기한 노트를 같은 작업공간에서 다시 연다. 여기에 원본을 인용하는 AI 검색과 정리, 결과를 다시 지식으로 축적하는 흐름을 연결한다. [Obsidian 대체 완료 기준](obsidian-vault-migration-plan.md#obsidian-대체-완료-기준) · [삼성 노트 대체 완료 기준](#삼성-노트-대체-완료-기준)
 
 ## 첫 사용 흐름
 
 아래는 Galaxy 앱까지 갖춘 시점의 사용 흐름이다. 첫 구현은 웹에서 Markdown 문서를 만들고 저장하는 단계부터 시작한다. [구현 순서](#구현-순서)
 
 1. Galaxy Tab에서 S펜으로 회의 내용이나 설계를 작성한다. 연결이 끊겨도 기기에 저장하고, 서버 전송 상태는 로컬 저장 상태와 따로 표시한다.
-2. 연결이 돌아오면 같은 기록을 서버에 올린다. 재시도해도 기록이 하나만 남는다. React 웹에서 해당 노트를 다시 열고 필기 원본을 보면서 Markdown으로 보충한다.
+2. 연결이 돌아오면 같은 기록을 서버에 올린다. 재시도해도 기록이 하나만 남는다. Mac 앱과 웹에서 해당 노트를 다시 열고 필기 원본을 보면서 Markdown으로 보충한다.
 3. AI에게 관련 기록을 찾거나 결정 사항을 정리하도록 요청한다. 결과에서 인용한 원본 노트, 필기 영역, 음성이 있을 경우 해당 구간으로 이동할 수 있다.
 4. AI 결과는 원본과 연결된 초안으로 저장한다. 사용자가 채택한 내용은 자신의 결정으로 기록하고 다시 검색할 수 있다. 원본을 수정하는 제안은 사용자가 변경 내역을 확인하고 승인한 뒤 적용한다.
 
@@ -17,6 +17,7 @@
 | --- | --- | --- |
 | **Galaxy 네이티브 앱** | Kotlin·Compose·Jetpack Ink로 필기, 지우기, 선택, 실행 취소, 로컬 저장을 처리한다. | 원본 스트로크와 선택적 음성을 네트워크 없이 저장한다. 재실행·재전송 중에도 마지막으로 저장된 원본을 다시 열 수 있어야 한다. [Ink 계약](ink-knowledge-object-prototype-plan.md) |
 | **React/TypeScript 웹** | 파일·객체 탐색, 검색, Markdown 편집, 필기 미리보기, AI 근거 확인과 변경 검토를 제공한다. | 웹 전환 시 Markdown 딥링크, IndexedDB 초안, 저장 충돌과 PWA 업데이트 동작을 검증한다. [브라우저 UI 전환](hosting-redesign.md#브라우저-ui-전환) |
+| **macOS 데스크톱 앱** | Apple Silicon Mac에서 폴더 탐색, 문서 검색, Markdown 생성·편집·`⌘S` 저장, 원문 복사와 로컬 초안 복구를 지원한다. | Rust·egui 앱은 기존 Axum 계정 권한(`reader`/`editor`)과 Vault 범위를 사용한다. YAML·링크 원문을 보존하고 `409` 충돌과 재실행 시 초안을 복구한다. [Mac 앱 실행](development.md#macos-데스크톱-앱) |
 | **Rust/Axum 백엔드** | 한 서버에서 Markdown 조회·편집·검색과 Ink·Voice Object의 저장·동기화 API를 제공한다. | 기존 Markdown, Object manifest와 원본 blob을 보존한다. OCR·전사·미리보기·인덱스는 원본에서 다시 생성할 수 있어야 한다. [Object 전환 계획](knowledge-object-migration-plan.md) |
 | **PostgreSQL** | 노트 revision, 권한, 기기 간 동기화 상태를 관리할 제품 DB다. | 스키마와 원본 파일을 함께 복원하는 계약은 후속 설계에서 확정한다. [서버와 저장소 경계](hosting-redesign.md#서버와-저장소-경계) |
 | **AI Agent** | 허용된 기록을 검색·인용하고 요약, 연결, 태그와 문서 초안을 작성한다. | 근거와 생성물이 연결돼야 한다. 허용 범위의 가역적인 정리는 정책으로 처리하고, 원본 수정·이동·삭제와 승인 대상 외부 전송에는 기존 정책을 적용한다. Secure Vault와 원격 AI는 governed retrieval을 사용한다. [Secure RAG 정책](secure-rag-architecture-decision.md) |
@@ -31,8 +32,22 @@
 | **AI 협업** | 답변의 인용이 정확한 원본 영역·문서·시간 구간으로 이어진다. 채택한 초안을 다시 찾을 수 있고, 범위 밖의 조회나 승인 없는 변경은 거부된다. |
 | **장기 보관** | 복원한 Vault의 원본·첨부와 Object 참조가 일치하고 검색을 재구축할 수 있다. PDF 주석·내보내기는 해당 기능을 추가하는 단계에서 원본과 주석 보존을 함께 검증한다. |
 
+## 삼성 노트 대체 완료 기준
+
+같은 Galaxy Tab과 S펜에서 일상 필기와 PDF 검토를 각각 끝까지 수행하고, 같은 노트를 Mac과 웹에서 다시 열어 전환 여부를 판단한다.
+
+| 작업 | 확인할 결과 |
+| --- | --- |
+| S펜 필기·편집 | 펜·형광펜, 압력 입력, 지우개, 올가미 이동, 실행 취소·재실행, 확대·이동과 여러 페이지의 필기가 동작한다. 손바닥을 화면에 댄 채 필기하며 오입력과 체감 반응을 삼성 노트와 비교한다. |
+| 오프라인 저장·동기화 | 비행기 모드에서 필기하고 앱을 종료·재실행해 저장한 획을 복구한다. 연결 복구 후 같은 요청을 재전송해도 한 노트만 남고, Galaxy·Mac·웹에서 같은 노트 ID와 저장 revision을 확인한다. |
+| PDF 검토·공유 | 여러 페이지의 PDF를 가져와 페이지별로 필기한다. 원본 PDF와 편집 가능한 주석 원본을 각각 보존한다. 주석을 담아 내보낸 PDF를 다른 뷰어에서 열어 페이지 순서·방향과 표시 위치를 확인한다. |
+| 검색과 재사용 | 제목·태그로 노트를 찾고 한국어 필기를 검색하거나 텍스트로 변환한다. 변환한 텍스트에서 원본 페이지로 이동할 수 있다. |
+| 기존 노트 이전 | 삼성 노트에서 내보낸 대표 PDF를 가져와 페이지·필기 모양과 원본 파일을 보존한다. Samsung Notes 파일(SDOCX)은 별도로 보관하고 획 단위 복원 범위는 샘플로 검증한다. |
+
+Samsung Notes의 S펜 편집·텍스트 변환, PDF 주석·내보내기와 파일 내보내기 동작을 비교 기준으로 삼는다. [S펜 필기 가이드](https://www.samsung.com/us/support/answer/ANS10003634/) · [PDF 가이드](https://www.samsung.com/us/support/answer/ANS10002404/) · [SDOCX 내보내기](https://www.samsung.com/ph/support/mobile-devices/how-to-import-and-export-pdfs-with-samsung-notes/)
+
 ## 구현 순서
 
 1. **웹 Markdown 작성·저장.** Vue 기준으로 검증한 파일 생성·편집·저장·재열람을 React 화면에 연결했다. 운영 Vault 적용 전에 인증·권한을 검증한다. [현재 작업](../TODO.md)
 2. **서버와 웹 확장.** PostgreSQL과 Object 원본의 저장·복구 계약을 설계하고, 합성 Ink·Voice 자료를 Axum에 게시해 웹에서 읽는다. 원본 인용과 AI 초안 채택을 검증한다. [호스팅 설계](hosting-redesign.md#서버와-저장소-경계)
-3. **Galaxy 앱.** Android encoder와 Rust decoder 호환성을 확인한 뒤 S펜 필기, 오프라인 복구, 기기 동기화를 연결한다. Galaxy 실기기에서 필기 반응과 저장 복구를 검증한다. [Ink 계획](ink-knowledge-object-prototype-plan.md)
+3. **Galaxy 앱.** Kotlin encoder와 Rust decoder 검증에 이어 Galaxy 실기기에서 한 장 필기와 오프라인 복구를 연결한다. 이후 기기 동기화, 여러 페이지, PDF 주석·이전까지 검증한다. [Ink 계획](ink-knowledge-object-prototype-plan.md)

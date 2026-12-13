@@ -289,11 +289,13 @@ bounded region, 정해진 목적(`preview`, `ai_context`)과 서버 제한 안�
 
 ### I00 — Contract fixture
 
-- 상태: Rust source contract 완료(2026-08-17), Android cross-runtime fixture 대기
+- 상태: Rust source contract와 Kotlin/JVM cross-runtime fixture 완료, Galaxy 입력 연동은 I02에서 검증
 - 완료: JSON Schema, valid/invalid fixture와 Rust strict decode/round-trip
 - 완료: fixed-point coordinate, UUIDv7 uniqueness, sample ordering과 resource limit test
-- 잔여: Android encoder가 같은 valid fixture 의미를 생성하는 cross-runtime contract test
-- 완료 기준: native UI 없이 Android encode와 Rust decode 결과가 같은 source semantics를 가짐
+- 완료: Kotlin encoder가 기존 valid fixture와 같은 JSON 값을 생성하고 Rust decoder가 두 문서를 같은 Ink 문서로 복원
+- 완료 기준: native UI 없이 Kotlin encode와 Rust decode 결과가 동일한 원본 의미를 가짐
+
+[Kotlin 모듈](../apps/galaxy/ink-contract/)의 fixture 비교는 JDK 17 환경에서 `gradle -p apps/galaxy/ink-contract verifyInkFixture`로 실행한다. Mac mini(macOS arm64)에서는 Gradle 시작 시 소켓이 차단되어 Kotlin 컴파일러를 직접 실행했다. Rust는 전체 백엔드의 고정 의존성 중 `chacha20poly1305`가 캐시에 없어, 기존 `ink_document.rs`, 식별자 모듈 및 계약 테스트를 캐시된 의존성으로 격리 실행했다.
 
 ### I01 — Pure domain generalization
 

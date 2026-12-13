@@ -19,8 +19,9 @@ active roadmap은 다음 문서를 따른다.
 
 Phase 1의 object identity, immutable blob, atomic manifest와 governed retrieval 기반은
 구현되어 있다. Phase 2A `I00`의 JSON Schema, Rust strict parser와 fixture는 완료했다.
-Galaxy 단계의 첫 Ink 구현 단위는 Android encoder와 Rust decoder가 같은 fixture
-semantics를 공유하는 cross-runtime contract test다. Voice Object 계약은 취소하지 않고
+Galaxy 단계의 첫 Ink 구현 단위인 Kotlin encoder와 Rust decoder의 fixture 검증을 마쳤다.
+다음은 Galaxy 실기기에서 S펜으로 한 장을 작성하고 오프라인 상태에서 복구하는 검증이다.
+[삼성 노트 대체 기준](product-redesign.md#삼성-노트-대체-완료-기준)을 적용한다. Voice Object 계약은 취소하지 않고
 Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다. 웹 Markdown의 현재 작업 범위는 [TODO](../TODO.md)를 따른다.
 
 ## 시각화
