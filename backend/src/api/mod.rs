@@ -18,13 +18,18 @@ use axum::{
 
 use crate::state::AppState;
 
+pub mod ai_drafts;
+pub mod attachments;
 pub mod error;
 pub mod files;
 pub mod health;
+pub mod metadata;
 pub mod native_provisioning;
 pub mod native_session;
+pub mod objects;
 pub mod search;
 pub mod tree;
+pub mod vault_ops;
 mod web_session;
 
 pub fn router() -> Router<AppState> {
@@ -32,8 +37,13 @@ pub fn router() -> Router<AppState> {
         .merge(web_session::router())
         .merge(search::router())
         .merge(tree::router())
+        .merge(vault_ops::router())
+        .merge(objects::router())
+        .merge(ai_drafts::router())
         .route("/files", post(files::create_file))
         .nest("/files", files::router())
+        .nest("/attachments", attachments::router())
+        .nest("/metadata", metadata::router())
         .layer(middleware::map_response(
             |mut response: Response| async move {
                 response

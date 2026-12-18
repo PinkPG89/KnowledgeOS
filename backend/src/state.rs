@@ -2,12 +2,16 @@ use crate::{
     application::{indexed_markdown_writer::IndexedMarkdownWriter, web_access::WebSessions},
     config::AppConfig,
     infrastructure::{
+        attachment::AttachmentReader,
         index_sync::SearchIndexSynchronizer,
+        links::VaultLinkResolver,
         markdown::MarkdownReader,
         markdown_writer::MarkdownWriter,
+        object_pg::PgObjectStorage,
         search_index::SearchIndex,
         tree::TreeReader,
         vault::{VaultError, VaultRoot},
+        vault_ops::VaultOrganizer,
     },
     native_provisioning::NativeProvisioningResources,
 };
@@ -28,6 +32,12 @@ pub struct AppState {
     /// 물리적 파일 시스템의 경계와 보안 격리를 관리하는 Vault 리소스를 저장
     pub vault: VaultRoot,
     pub markdown_reader: MarkdownReader,
+    /// 허용된 이미지·PDF 첨부파일의 원본 바이트 판독기
+    pub attachment_reader: AttachmentReader,
+    /// 문서 링크·첨부 후보 해석 및 백링크 계산기
+    pub link_resolver: VaultLinkResolver,
+    /// 폴더 생성, 이동·이름 변경(링크 갱신 포함) 및 휴지통 복원 서비스
+    pub vault_organizer: VaultOrganizer,
     /// 기존 파일을 덮어쓰지 않는 Markdown 생성 서비스
     pub markdown_writer: IndexedMarkdownWriter,
     /// 파일 내용을 읽지 않고 직계 자식 metadata만 조회하는 lazy tree 서비스
@@ -36,6 +46,8 @@ pub struct AppState {
     pub search_index: Option<SearchIndex>,
     /// 준비 실패가 Markdown 핵심 기능을 중단시키지 않는 native provisioning resource
     pub native_provisioning: Option<NativeProvisioningResources>,
+    /// `PostgreSQL`과 `BlobStore`·`ObjectStore`를 연결하는 Knowledge Object 저장소 (선택)
+    pub object_storage: Option<PgObjectStorage>,
 }
 
 impl AppState {
@@ -71,6 +83,8 @@ impl AppState {
                 }
             };
         let markdown_reader = MarkdownReader::new(vault.clone(), config.max_markdown_bytes);
+        let attachment_reader = AttachmentReader::new(vault.clone(), config.max_attachment_bytes);
+        let link_resolver = VaultLinkResolver::new(vault.clone(), config.max_markdown_bytes);
         let raw_markdown_writer = MarkdownWriter::new(vault.clone(), config.max_markdown_bytes);
         let tree_reader = TreeReader::new(vault.clone());
         let (search_index, index_sync) = match SearchIndex::open(&config.state_root) {
@@ -117,7 +131,11 @@ impl AppState {
                 (None, None)
             }
         };
+        let vault_organizer =
+            VaultOrganizer::new(vault.clone(), config.max_markdown_bytes, index_sync.clone());
         let markdown_writer = IndexedMarkdownWriter::new(raw_markdown_writer, index_sync);
+
+        let object_storage = initialize_object_storage(&config);
 
         // 서버 기동 로그를 Tracing 시스템에 기록합니다.
         // `%` 접두사는 해당 인스턴스의 Display 포맷을 사용해 구조화된 로깅 필드로 치환 출력하라는 지시어입니다.
@@ -134,10 +152,35 @@ impl AppState {
             config,
             vault,
             markdown_reader,
+            attachment_reader,
+            link_resolver,
+            vault_organizer,
             markdown_writer,
             tree_reader,
             search_index,
             native_provisioning,
+            object_storage,
         })
+    }
+}
+
+fn initialize_object_storage(config: &AppConfig) -> Option<PgObjectStorage> {
+    let url = config.postgres_url.clone()?;
+    match PgObjectStorage::open(&config.object_root, url) {
+        Ok(storage) => {
+            tracing::info!(
+                blobs_root = %storage.blobs_root().display(),
+                objects_root = %storage.objects_root().display(),
+                "PostgreSQL object storage initialized"
+            );
+            Some(storage)
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "PostgreSQL object storage initialization failed; continuing without object API"
+            );
+            None
+        }
     }
 }

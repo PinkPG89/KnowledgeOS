@@ -21,6 +21,9 @@ const MAX_PATH_BYTES: usize = 1_024;
 const MAX_SEGMENT_BYTES: usize = 255;
 const SESSION_COOKIE: &str = "knowledgeos-web";
 const ACCOUNT_HEADER: &str = "x-knowledgeos-account";
+const SHA256_HEADER: &str = "x-content-sha256";
+
+use crate::drafts::sha256_prefixed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +65,146 @@ pub(crate) struct Match {
     pub path: String,
     pub title: String,
     pub snippet: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Heading {
+    pub level: u8,
+    pub text: String,
+    pub anchor: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkKind {
+    Markdown,
+    MarkdownImage,
+    Wiki,
+    WikiEmbed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkTargetKind {
+    Note,
+    Attachment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkStatus {
+    Resolved,
+    Ambiguous,
+    Unresolved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct ResolvedLink {
+    pub kind: LinkKind,
+    pub raw: String,
+    pub target: String,
+    #[serde(default)]
+    pub anchor: Option<String>,
+    pub label: String,
+    pub target_kind: LinkTargetKind,
+    pub status: LinkStatus,
+    pub candidates: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct Backlink {
+    pub path: String,
+    pub title: String,
+    pub raw: String,
+    #[serde(default)]
+    pub anchor: Option<String>,
+    pub ambiguous: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct DocumentMetadata {
+    pub path: String,
+    pub title: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub headings: Vec<Heading>,
+    #[serde(default)]
+    pub links: Vec<ResolvedLink>,
+    #[serde(default)]
+    pub backlinks: Vec<Backlink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttachmentData {
+    pub path: String,
+    pub content_type: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct UpdatedLink {
+    pub path: String,
+    pub rewrites: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct MoveResult {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    #[serde(default)]
+    pub updated_links: Vec<UpdatedLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct TrashResult {
+    pub path: String,
+    pub trashed_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct TrashEntry {
+    pub trashed_path: String,
+    pub original_path: String,
+    pub trashed_date: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct RestoreResult {
+    pub trashed_path: String,
+    pub restored_path: String,
+}
+
+#[derive(Deserialize)]
+struct CreateDirectoryResponse {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct TrashListResponse {
+    entries: Vec<TrashEntry>,
+}
+
+#[derive(Serialize)]
+struct CreateDirectoryRequest<'a> {
+    path: &'a str,
+}
+
+#[derive(Serialize)]
+struct MoveRequest<'a> {
+    from: &'a str,
+    to: &'a str,
+}
+
+#[derive(Serialize)]
+struct RestoreTrashRequest<'a> {
+    trashed_path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_path: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -240,6 +383,44 @@ impl Api {
         Ok(self.get::<Matches>(url).await?.results)
     }
 
+    pub async fn metadata(&self, path: &str) -> Result<DocumentMetadata, Error> {
+        let url = path_endpoint(self.address, "metadata", path)?;
+        let metadata: DocumentMetadata = self.get(url).await?;
+        if metadata.path != path {
+            return Err(Error::Response);
+        }
+        Ok(metadata)
+    }
+
+    pub async fn attachment(&self, path: &str) -> Result<AttachmentData, Error> {
+        let url = path_endpoint(self.address, "attachments", path)?;
+        let req = self
+            .authenticated(Method::GET, &url)
+            .body(Full::default())
+            .map_err(|_| Error::Response)?;
+        let (headers, body) = exchange(self.address, req).await?;
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = body.to_vec();
+        let computed_sha256 = sha256_prefixed(&bytes);
+        if let Some(header_sha256) = headers
+            .get(SHA256_HEADER)
+            .and_then(|value| value.to_str().ok())
+            && header_sha256 != computed_sha256
+        {
+            return Err(Error::Response);
+        }
+        Ok(AttachmentData {
+            path: path.to_owned(),
+            content_type,
+            sha256: computed_sha256,
+            bytes,
+        })
+    }
+
     pub async fn logout(&self) -> Result<(), Error> {
         let url = endpoint(self.address, &["web", "session"]);
         let req = self
@@ -249,6 +430,53 @@ impl Api {
             .map_err(|_| Error::Response)?;
         exchange(self.address, req).await?;
         Ok(())
+    }
+
+    pub async fn create_directory(&self, path: &str) -> Result<String, Error> {
+        let url = endpoint(self.address, &["directories"]);
+        let created: CreateDirectoryResponse = self
+            .send_json(Method::POST, &url, &CreateDirectoryRequest { path })
+            .await?;
+        Ok(created.path)
+    }
+
+    pub async fn move_entry(&self, from: &str, to: &str) -> Result<MoveResult, Error> {
+        let url = endpoint(self.address, &["move"]);
+        self.send_json(Method::POST, &url, &MoveRequest { from, to })
+            .await
+    }
+
+    pub async fn trash_document(&self, path: &str) -> Result<TrashResult, Error> {
+        let url = document_endpoint(self.address, path)?;
+        let req = self
+            .authenticated(Method::DELETE, &url)
+            .header(header::ORIGIN, url.origin().ascii_serialization())
+            .body(Full::default())
+            .map_err(|_| Error::Response)?;
+        let (_, body) = exchange(self.address, req).await?;
+        decode(&body)
+    }
+
+    pub async fn list_trash(&self) -> Result<Vec<TrashEntry>, Error> {
+        let url = endpoint(self.address, &["trash"]);
+        Ok(self.get::<TrashListResponse>(url).await?.entries)
+    }
+
+    pub async fn restore_trash(
+        &self,
+        trashed_path: &str,
+        target_path: Option<&str>,
+    ) -> Result<RestoreResult, Error> {
+        let url = endpoint(self.address, &["trash", "restore"]);
+        self.send_json(
+            Method::POST,
+            &url,
+            &RestoreTrashRequest {
+                trashed_path,
+                target_path,
+            },
+        )
+        .await
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Error> {
@@ -328,6 +556,33 @@ pub(crate) fn normalize_new_note_path(directory: &str, raw_name: &str) -> Result
     Ok(path)
 }
 
+pub(crate) fn normalize_new_directory_path(
+    directory: &str,
+    raw_name: &str,
+) -> Result<String, Error> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('%')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(char::is_control)
+        || trimmed.starts_with('.')
+        || trimmed.len() > MAX_SEGMENT_BYTES
+    {
+        return Err(Error::InvalidPath);
+    }
+    let path = if directory.is_empty() {
+        trimmed.to_owned()
+    } else {
+        format!("{directory}/{trimmed}")
+    };
+    if path.len() > MAX_PATH_BYTES {
+        return Err(Error::InvalidPath);
+    }
+    Ok(path)
+}
+
 fn loopback_address(address: &str) -> Result<SocketAddr, Error> {
     let address: SocketAddr = address.trim().parse().map_err(|_| Error::Address)?;
     if !address.ip().is_loopback() || address.port() == 0 {
@@ -346,6 +601,10 @@ fn endpoint(address: SocketAddr, segments: &[&str]) -> Url {
 }
 
 fn document_endpoint(address: SocketAddr, path: &str) -> Result<Url, Error> {
+    path_endpoint(address, "files", path)
+}
+
+fn path_endpoint(address: SocketAddr, prefix: &str, path: &str) -> Result<Url, Error> {
     let segments = path.split('/');
     if segments
         .clone()
@@ -353,7 +612,7 @@ fn document_endpoint(address: SocketAddr, path: &str) -> Result<Url, Error> {
     {
         return Err(Error::Response);
     }
-    let mut url = endpoint(address, &["files"]);
+    let mut url = endpoint(address, &[prefix]);
     url.path_segments_mut().expect("HTTP URL").extend(segments);
     Ok(url)
 }

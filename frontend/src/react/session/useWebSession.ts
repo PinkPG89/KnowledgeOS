@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { HttpAiDraftClient } from '@/services/aiDraftClient'
 import { HttpMarkdownClient } from '@/services/markdownClient'
+import { HttpObjectClient } from '@/services/objectClient'
 import { HttpSearchClient } from '@/services/searchClient'
 import { HttpTreeClient } from '@/services/treeClient'
 
@@ -97,6 +99,8 @@ export function useWebSession() {
       markdownClient: new HttpMarkdownClient(scopedFetch),
       treeClient: new HttpTreeClient(scopedFetch),
       searchClient: new HttpSearchClient(scopedFetch),
+      objectClient: new HttpObjectClient(scopedFetch),
+      aiDraftClient: new HttpAiDraftClient(scopedFetch),
     }
   }, [session])
 

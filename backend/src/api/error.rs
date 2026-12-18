@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use crate::{
     domain::path::PathError,
     infrastructure::{
-        markdown::MarkdownReadError, markdown_writer::MarkdownUpdateError,
-        markdown_writer::MarkdownWriteError, search_index::SearchIndexError, tree::TreeReadError,
-        vault::VaultError,
+        attachment::AttachmentReadError, markdown::MarkdownReadError,
+        markdown_writer::MarkdownUpdateError, markdown_writer::MarkdownWriteError,
+        object_pg::PgObjectError, search_index::SearchIndexError, tree::TreeReadError,
+        vault::VaultError, vault_ops::VaultOpError,
     },
 };
 
@@ -510,6 +511,163 @@ impl ApiError {
         )
     }
 
+    /// 첨부파일 판독 오류를 공개 HTTP 오류 계약으로 변환합니다.
+    pub fn from_attachment_read(error: AttachmentReadError) -> Self {
+        match error {
+            AttachmentReadError::Vault(error) => Self::from_attachment_vault(error),
+            AttachmentReadError::NotFound(path) => Self::new(
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                "Attachment file was not found",
+                Some(json!({ "path": path })),
+            ),
+            AttachmentReadError::NotRegularFile(path) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_a_regular_file",
+                "Path does not reference a regular file",
+                Some(json!({ "path": path })),
+            ),
+            AttachmentReadError::FileTooLarge {
+                path,
+                observed,
+                maximum,
+            } => Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "file_too_large",
+                "Attachment file exceeds the configured size limit",
+                Some(json!({
+                    "path": path,
+                    "observed_bytes": observed,
+                    "maximum_bytes": maximum
+                })),
+            ),
+            AttachmentReadError::ReadConflict => Self::new(
+                StatusCode::CONFLICT,
+                "read_conflict",
+                "Attachment file changed repeatedly while being read",
+                None,
+            ),
+            AttachmentReadError::Io { path, source } => {
+                tracing::error!(%path, %source, "attachment read I/O failure");
+                Self::internal()
+            }
+            AttachmentReadError::Metadata(source) => {
+                tracing::error!(%source, "attachment metadata failure");
+                Self::internal()
+            }
+        }
+    }
+
+    pub fn from_vault_op(error: VaultOpError) -> Self {
+        match error {
+            VaultOpError::Vault(error) => Self::from_write_vault(error),
+            VaultOpError::InvalidRequest(_) => Self::invalid_vault_op_request(),
+            VaultOpError::NotFound(path) => Self::new(
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                "Target file or directory was not found",
+                Some(json!({ "path": path })),
+            ),
+            VaultOpError::AlreadyExists(path) => Self::new(
+                StatusCode::CONFLICT,
+                "file_already_exists",
+                "A file or directory already exists at the destination path",
+                Some(json!({ "path": path })),
+            ),
+            VaultOpError::NotMarkdownFile(path) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_a_markdown_file",
+                "Path must reference a lowercase .md file",
+                Some(json!({ "path": path })),
+            ),
+            VaultOpError::Forbidden(_) => Self::web_access_denied(),
+            VaultOpError::LockPoisoned => {
+                tracing::error!("vault organizer lock is poisoned");
+                Self::internal()
+            }
+            VaultOpError::Io { path, source } => {
+                tracing::error!(%path, %source, "vault organizer I/O failure");
+                Self::internal()
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn invalid_vault_op_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Request body is invalid for this vault operation",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn object_store_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "object_store_unavailable",
+            "PostgreSQL Object storage is not configured or unavailable",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn invalid_object_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_object_request",
+            "Object request parameters or payload are invalid",
+            None,
+        )
+    }
+
+    pub fn from_pg_object(error: PgObjectError) -> Self {
+        match error {
+            PgObjectError::InvalidIdempotencyKey => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_idempotency_key",
+                "Idempotency-Key must be 1 to 128 visible ASCII characters",
+                None,
+            ),
+            PgObjectError::IdempotencyConflict => Self::new(
+                StatusCode::CONFLICT,
+                "idempotency_conflict",
+                "Idempotency-Key was already used with a different payload",
+                None,
+            ),
+            PgObjectError::NotFound(id) => Self::new(
+                StatusCode::NOT_FOUND,
+                "object_not_found",
+                "Knowledge object was not found",
+                Some(json!({ "object_id": id.to_string() })),
+            ),
+            PgObjectError::BlobNotFound(id) => Self::new(
+                StatusCode::NOT_FOUND,
+                "blob_not_found",
+                "Referenced object blob was not found",
+                Some(json!({ "blob_id": id.to_string() })),
+            ),
+            PgObjectError::Forbidden => Self::web_access_denied(),
+            PgObjectError::InvalidInk(err) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_ink_document",
+                "Ink document payload failed strict contract validation",
+                Some(json!({ "reason": err.to_string() })),
+            ),
+            PgObjectError::InvalidManifest(err) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_object_manifest",
+                "Object metadata failed manifest validation",
+                Some(json!({ "reason": err.to_string() })),
+            ),
+            other => {
+                tracing::error!(error = %other, "PostgreSQL object storage failure");
+                Self::internal()
+            }
+        }
+    }
+
     /// 저장소 경계 관리(Vault) 에러를 수신하여 적절한 HTTP 코드로 분기합니다.
     fn from_read_vault(error: VaultError) -> Self {
         match error {
@@ -547,6 +705,42 @@ impl ApiError {
             // 나머지 알 수 없는 저수준 볼트/디스크 에러 -> 500 에러 처리
             other => {
                 tracing::error!(error = %other, "Vault read failure");
+                Self::internal()
+            }
+        }
+    }
+
+    fn from_attachment_vault(error: VaultError) -> Self {
+        match error {
+            VaultError::TargetNotFound(path) => Self::new(
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                "Attachment file was not found",
+                Some(json!({ "path": path })),
+            ),
+            VaultError::SymlinkNotAllowed(path) => Self::new(
+                StatusCode::FORBIDDEN,
+                "path_not_allowed",
+                "Path is not allowed by the active Vault policy",
+                Some(json!({ "path": path })),
+            ),
+            VaultError::OutsideVault(path) => {
+                tracing::warn!(resolved_path = %path.display(), "Vault containment rejected an attachment path");
+                Self::new(
+                    StatusCode::FORBIDDEN,
+                    "path_not_allowed",
+                    "Path is not allowed by the active Vault policy",
+                    None,
+                )
+            }
+            VaultError::NonDirectoryAncestor(path) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not_a_regular_file",
+                "A path segment is not a directory",
+                Some(json!({ "path": path })),
+            ),
+            other => {
+                tracing::error!(error = %other, "Vault attachment read failure");
                 Self::internal()
             }
         }
@@ -665,6 +859,14 @@ impl From<PathError> for ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_a_markdown_file",
                 "Path must reference a lowercase .md file",
+                Some(json!({ "reason": path_error })),
+            );
+        }
+        if matches!(error, PathError::UnsupportedAttachmentExtension) {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_attachment_type",
+                "Path must reference a supported image or PDF attachment",
                 Some(json!({ "reason": path_error })),
             );
         }

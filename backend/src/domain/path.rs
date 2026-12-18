@@ -167,6 +167,110 @@ impl TryFrom<&str> for MarkdownPath {
     }
 }
 
+/// 첨부파일 API가 허용하는 원본 미디어 종류입니다.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AttachmentKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Pdf,
+}
+
+impl AttachmentKind {
+    /// 파일명 확장자(소문자 비교)로 허용된 첨부파일 종류를 판별합니다.
+    #[must_use]
+    pub fn from_file_name(file_name: &str) -> Option<Self> {
+        let (_, extension) = file_name.rsplit_once('.')?;
+        if extension.eq_ignore_ascii_case("png") {
+            Some(Self::Png)
+        } else if extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
+            Some(Self::Jpeg)
+        } else if extension.eq_ignore_ascii_case("gif") {
+            Some(Self::Gif)
+        } else if extension.eq_ignore_ascii_case("webp") {
+            Some(Self::Webp)
+        } else if extension.eq_ignore_ascii_case("pdf") {
+            Some(Self::Pdf)
+        } else {
+            None
+        }
+    }
+
+    /// HTTP 응답에 사용할 안전한 `Content-Type` 문자열을 반환합니다.
+    #[must_use]
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Pdf => "application/pdf",
+        }
+    }
+}
+
+/// 첨부파일 API에서 허용하는 확장자 규칙까지 검증된 상대 경로입니다.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AttachmentPath {
+    canonical: CanonicalPath,
+    kind: AttachmentKind,
+}
+
+impl AttachmentPath {
+    /// 원시 문자열 경로를 검증하고 허용된 이미지·PDF 확장자 여부를 확인합니다.
+    ///
+    /// # Errors
+    ///
+    /// 경로 정책을 위반했거나 허용되지 않은 첨부 확장자인 경우 [`PathError`]를 반환합니다.
+    pub fn parse(raw: &str) -> Result<Self, PathError> {
+        let canonical = CanonicalPath::parse(raw)?;
+        let file_name = canonical
+            .as_str()
+            .rsplit('/')
+            .next()
+            .ok_or(PathError::EmptyPath)?;
+        let kind = AttachmentKind::from_file_name(file_name)
+            .ok_or(PathError::UnsupportedAttachmentExtension)?;
+        Ok(Self { canonical, kind })
+    }
+
+    #[must_use]
+    pub const fn as_canonical(&self) -> &CanonicalPath {
+        &self.canonical
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.canonical.as_str()
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> AttachmentKind {
+        self.kind
+    }
+}
+
+impl AsRef<str> for AttachmentPath {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for AttachmentPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.canonical.fmt(formatter)
+    }
+}
+
+impl TryFrom<&str> for AttachmentPath {
+    type Error = PathError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
 /// 경로 정책(Path Policy) 및 유효성 검사 위반 시 반환되는 정교한 에러 상태들의 집합입니다.
 /// 이 에러 분류 구조를 통해 비즈니스 흐름을 처리하는 상위 모듈이 상황별 에러 처리를 유연하게 할 수 있습니다.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -224,6 +328,10 @@ pub enum PathError {
     /// 마크다운 전용 파일 경로임에도 소문자 `.md` 확장자로 끝나지 않는 대상이 입력되었을 때 발생합니다.
     #[error("Markdown file path must end with lowercase '.md'")]
     MarkdownExtensionRequired,
+
+    /// 첨부파일 경로의 확장자가 허용된 이미지·PDF 목록에 없을 때 발생합니다.
+    #[error("attachment file extension is not supported")]
+    UnsupportedAttachmentExtension,
 }
 
 /// 경로의 유체(전체 문자열 범위) 단위에서 지켜져야 할 엄격한 보안 및 구문 제약 조건을 검증합니다.
@@ -306,7 +414,10 @@ fn has_windows_drive_prefix(raw: &str) -> bool {
 /// 도메인의 경로 유효성 및 보안 검증 비즈니스 규칙이 안전하게 작동하는지 검사하는 단위 테스트입니다.
 #[cfg(test)]
 mod tests {
-    use super::{CanonicalPath, MAX_PATH_BYTES, MAX_SEGMENT_BYTES, MarkdownPath, PathError};
+    use super::{
+        AttachmentKind, AttachmentPath, CanonicalPath, MAX_PATH_BYTES, MAX_SEGMENT_BYTES,
+        MarkdownPath, PathError,
+    };
 
     /// 한글 유니코드 세그먼트와 띄어쓰기가 섞인 일반적 경로 포맷을 성공적으로 처리하는지 검증합니다.
     #[test]
@@ -459,5 +570,30 @@ mod tests {
             Err(PathError::MarkdownExtensionRequired)
         );
         assert!(MarkdownPath::parse("projects/README.md").is_ok());
+    }
+
+    #[test]
+    fn attachment_path_accepts_images_and_pdf_and_rejects_other_extensions() {
+        let png = AttachmentPath::parse("_attachments/도표 1.PNG").expect("PNG should be accepted");
+        assert_eq!(png.kind(), AttachmentKind::Png);
+        assert_eq!(png.kind().content_type(), "image/png");
+        assert_eq!(png.as_str(), "_attachments/도표 1.PNG");
+
+        let pdf = AttachmentPath::parse("team/notes/명세서.pdf").expect("PDF should be accepted");
+        assert_eq!(pdf.kind(), AttachmentKind::Pdf);
+        assert_eq!(pdf.kind().content_type(), "application/pdf");
+
+        for invalid in [
+            "team/notes/readme.md",
+            "team/notes/vector.svg",
+            "team/notes/script.html",
+            "team/notes/noext",
+        ] {
+            assert_eq!(
+                AttachmentPath::parse(invalid),
+                Err(PathError::UnsupportedAttachmentExtension),
+                "expected unsupported for {invalid}"
+            );
+        }
     }
 }

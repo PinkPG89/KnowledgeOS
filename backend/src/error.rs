@@ -27,6 +27,14 @@ pub enum AppError {
     #[error("Markdown size limit must be greater than zero")]
     ZeroMaxMarkdownBytes,
 
+    /// 첨부파일 최대 크기 환경 변수가 양의 정수가 아닐 때 발생합니다.
+    #[error("invalid attachment size limit: {0}")]
+    InvalidMaxAttachmentBytes(ParseIntError),
+
+    /// 첨부파일 최대 크기가 0으로 설정됐을 때 발생합니다.
+    #[error("attachment size limit must be greater than zero")]
+    ZeroMaxAttachmentBytes,
+
     /// Non-loopback bind는 browser origin을 안전하게 추론할 수 없으므로 명시 설정이 필요합니다.
     #[error("KNOWLEDGEOS_TRUSTED_ORIGIN is required for non-loopback bind addresses")]
     TrustedOriginRequired,

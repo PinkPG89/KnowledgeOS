@@ -25,7 +25,12 @@ pub fn router() -> Router<AppState> {
     // `{*path}`는 Axum의 와일드카드(Wildcard) 경로 매치 규칙입니다.
     // 슬래시('/') 기호가 여러 번 중첩되어 유입되는 하위 폴더 트리 구조(예: projects/knowledgeos/readme.md)의
     // 파일 경로 전체를 가로채어 하나의 문자열로 일관되게 수용할 수 있게 돕습니다.
-    Router::new().route("/{*path}", get(read_file).put(update_file))
+    Router::new().route(
+        "/{*path}",
+        get(read_file)
+            .put(update_file)
+            .delete(super::vault_ops::trash_file),
+    )
 }
 
 /// 마크다운 문서 신규 생성을 위한 HTTP 요청 본문 구조체입니다.

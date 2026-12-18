@@ -1,5 +1,6 @@
 mod api;
 mod app;
+mod attachments;
 #[cfg(test)]
 mod axum_integration;
 mod drafts;

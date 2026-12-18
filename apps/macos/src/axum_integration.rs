@@ -3,14 +3,18 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
+static SERVER_SEQ: AtomicU64 = AtomicU64::new(0);
+
 use crate::{
-    api::{Api, Error},
+    api::{Api, Error, LinkStatus, LinkTargetKind},
     app::{Pending, SaveState, Workspace},
-    drafts::{DraftStore, sha256_hex},
-    workspace::Reply,
+    attachments::{AttachmentCache, decode_png_rgba},
+    drafts::{DraftStore, sha256_hex, sha256_prefixed},
+    workspace::{Job, Reply},
 };
 
 struct BackendServer {
@@ -26,8 +30,9 @@ impl BackendServer {
     fn start() -> Self {
         let bin = std::env::var("KNOWLEDGEOS_BACKEND_BIN")
             .expect("set KNOWLEDGEOS_BACKEND_BIN to the compiled knowledgeos-backend binary");
+        let seq = SERVER_SEQ.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "knowledgeos-macos-axum-live-{}",
+            "knowledgeos-macos-axum-live-{}-{seq}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
@@ -242,7 +247,11 @@ tags:
             Some(&draft_store),
         );
         ws.apply(
-            Reply::Document(reopened.clone()),
+            Reply::Document {
+                document: reopened.clone(),
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&draft_store),
         );
@@ -288,7 +297,11 @@ tags:
         );
         assert_eq!(ws2.saved_draft_paths_for_test(), &[note_path.to_owned()]);
         ws2.apply(
-            Reply::Document(latest.clone()),
+            Reply::Document {
+                document: latest.clone(),
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&draft_store),
         );
@@ -311,7 +324,11 @@ tags:
             Some(&draft_store),
         );
         ws3.apply(
-            Reply::Document(latest.clone()),
+            Reply::Document {
+                document: latest.clone(),
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&draft_store),
         );
@@ -327,7 +344,11 @@ tags:
             Some(&draft_store),
         );
         ws4.apply(
-            Reply::Document(latest.clone()),
+            Reply::Document {
+                document: latest.clone(),
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&draft_store),
         );
@@ -342,6 +363,7 @@ tags:
         ws4.apply(
             Reply::Saved {
                 document: final_doc.clone(),
+                metadata: None,
                 saved_content: clean_draft.clone(),
             },
             Some(Pending::Save {
@@ -358,5 +380,296 @@ tags:
 
         let _ = Path::new(&server.root);
         editor2.logout().await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires live backend binary via KNOWLEDGEOS_BACKEND_BIN"]
+fn live_axum_links_disambiguation_backlinks_and_attachments_preserve_bytes_and_scope() {
+    let server = BackendServer::start();
+    for dir in [
+        "team/notes/a",
+        "team/notes/b",
+        "team/notes/_attachments",
+        "team/private/_attachments",
+    ] {
+        fs::create_dir_all(server.vault_file(dir)).unwrap();
+    }
+
+    let mut png_bytes = Vec::new();
+    let img = image::RgbaImage::from_pixel(3, 3, image::Rgba([41, 70, 61, 255]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".to_vec();
+
+    fs::write(
+        server.vault_file("team/notes/회의 메모 2026.md"),
+        "---\ntitle: 회의 메모 2026\n---\n\n# 회의 메모 2026\n\n## 핵심 안건\n\n- 상대: [공통 A](./a/공통%20노트.md#개요)\n- 동명: [[공통 노트#상세|공통 보기]]\n- 경로지정: [[b/공통 노트]]\n- 자체앵커: [[#핵심 안건]]\n- PNG: ![[설계 도표.png]]\n- PDF: ![[사양 문서.pdf]]\n- 비공개: [비밀](../private/secret.md)\n- 비공개첨부: ![[비밀 도표.png]]\n",
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/notes/a/공통 노트.md"),
+        "# 공통 노트 A\n\n## 개요\n\n[[회의 메모 2026#핵심 안건]]\n",
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/notes/b/공통 노트.md"),
+        "# 공통 노트 B\n\n## 상세\n\n[회의로](../회의%20메모%202026.md)\n",
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/private/공통 노트.md"),
+        "# 비공개 동명 노트\n",
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/private/secret.md"),
+        "# 비밀\n\n[[회의 메모 2026]]\n",
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/notes/_attachments/설계 도표.png"),
+        &png_bytes,
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/notes/_attachments/사양 문서.pdf"),
+        &pdf_bytes,
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/private/_attachments/비밀 도표.png"),
+        &png_bytes,
+    )
+    .unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let reader = Api::login(&server.address, "reader", &server.reader_key)
+            .await
+            .expect("reader login");
+
+        let note_path = "team/notes/회의 메모 2026.md";
+        let doc = reader.document(note_path).await.expect("read note");
+        let meta = reader.metadata(note_path).await.expect("read metadata");
+        assert_eq!(meta.path, note_path);
+
+        // Private backlink and private duplicate note are never exposed.
+        let backlink_paths: Vec<&str> = meta.backlinks.iter().map(|b| b.path.as_str()).collect();
+        assert_eq!(
+            backlink_paths,
+            vec!["team/notes/a/공통 노트.md", "team/notes/b/공통 노트.md"]
+        );
+
+        let dir_listing = reader.directory(reader.root()).await.unwrap();
+        let mut ws = Workspace::new(
+            reader.origin(),
+            reader.account().to_owned(),
+            reader.can_edit(),
+            dir_listing,
+            false,
+            None,
+        );
+        ws.apply(
+            Reply::Document {
+                document: doc,
+                metadata: Some(meta.clone()),
+                anchor: None,
+            },
+            Some(Pending::Load),
+            None,
+        );
+
+        // Relative Markdown link with heading anchor opens exact target.
+        match ws.activate_link_raw_for_test("[공통 A](./a/공통%20노트.md#개요)") {
+            Some((
+                Job::Open {
+                    path,
+                    anchor: Some(anchor),
+                },
+                Pending::Load,
+            )) => {
+                assert_eq!(path, "team/notes/a/공통 노트.md");
+                assert_eq!(anchor, "개요");
+                let target_doc = reader.document(&path).await.unwrap();
+                let target_meta = reader.metadata(&path).await.unwrap();
+                assert!(target_meta.headings.iter().any(|h| h.text == anchor));
+                assert!(target_doc.content.contains("## 개요"));
+            }
+            _ => panic!("expected relative link to resolve to team/notes/a/공통 노트.md#개요"),
+        }
+
+        // Ambiguous wikilink presents only scoped candidates and lets user pick candidate #1.
+        assert!(
+            ws.activate_link_raw_for_test("[[공통 노트#상세|공통 보기]]")
+                .is_none()
+        );
+        let disambiguation = ws.disambiguation_for_test().expect("disambiguation banner");
+        assert_eq!(
+            disambiguation.candidates,
+            vec![
+                "team/notes/a/공통 노트.md".to_owned(),
+                "team/notes/b/공통 노트.md".to_owned(),
+            ]
+        );
+        match ws.choose_disambiguation_for_test(1) {
+            Some((
+                Job::Open {
+                    path,
+                    anchor: Some(anchor),
+                },
+                Pending::Load,
+            )) => {
+                assert_eq!(path, "team/notes/b/공통 노트.md");
+                assert_eq!(anchor, "상세");
+            }
+            _ => panic!("expected disambiguation choice to open team/notes/b/공통 노트.md#상세"),
+        }
+
+        // Unscoped links are unresolved, never leaked.
+        let private_link = meta
+            .links
+            .iter()
+            .find(|link| link.raw == "[비밀](../private/secret.md)")
+            .unwrap();
+        assert_eq!(private_link.status, LinkStatus::Unresolved);
+
+        // PNG and PDF attachments open within scope and preserve exact original bytes.
+        let png_link = meta
+            .links
+            .iter()
+            .find(|link| link.raw == "![[설계 도표.png]]")
+            .unwrap();
+        assert_eq!(png_link.target_kind, LinkTargetKind::Attachment);
+        assert_eq!(png_link.status, LinkStatus::Resolved);
+        let fetched_png = reader.attachment(&png_link.candidates[0]).await.unwrap();
+        assert_eq!(fetched_png.content_type, "image/png");
+        assert_eq!(fetched_png.bytes, png_bytes);
+        assert_eq!(fetched_png.sha256, sha256_prefixed(&png_bytes));
+        assert!(decode_png_rgba(&fetched_png.bytes).is_some());
+
+        let pdf_link = meta
+            .links
+            .iter()
+            .find(|link| link.raw == "![[사양 문서.pdf]]")
+            .unwrap();
+        assert_eq!(pdf_link.target_kind, LinkTargetKind::Attachment);
+        assert_eq!(pdf_link.status, LinkStatus::Resolved);
+        let fetched_pdf = reader.attachment(&pdf_link.candidates[0]).await.unwrap();
+        assert_eq!(fetched_pdf.content_type, "application/pdf");
+        assert_eq!(fetched_pdf.bytes, pdf_bytes);
+        assert_eq!(fetched_pdf.sha256, sha256_prefixed(&pdf_bytes));
+
+        // Materialized local files for external viewer preserve exact bytes.
+        let cache = AttachmentCache::in_dir(server.root.join("attachments"));
+        let saved_png = cache
+            .materialize(&reader.origin(), reader.account(), &fetched_png)
+            .unwrap();
+        let saved_pdf = cache
+            .materialize(&reader.origin(), reader.account(), &fetched_pdf)
+            .unwrap();
+        assert_eq!(fs::read(saved_png).unwrap(), png_bytes);
+        assert_eq!(fs::read(saved_pdf).unwrap(), pdf_bytes);
+
+        // Out-of-scope metadata & attachments are rejected with 403 Forbidden.
+        assert_eq!(
+            reader.metadata("team/private/secret.md").await,
+            Err(Error::Forbidden)
+        );
+        assert_eq!(
+            reader
+                .attachment("team/private/_attachments/비밀 도표.png")
+                .await,
+            Err(Error::Forbidden)
+        );
+
+        reader.logout().await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires live backend binary via KNOWLEDGEOS_BACKEND_BIN"]
+fn live_axum_vault_organize_create_folder_move_with_link_update_and_trash_restore() {
+    let server = BackendServer::start();
+    fs::create_dir_all(server.vault_file("team/notes/원래폴더")).unwrap();
+    fs::write(
+        server.vault_file("team/notes/원래폴더/이동 메모.md"),
+        "# 이동 메모\n\n## 요약\n\n복원검색대상토큰\n",
+    )
+    .unwrap();
+    fs::write(
+        server.vault_file("team/notes/참조 문서.md"),
+        "# 참조 문서\n\n- 상대: [이동 메모](./원래폴더/이동%20메모.md#요약)\n- 위키: [[이동 메모#요약|메모 보기]]\n",
+    )
+    .unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let editor = Api::login(&server.address, "editor", &server.editor_key)
+            .await
+            .expect("editor login");
+
+        // 1. Create folder.
+        let created_dir = editor
+            .create_directory("team/notes/정리함")
+            .await
+            .expect("create directory");
+        assert_eq!(created_dir, "team/notes/정리함");
+
+        // 2. Move & rename note -> relative link and wikilink in 참조 문서.md are updated.
+        let moved = editor
+            .move_entry(
+                "team/notes/원래폴더/이동 메모.md",
+                "team/notes/정리함/완성 메모.md",
+            )
+            .await
+            .expect("move note");
+        assert_eq!(moved.to, "team/notes/정리함/완성 메모.md");
+        assert_eq!(moved.updated_links.len(), 1);
+        assert_eq!(moved.updated_links[0].path, "team/notes/참조 문서.md");
+        assert_eq!(moved.updated_links[0].rewrites, 2);
+
+        let updated_ref = editor.document("team/notes/참조 문서.md").await.unwrap();
+        assert!(
+            updated_ref
+                .content
+                .contains("[이동 메모](./정리함/완성%20메모.md#요약)")
+        );
+        assert!(updated_ref.content.contains("[[완성 메모#요약|메모 보기]]"));
+
+        // 3. Trash note -> excluded from search, appears in trash list, then restored and searchable again.
+        let trashed = editor
+            .trash_document("team/notes/정리함/완성 메모.md")
+            .await
+            .expect("trash note");
+        assert!(trashed.trashed_path.starts_with("_trash/"));
+        assert!(editor.search("복원검색대상토큰").await.unwrap().is_empty());
+
+        let trash_list = editor.list_trash().await.expect("list trash");
+        assert_eq!(trash_list.len(), 1);
+        assert_eq!(trash_list[0].trashed_path, trashed.trashed_path);
+
+        let restored = editor
+            .restore_trash(&trashed.trashed_path, None)
+            .await
+            .expect("restore note");
+        assert_eq!(restored.restored_path, "team/notes/정리함/완성 메모.md");
+        let hits = editor.search("복원검색대상토큰").await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "team/notes/정리함/완성 메모.md");
+
+        editor.logout().await.unwrap();
     });
 }

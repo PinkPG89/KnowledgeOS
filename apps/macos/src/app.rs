@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::mpsc::TryRecvError,
     time::{Duration, Instant},
 };
@@ -10,7 +11,12 @@ use eframe::egui::{
 use zeroize::Zeroizing;
 
 use crate::{
-    api::{Directory, Document, Entry, Error, Kind, Match, normalize_new_note_path},
+    api::{
+        AttachmentData, Directory, Document, DocumentMetadata, Entry, Error, Kind, LinkStatus,
+        LinkTargetKind, Match, ResolvedLink, TrashEntry, normalize_new_directory_path,
+        normalize_new_note_path,
+    },
+    attachments::{AttachmentCache, decode_png_rgba, open_with_system_viewer},
     drafts::{Draft, DraftStore},
     workspace::{INTRO_PATH, Job, Reply, Worker, name, parent},
 };
@@ -34,6 +40,7 @@ const DRAFT_DEBOUNCE: Duration = Duration::from_millis(300);
 pub(crate) struct App {
     worker: Worker,
     drafts: Option<DraftStore>,
+    attachments: Option<AttachmentCache>,
     address: String,
     account: String,
     key: Zeroizing<String>,
@@ -58,14 +65,39 @@ pub(crate) struct Workspace {
     demo: bool,
     directory: Directory,
     document: Option<DocumentSession>,
+    disambiguation: Option<Disambiguation>,
+    active_attachment: Option<AttachmentPreview>,
+    link_notice: Option<String>,
     query: String,
     search: Option<Search>,
     saved_draft_paths: Vec<String>,
     creating_note: bool,
     new_note_name: String,
     create_error: Option<String>,
+    creating_folder: bool,
+    new_folder_name: String,
+    moving_note: bool,
+    move_target_path: String,
+    showing_trash: bool,
+    trash_entries: Vec<TrashEntry>,
     focus_new_note: bool,
     focus_editor: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Disambiguation {
+    pub label: String,
+    pub target_kind: LinkTargetKind,
+    pub anchor: Option<String>,
+    pub candidates: Vec<String>,
+}
+
+struct AttachmentPreview {
+    data: AttachmentData,
+    texture: Option<egui::TextureHandle>,
+    saved_path: Option<PathBuf>,
+    notice: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +125,9 @@ enum DraftBackupState {
 
 struct DocumentSession {
     document: Document,
+    metadata: Option<DocumentMetadata>,
+    active_anchor: Option<String>,
+    scroll_to_anchor: bool,
     draft: String,
     draft_base_hash: String,
     mode: ViewMode,
@@ -124,6 +159,7 @@ impl App {
         let mut app = Self {
             worker: Worker::start(ctx.clone())?,
             drafts: DraftStore::default_location(),
+            attachments: AttachmentCache::default_location(),
             address: "127.0.0.1:3000".into(),
             account: String::new(),
             key: Zeroizing::new(String::new()),
@@ -174,7 +210,7 @@ impl App {
         }
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, ctx: &egui::Context) {
         let reply = match self.worker.replies.try_recv() {
             Ok(reply) => reply,
             Err(TryRecvError::Empty) => return,
@@ -209,12 +245,31 @@ impl App {
                 workspace.refresh_draft_index(self.drafts.as_ref());
                 self.workspace = Some(workspace);
                 if let Some(path) = first_draft {
-                    self.dispatch(Job::Open(path), Pending::Load);
+                    self.dispatch(Job::Open { path, anchor: None }, Pending::Load);
                 } else if open_intro {
-                    self.dispatch(Job::Open(INTRO_PATH.into()), Pending::Load);
+                    self.dispatch(
+                        Job::Open {
+                            path: INTRO_PATH.into(),
+                            anchor: None,
+                        },
+                        Pending::Load,
+                    );
                 }
             }
             Ok(Reply::LoggedOut) => self.workspace = None,
+            Ok(Reply::Attachment {
+                attachment,
+                launch_external,
+            }) => {
+                if let Some(workspace) = &mut self.workspace {
+                    workspace.apply_attachment(
+                        attachment,
+                        launch_external,
+                        Some(ctx),
+                        self.attachments.as_ref(),
+                    );
+                }
+            }
             Ok(reply) => {
                 if let Some(workspace) = &mut self.workspace {
                     workspace.apply(reply, pending, self.drafts.as_ref());
@@ -328,7 +383,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.receive();
+        self.receive(ui.ctx());
         self.update_ime_state(ui);
         if ui.input(|input| input.viewport().close_requested()) {
             self.flush_draft_now();
@@ -347,6 +402,7 @@ impl eframe::App for App {
             self.ime_composing,
             self.error.as_deref(),
             self.drafts.as_ref(),
+            self.attachments.as_ref(),
         );
         if let Some((job, pending)) = action {
             self.dispatch(job, pending);
@@ -355,8 +411,11 @@ impl eframe::App for App {
 }
 
 impl DocumentSession {
+    #[allow(clippy::too_many_arguments)]
     fn open(
         document: Document,
+        metadata: Option<DocumentMetadata>,
+        anchor: Option<String>,
         mode: ViewMode,
         origin: &str,
         account: &str,
@@ -382,8 +441,12 @@ impl DocumentSession {
 
         let draft = document.content.clone();
         let draft_base_hash = document.hash.clone();
+        let has_anchor = anchor.is_some();
         Self {
             document,
+            metadata,
+            active_anchor: anchor,
+            scroll_to_anchor: has_anchor,
             draft,
             draft_base_hash,
             mode: if recovered_draft.is_some() {
@@ -463,12 +526,21 @@ impl Workspace {
             demo,
             directory,
             document: None,
+            disambiguation: None,
+            active_attachment: None,
+            link_notice: None,
             query: String::new(),
             search: None,
             saved_draft_paths,
             creating_note: false,
             new_note_name: String::new(),
             create_error: None,
+            creating_folder: false,
+            new_folder_name: String::new(),
+            moving_note: false,
+            move_target_path: String::new(),
+            showing_trash: false,
+            trash_entries: Vec::new(),
             focus_new_note: false,
             focus_editor: false,
         }
@@ -563,9 +635,18 @@ impl Workspace {
                     self.create_error = None;
                 }
             }
-            Reply::Document(document) => {
+            Reply::Document {
+                document,
+                metadata,
+                anchor,
+            } => {
+                self.disambiguation = None;
+                self.active_attachment = None;
+                self.link_notice = None;
                 self.document = Some(DocumentSession::open(
                     document,
+                    metadata,
+                    anchor,
                     ViewMode::Read,
                     &self.origin,
                     &self.account,
@@ -576,6 +657,7 @@ impl Workspace {
             }
             Reply::Created {
                 document,
+                metadata,
                 directory,
             } => {
                 if let Some(directory) = directory {
@@ -588,8 +670,13 @@ impl Workspace {
                 self.new_note_name.clear();
                 self.create_error = None;
                 self.search = None;
+                self.disambiguation = None;
+                self.active_attachment = None;
+                self.link_notice = None;
                 self.document = Some(DocumentSession::open(
                     document,
+                    metadata,
+                    None,
                     ViewMode::Edit,
                     &self.origin,
                     &self.account,
@@ -601,6 +688,7 @@ impl Workspace {
             }
             Reply::Saved {
                 document,
+                metadata,
                 saved_content,
             } => {
                 if let Some(session) = &mut self.document
@@ -608,6 +696,9 @@ impl Workspace {
                 {
                     let changed_during_save = session.draft != saved_content;
                     session.document = document;
+                    if metadata.is_some() {
+                        session.metadata = metadata;
+                    }
                     session.draft_base_hash = session.document.hash.clone();
                     session.recovery_conflict = false;
                     session.save_error = None;
@@ -629,7 +720,227 @@ impl Workspace {
                     }
                 }
             }
+            Reply::DirectoryCreated { path, directory } => {
+                if let Some(directory) = directory {
+                    if directory.path == self.root {
+                        self.root_folders = folders(&directory);
+                    }
+                    self.directory = directory;
+                }
+                self.creating_folder = false;
+                self.new_folder_name.clear();
+                self.create_error = None;
+                self.link_notice = Some(format!("새 폴더를 만들었습니다: {path}"));
+            }
+            Reply::Moved {
+                result,
+                document,
+                metadata,
+                directory,
+            } => {
+                if let Some(directory) = directory {
+                    if directory.path == self.root {
+                        self.root_folders = folders(&directory);
+                    }
+                    self.directory = directory;
+                }
+                self.moving_note = false;
+                self.move_target_path.clear();
+                let total_rewrites: usize = result.updated_links.iter().map(|u| u.rewrites).sum();
+                self.link_notice = Some(if total_rewrites > 0 {
+                    format!(
+                        "'{}' → '{}' 이동 완료 (링크 {}건 자동 갱신)",
+                        result.from, result.to, total_rewrites
+                    )
+                } else {
+                    format!("'{}' → '{}' 이동 완료", result.from, result.to)
+                });
+                if let Some(doc) = document {
+                    self.document = Some(DocumentSession::open(
+                        doc,
+                        metadata,
+                        None,
+                        ViewMode::Read,
+                        &self.origin,
+                        &self.account,
+                        self.can_edit,
+                        drafts,
+                    ));
+                    self.refresh_draft_index(drafts);
+                }
+            }
+            Reply::Trashed {
+                result,
+                directory,
+                trash,
+            } => {
+                if let Some(directory) = directory {
+                    if directory.path == self.root {
+                        self.root_folders = folders(&directory);
+                    }
+                    self.directory = directory;
+                }
+                if self
+                    .document
+                    .as_ref()
+                    .is_some_and(|session| session.document.path == result.path)
+                {
+                    self.document = None;
+                }
+                self.trash_entries = trash;
+                self.link_notice = Some(format!(
+                    "'{}'을(를) 휴지통({})으로 보냈습니다.",
+                    result.path, result.trashed_path
+                ));
+            }
+            Reply::TrashList(entries) => {
+                self.trash_entries = entries;
+            }
+            Reply::Restored {
+                result,
+                directory,
+                trash,
+            } => {
+                if let Some(directory) = directory {
+                    if directory.path == self.root {
+                        self.root_folders = folders(&directory);
+                    }
+                    self.directory = directory;
+                }
+                self.trash_entries = trash;
+                self.link_notice = Some(format!(
+                    "휴지통에서 '{}'을(를) 복원했습니다.",
+                    result.restored_path
+                ));
+            }
             _ => unreachable!("workspace receives only content updates"),
+        }
+    }
+
+    pub(crate) fn apply_attachment(
+        &mut self,
+        attachment: AttachmentData,
+        launch_external: bool,
+        ctx: Option<&egui::Context>,
+        cache: Option<&AttachmentCache>,
+    ) {
+        self.disambiguation = None;
+        self.link_notice = None;
+        let texture = if attachment.content_type == "image/png" {
+            ctx.and_then(|ctx| {
+                let (size, rgba) = decode_png_rgba(&attachment.bytes)?;
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                Some(ctx.load_texture(
+                    format!("attachment:{}:{}", attachment.path, attachment.sha256),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ))
+            })
+        } else {
+            None
+        };
+        let mut preview = AttachmentPreview {
+            data: attachment,
+            texture,
+            saved_path: None,
+            notice: None,
+            error: None,
+        };
+        if launch_external {
+            self.open_attachment_externally(&mut preview, cache);
+        }
+        self.active_attachment = Some(preview);
+    }
+
+    fn open_attachment_externally(
+        &self,
+        preview: &mut AttachmentPreview,
+        cache: Option<&AttachmentCache>,
+    ) {
+        let Some(store) = cache else {
+            preview.error = Some("첨부 임시 저장 경로를 찾을 수 없습니다.".into());
+            return;
+        };
+        match store.materialize(&self.origin, &self.account, &preview.data) {
+            Ok(path) => {
+                preview.saved_path = Some(path.clone());
+                match open_with_system_viewer(&path) {
+                    Ok(()) => {
+                        preview.notice = Some(format!(
+                            "시스템 뷰어로 열었습니다. 원본 바이트를 그대로 보존했습니다: {}",
+                            path.display()
+                        ));
+                        preview.error = None;
+                    }
+                    Err(_) => {
+                        preview.error = Some(format!(
+                            "원본 파일을 저장했지만 시스템 뷰어를 실행하지 못했습니다: {}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+            Err(_) => {
+                preview.error = Some("첨부 원본 파일을 로컬에 저장하지 못했습니다.".into());
+            }
+        }
+    }
+
+    fn activate_link(&mut self, link: &ResolvedLink) -> Option<(Job, Pending)> {
+        self.link_notice = None;
+        match link.status {
+            LinkStatus::Unresolved => {
+                self.disambiguation = None;
+                self.link_notice = Some(format!(
+                    "연결 대상 '{}'을(를) 현재 계정 권한 범위에서 찾지 못했습니다.",
+                    link.target
+                ));
+                None
+            }
+            LinkStatus::Ambiguous => {
+                self.disambiguation = Some(Disambiguation {
+                    label: link.label.clone(),
+                    target_kind: link.target_kind,
+                    anchor: link.anchor.clone(),
+                    candidates: link.candidates.clone(),
+                });
+                None
+            }
+            LinkStatus::Resolved => {
+                self.disambiguation = None;
+                let target_path = link.candidates.first()?.clone();
+                self.open_target(target_path, link.target_kind, link.anchor.clone())
+            }
+        }
+    }
+
+    fn open_target(
+        &mut self,
+        path: String,
+        target_kind: LinkTargetKind,
+        anchor: Option<String>,
+    ) -> Option<(Job, Pending)> {
+        self.disambiguation = None;
+        self.link_notice = None;
+        match target_kind {
+            LinkTargetKind::Note => {
+                if let Some(session) = &mut self.document
+                    && session.document.path == path
+                {
+                    session.mode = ViewMode::Read;
+                    session.active_anchor = anchor;
+                    session.scroll_to_anchor = session.active_anchor.is_some();
+                    return None;
+                }
+                Some((Job::Open { path, anchor }, Pending::Load))
+            }
+            LinkTargetKind::Attachment => Some((
+                Job::OpenAttachment {
+                    path,
+                    launch_external: false,
+                },
+                Pending::Load,
+            )),
         }
     }
 
@@ -661,6 +972,7 @@ impl Workspace {
         ime_composing: bool,
         error: Option<&str>,
         drafts: Option<&DraftStore>,
+        attachments: Option<&AttachmentCache>,
     ) -> Option<(Job, Pending)> {
         let wide = ui.available_width() >= 940.0;
         let mut action = self.handle_shortcuts(ui, busy, ime_composing, drafts);
@@ -680,7 +992,7 @@ impl Workspace {
         if let Some(list_action) = self.list(ui, busy, wide) {
             action.get_or_insert(list_action);
         }
-        if let Some(doc_action) = self.document_pane(ui, busy, ime_composing, drafts) {
+        if let Some(doc_action) = self.document_pane(ui, busy, ime_composing, drafts, attachments) {
             action.get_or_insert(doc_action);
         }
         action
@@ -901,10 +1213,126 @@ impl Workspace {
                             .clicked()
                     {
                         self.creating_note = !self.creating_note;
+                        self.creating_folder = false;
                         self.create_error = None;
                         self.focus_new_note = self.creating_note;
                     }
                 });
+
+                if self.can_edit && self.search.is_none() {
+                    ui.add_space(4.0);
+                    let mut list_tool_action = None;
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!busy, Button::new("+ 폴더")).clicked() {
+                            self.creating_folder = !self.creating_folder;
+                            self.creating_note = false;
+                            self.create_error = None;
+                        }
+                        if ui
+                            .add_enabled(!busy, Button::selectable(self.showing_trash, "휴지통"))
+                            .clicked()
+                        {
+                            self.showing_trash = !self.showing_trash;
+                            if self.showing_trash {
+                                list_tool_action = Some((Job::ListTrash, Pending::Load));
+                            }
+                        }
+                    });
+                    if let Some(act) = list_tool_action {
+                        return Some(act);
+                    }
+                }
+
+                if self.creating_folder && self.can_edit && self.search.is_none() {
+                    ui.add_space(6.0);
+                    let mut folder_action = None;
+                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                        ui.label(RichText::new("새 폴더").size(12.0).color(MUTED));
+                        ui.add_enabled(
+                            !busy,
+                            TextEdit::singleline(&mut self.new_folder_name)
+                                .desired_width(ui.available_width())
+                                .hint_text("폴더 이름"),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !busy && !self.new_folder_name.trim().is_empty(),
+                                    Button::new("만들기"),
+                                )
+                                .clicked()
+                            {
+                                match normalize_new_directory_path(
+                                    &self.directory.path,
+                                    &self.new_folder_name,
+                                ) {
+                                    Ok(path) => {
+                                        folder_action = Some((
+                                            Job::CreateDirectory {
+                                                path,
+                                                directory: self.directory.path.clone(),
+                                            },
+                                            Pending::Create,
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        self.create_error =
+                                            Some(error_message(&err, true, Some(&Pending::Create)));
+                                    }
+                                }
+                            }
+                            if ui.add_enabled(!busy, Button::new("취소")).clicked() {
+                                self.creating_folder = false;
+                                self.create_error = None;
+                            }
+                        });
+                    });
+                    if let Some(act) = folder_action {
+                        return Some(act);
+                    }
+                }
+
+                if self.showing_trash && self.can_edit && self.search.is_none() {
+                    ui.add_space(6.0);
+                    let mut restore_action = None;
+                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("휴지통 · {}건", self.trash_entries.len()))
+                                .size(12.0)
+                                .color(WARNING),
+                        );
+                        if self.trash_entries.is_empty() {
+                            ui.label(
+                                RichText::new("휴지통이 비어 있습니다.")
+                                    .size(12.0)
+                                    .color(MUTED),
+                            );
+                        }
+                        for entry in &self.trash_entries {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&entry.original_path).size(12.0).color(TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                                if ui.add_enabled(!busy, Button::new("복원")).clicked() {
+                                    restore_action = Some((
+                                        Job::RestoreTrash {
+                                            trashed_path: entry.trashed_path.clone(),
+                                            directory: self.directory.path.clone(),
+                                        },
+                                        Pending::Load,
+                                    ));
+                                }
+                            });
+                        }
+                    });
+                    if let Some(act) = restore_action {
+                        return Some(act);
+                    }
+                }
 
                 if self.creating_note && self.can_edit && self.search.is_none() {
                     ui.add_space(8.0);
@@ -946,7 +1374,13 @@ impl Workspace {
                             }
                             for hit in &search.results {
                                 if row(ui, &hit.title, selected == Some(hit.path.as_str()), !busy) {
-                                    return Some((Job::Open(hit.path.clone()), Pending::Load));
+                                    return Some((
+                                        Job::Open {
+                                            path: hit.path.clone(),
+                                            anchor: None,
+                                        },
+                                        Pending::Load,
+                                    ));
                                 }
                                 let caption = if hit.snippet.is_empty() {
                                     &hit.path
@@ -981,7 +1415,10 @@ impl Workspace {
                                     let job = if is_folder {
                                         Job::Directory(entry.path.clone())
                                     } else {
-                                        Job::Open(entry.path.clone())
+                                        Job::Open {
+                                            path: entry.path.clone(),
+                                            anchor: None,
+                                        }
                                     };
                                     return Some((job, Pending::Load));
                                 }
@@ -1084,7 +1521,13 @@ impl Workspace {
                     .on_hover_text(path)
                     .clicked()
                 {
-                    action = Some((Job::Open(path.clone()), Pending::Load));
+                    action = Some((
+                        Job::Open {
+                            path: path.clone(),
+                            anchor: None,
+                        },
+                        Pending::Load,
+                    ));
                 }
             }
         });
@@ -1097,6 +1540,7 @@ impl Workspace {
         busy: bool,
         ime_composing: bool,
         drafts: Option<&DraftStore>,
+        attachments: Option<&AttachmentCache>,
     ) -> Option<(Job, Pending)> {
         let mut action = None;
         let can_edit = self.can_edit;
@@ -1106,6 +1550,14 @@ impl Workspace {
         let mut should_discard_recovered = false;
         let mut should_discard_and_reload = false;
         let mut draft_changed = false;
+        let mut clicked_link: Option<ResolvedLink> = None;
+        let mut chosen_candidate: Option<(String, LinkTargetKind, Option<String>)> = None;
+        let mut close_disambiguation = false;
+        let mut close_attachment = false;
+        let mut open_attachment_external = false;
+        let mut clicked_backlink: Option<(String, Option<String>)> = None;
+        let mut move_action: Option<(String, String)> = None;
+        let mut trash_action: Option<String> = None;
 
         egui::CentralPanel::default()
             .frame(panel_frame(CANVAS, 25))
@@ -1126,6 +1578,9 @@ impl Workspace {
 
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&session.document.path).color(ACCENT));
+                    if let Some(anchor) = &session.active_anchor {
+                        ui.label(RichText::new(format!("#{anchor}")).color(WARNING));
+                    }
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Markdown 복사").clicked() {
                             ui.ctx().copy_text(session.draft.clone());
@@ -1157,9 +1612,54 @@ impl Workspace {
                             {
                                 session.mode = ViewMode::Read;
                             }
+                            if ui.add_enabled(!busy, Button::new("휴지통")).clicked() {
+                                trash_action = Some(session.document.path.clone());
+                            }
+                            if ui
+                                .add_enabled(!busy, Button::selectable(self.moving_note, "이동"))
+                                .clicked()
+                            {
+                                self.moving_note = !self.moving_note;
+                                if self.moving_note {
+                                    self.move_target_path = session.document.path.clone();
+                                }
+                            }
                         }
                     });
                 });
+
+                if self.moving_note && can_edit {
+                    ui.add_space(6.0);
+                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("노트 이동·이름 변경 (허용 범위 내 링크 자동 갱신)")
+                                .size(12.5)
+                                .color(MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(
+                                !busy,
+                                TextEdit::singleline(&mut self.move_target_path)
+                                    .desired_width((ui.available_width() - 140.0).max(160.0)),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !busy && !self.move_target_path.trim().is_empty(),
+                                    Button::new("이동 실행"),
+                                )
+                                .clicked()
+                            {
+                                move_action = Some((
+                                    session.document.path.clone(),
+                                    self.move_target_path.trim().to_owned(),
+                                ));
+                            }
+                            if ui.button("취소").clicked() {
+                                self.moving_note = false;
+                            }
+                        });
+                    });
+                }
 
                 if can_edit {
                     ui.add_space(4.0);
@@ -1187,6 +1687,127 @@ impl Workspace {
                         }
                         let short_hash: String = session.document.hash.chars().take(19).collect();
                         ui.label(RichText::new(format!("· {short_hash}…")).size(12.0).color(MUTED));
+                    });
+                }
+
+                if let Some(notice) = &self.link_notice {
+                    ui.add_space(6.0);
+                    banner_frame(BANNER_BG, WARNING).show(ui, |ui| {
+                        ui.label(RichText::new(notice).size(13.0).color(WARNING));
+                    });
+                }
+
+                if let Some(disambiguation) = &self.disambiguation {
+                    ui.add_space(8.0);
+                    banner_frame(BANNER_BG, WARNING).show(ui, |ui| {
+                        let kind_label = match disambiguation.target_kind {
+                            LinkTargetKind::Note => "노트",
+                            LinkTargetKind::Attachment => "첨부파일",
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "동명 {kind_label} 선택 · '{}' ({}개)",
+                                    disambiguation.label,
+                                    disambiguation.candidates.len()
+                                ))
+                                .strong()
+                                .color(WARNING),
+                            );
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("닫기").clicked() {
+                                    close_disambiguation = true;
+                                }
+                            });
+                        });
+                        if let Some(anchor) = &disambiguation.anchor {
+                            ui.label(
+                                RichText::new(format!("열고 이동할 제목 앵커: #{anchor}"))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        for candidate in &disambiguation.candidates {
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    Button::new(RichText::new(candidate).color(ACCENT))
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                )
+                                .clicked()
+                            {
+                                chosen_candidate = Some((
+                                    candidate.clone(),
+                                    disambiguation.target_kind,
+                                    disambiguation.anchor.clone(),
+                                ));
+                            }
+                        }
+                    });
+                }
+
+                if let Some(preview) = &self.active_attachment {
+                    ui.add_space(8.0);
+                    banner_frame(BANNER_BG, ACCENT).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("첨부 · {}", preview.data.path))
+                                    .strong()
+                                    .color(ACCENT),
+                            );
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("닫기").clicked() {
+                                    close_attachment = true;
+                                }
+                                if ui.button("시스템 뷰어로 열기").clicked() {
+                                    open_attachment_external = true;
+                                }
+                                if ui.button("SHA-256 복사").clicked() {
+                                    ui.ctx().copy_text(preview.data.sha256.clone());
+                                }
+                            });
+                        });
+                        let short_hash: String = preview.data.sha256.chars().take(23).collect();
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} bytes · {short_hash}…",
+                                preview.data.content_type,
+                                preview.data.bytes.len()
+                            ))
+                            .size(12.5)
+                            .color(MUTED),
+                        );
+                        if let Some(texture) = &preview.texture {
+                            ui.add_space(6.0);
+                            let [width, height] = texture.size();
+                            let max_w = ui.available_width().clamp(120.0, 560.0);
+                            let max_h = 260.0_f32;
+                            let scale = (max_w / width.max(1) as f32)
+                                .min(max_h / height.max(1) as f32)
+                                .min(1.0);
+                            let draw_size =
+                                egui::vec2(width as f32 * scale, height as f32 * scale);
+                            ui.image((texture.id(), draw_size));
+                        } else if preview.data.content_type == "application/pdf" {
+                            let valid_header = preview.data.bytes.starts_with(b"%PDF-");
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(if valid_header {
+                                    "PDF 원본 바이트가 무결성 검증과 함께 준비되었습니다. '시스템 뷰어로 열기'로 Preview에서 열람하세요."
+                                } else {
+                                    "PDF 파일을 불러왔습니다. '시스템 뷰어로 열기'로 열람하세요."
+                                })
+                                .size(13.0)
+                                .color(TEXT),
+                            );
+                        }
+                        if let Some(notice) = &preview.notice {
+                            ui.label(RichText::new(notice).size(12.0).color(ACCENT));
+                        }
+                        if let Some(err) = &preview.error {
+                            ui.label(RichText::new(err).size(12.0).color(ERROR));
+                        }
                     });
                 }
 
@@ -1327,17 +1948,113 @@ impl Workspace {
                             .strip_prefix(&format!("# {title}\n"))
                             .map_or(display, |rest| rest.trim_start_matches('\n'))
                     };
+                    let links_slice: &[ResolvedLink] = session
+                        .metadata
+                        .as_ref()
+                        .map_or(&[], |meta| meta.links.as_slice());
+                    let active_anchor = session.active_anchor.clone();
+                    let mut scrolled = false;
+
                     ScrollArea::vertical()
                         .id_salt(("reader-scroll", &session.document.path))
                         .show(ui, |ui| {
-                            ui.add(
-                                Label::new(RichText::new(body).size(16.0))
-                                    .wrap()
-                                    .selectable(true),
+                            render_markdown_body(
+                                ui,
+                                body,
+                                links_slice,
+                                active_anchor.as_deref(),
+                                session.scroll_to_anchor,
+                                busy,
+                                &mut scrolled,
+                                &mut clicked_link,
                             );
+
+                            if let Some(meta) = &session.metadata {
+                                if !meta.links.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.separator();
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "연결 및 첨부 · {}건",
+                                            meta.links.len()
+                                        ))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for link in &meta.links {
+                                            if render_link_chip(ui, link, busy) {
+                                                clicked_link = Some(link.clone());
+                                            }
+                                        }
+                                    });
+                                }
+
+                                ui.add_space(16.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!("백링크 · {}건", meta.backlinks.len()))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(MUTED),
+                                );
+                                ui.add_space(6.0);
+                                if meta.backlinks.is_empty() {
+                                    ui.label(
+                                        RichText::new("이 문서를 참조하는 노트가 없습니다.")
+                                            .size(13.0)
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    for backlink in &meta.backlinks {
+                                        let suffix = if backlink.ambiguous {
+                                            " · 동명 후보"
+                                        } else {
+                                            ""
+                                        };
+                                        let anchor_text = backlink
+                                            .anchor
+                                            .as_deref()
+                                            .map(|a| format!(" → #{a}"))
+                                            .unwrap_or_default();
+                                        let label = format!(
+                                            "{} ({}){anchor_text}{suffix}",
+                                            backlink.title, backlink.path
+                                        );
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                Button::new(RichText::new(label).color(ACCENT))
+                                                    .min_size(egui::vec2(0.0, 26.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            clicked_backlink = Some((backlink.path.clone(), None));
+                                        }
+                                    }
+                                }
+                            }
                         });
+                    if scrolled {
+                        session.scroll_to_anchor = false;
+                    }
                 }
             });
+
+        if close_disambiguation {
+            self.disambiguation = None;
+        }
+        if close_attachment {
+            self.active_attachment = None;
+        }
+        if open_attachment_external && let Some(mut preview) = self.active_attachment.take() {
+            self.open_attachment_externally(&mut preview, attachments);
+            self.active_attachment = Some(preview);
+        }
 
         if draft_changed && let Some(session) = &mut self.document {
             if session.is_dirty() {
@@ -1384,9 +2101,32 @@ impl Workspace {
             session.save_error = None;
             session.backup_state = DraftBackupState::Idle;
             self.refresh_draft_index(drafts);
-            action = Some((Job::Open(path), Pending::Load));
+            action = Some((Job::Open { path, anchor: None }, Pending::Load));
         } else if should_save {
             action = self.start_save(drafts);
+        } else if let Some((path, kind, anchor)) = chosen_candidate {
+            action = self.open_target(path, kind, anchor);
+        } else if let Some(link) = clicked_link {
+            action = self.activate_link(&link);
+        } else if let Some((path, anchor)) = clicked_backlink {
+            action = self.open_target(path, LinkTargetKind::Note, anchor);
+        } else if let Some((from, to)) = move_action {
+            action = Some((
+                Job::Move {
+                    from,
+                    to,
+                    directory: self.directory.path.clone(),
+                },
+                Pending::Load,
+            ));
+        } else if let Some(path) = trash_action {
+            action = Some((
+                Job::Trash {
+                    path,
+                    directory: self.directory.path.clone(),
+                },
+                Pending::Load,
+            ));
         }
 
         action
@@ -1428,6 +2168,242 @@ impl Workspace {
             session.resume_recovered_draft();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn active_anchor_for_test(&self) -> Option<&str> {
+        self.document
+            .as_ref()
+            .and_then(|session| session.active_anchor.as_deref())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disambiguation_for_test(&self) -> Option<&Disambiguation> {
+        self.disambiguation.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_attachment_for_test(&self) -> Option<&AttachmentData> {
+        self.active_attachment.as_ref().map(|item| &item.data)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activate_link_raw_for_test(&mut self, raw: &str) -> Option<(Job, Pending)> {
+        let link = self
+            .document
+            .as_ref()?
+            .metadata
+            .as_ref()?
+            .links
+            .iter()
+            .find(|link| link.raw == raw)?
+            .clone();
+        self.activate_link(&link)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn choose_disambiguation_for_test(
+        &mut self,
+        index: usize,
+    ) -> Option<(Job, Pending)> {
+        let disambiguation = self.disambiguation.clone()?;
+        let candidate = disambiguation.candidates.get(index)?.clone();
+        self.open_target(candidate, disambiguation.target_kind, disambiguation.anchor)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_markdown_body(
+    ui: &mut egui::Ui,
+    body: &str,
+    links: &[ResolvedLink],
+    active_anchor: Option<&str>,
+    scroll_to_anchor: bool,
+    busy: bool,
+    scrolled: &mut bool,
+    clicked_link: &mut Option<ResolvedLink>,
+) {
+    let mut in_code_block = false;
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code_block = !in_code_block;
+            ui.add(Label::new(RichText::new(line).monospace().size(14.5).color(MUTED)).wrap());
+            continue;
+        }
+        if in_code_block {
+            ui.add(Label::new(RichText::new(line).monospace().size(14.5).color(MUTED)).wrap());
+            continue;
+        }
+        if let Some((level, heading_text)) = parse_heading_line(trimmed) {
+            let size = match level {
+                1 => 24.0,
+                2 => 20.5,
+                3 => 18.0,
+                _ => 16.5,
+            };
+            let matched = active_anchor.is_some_and(|anchor| anchor_matches(heading_text, anchor));
+            ui.add_space(6.0);
+            let response = if matched {
+                banner_frame(SELECTION, ACCENT)
+                    .show(ui, |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(heading_text)
+                                    .size(size)
+                                    .strong()
+                                    .color(ACCENT),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        )
+                    })
+                    .response
+            } else {
+                ui.add(
+                    Label::new(RichText::new(heading_text).size(size).strong())
+                        .wrap()
+                        .selectable(true),
+                )
+            };
+            if matched && scroll_to_anchor && !*scrolled {
+                response.scroll_to_me(Some(egui::Align::TOP));
+                *scrolled = true;
+            }
+            ui.add_space(2.0);
+            continue;
+        }
+
+        if line.is_empty() {
+            ui.add_space(6.0);
+            continue;
+        }
+
+        let segments = split_line_with_links(line, links);
+        if segments.len() == 1 && matches!(segments[0], LineSegment::Text(_)) {
+            ui.add(
+                Label::new(RichText::new(line).size(16.0))
+                    .wrap()
+                    .selectable(true),
+            );
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for segment in segments {
+                    match segment {
+                        LineSegment::Text(text) => {
+                            if !text.is_empty() {
+                                ui.add(Label::new(RichText::new(text).size(16.0)).selectable(true));
+                            }
+                        }
+                        LineSegment::Link(link) => {
+                            if render_link_chip(ui, link, busy) {
+                                *clicked_link = Some(link.clone());
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+
+enum LineSegment<'a> {
+    Text(&'a str),
+    Link(&'a ResolvedLink),
+}
+
+fn split_line_with_links<'a>(line: &'a str, links: &'a [ResolvedLink]) -> Vec<LineSegment<'a>> {
+    let mut segments = Vec::new();
+    let mut cursor = 0;
+    while cursor < line.len() {
+        let rest = &line[cursor..];
+        let mut best: Option<(usize, &'a ResolvedLink)> = None;
+        for link in links {
+            if link.raw.is_empty() {
+                continue;
+            }
+            if let Some(pos) = rest.find(&link.raw) {
+                let replace = match best {
+                    None => true,
+                    Some((best_pos, best_link)) => {
+                        pos < best_pos || (pos == best_pos && link.raw.len() > best_link.raw.len())
+                    }
+                };
+                if replace {
+                    best = Some((pos, link));
+                }
+            }
+        }
+        let Some((pos, link)) = best else {
+            segments.push(LineSegment::Text(rest));
+            break;
+        };
+        if pos > 0 {
+            segments.push(LineSegment::Text(&rest[..pos]));
+        }
+        segments.push(LineSegment::Link(link));
+        cursor += pos + link.raw.len();
+    }
+    if segments.is_empty() {
+        segments.push(LineSegment::Text(line));
+    }
+    segments
+}
+
+fn render_link_chip(ui: &mut egui::Ui, link: &ResolvedLink, busy: bool) -> bool {
+    let prefix = match link.target_kind {
+        LinkTargetKind::Note => "",
+        LinkTargetKind::Attachment => "첨부: ",
+    };
+    let (color, suffix) = match link.status {
+        LinkStatus::Resolved => (ACCENT, String::new()),
+        LinkStatus::Ambiguous => (WARNING, format!(" · 동명 {}개", link.candidates.len())),
+        LinkStatus::Unresolved => (MUTED, " · 없음".into()),
+    };
+    let text = format!("{prefix}{}{suffix}", link.label);
+    let hover = match link.status {
+        LinkStatus::Resolved => link
+            .candidates
+            .first()
+            .cloned()
+            .unwrap_or_else(|| link.raw.clone()),
+        LinkStatus::Ambiguous => format!("후보 선택: {}", link.candidates.join(", ")),
+        LinkStatus::Unresolved => format!("찾을 수 없음: {}", link.raw),
+    };
+    ui.add_enabled(
+        !busy,
+        Button::new(RichText::new(text).color(color).size(14.5)),
+    )
+    .on_hover_text(hover)
+    .clicked()
+}
+
+fn parse_heading_line(trimmed: &str) -> Option<(u8, &str)> {
+    let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let text = rest.trim().trim_end_matches('#').trim();
+    (!text.is_empty()).then_some((hashes as u8, text))
+}
+
+pub(crate) fn anchor_matches(heading: &str, anchor: &str) -> bool {
+    normalize_anchor(heading) == normalize_anchor(anchor)
+}
+
+fn normalize_anchor(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches('#')
+        .to_lowercase()
+        .split(|ch: char| ch.is_whitespace() || ch == '-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn folders(directory: &Directory) -> Vec<Entry> {
@@ -1565,11 +2541,15 @@ mod tests {
             Some(&store),
         );
         workspace.apply(
-            Reply::Document(Document {
-                path: path.into(),
-                content: original.into(),
-                hash: hash.clone(),
-            }),
+            Reply::Document {
+                document: Document {
+                    path: path.into(),
+                    content: original.into(),
+                    hash: hash.clone(),
+                },
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&store),
         );
@@ -1592,11 +2572,15 @@ mod tests {
         );
         assert_eq!(restarted.saved_draft_paths, vec![path.to_owned()]);
         restarted.apply(
-            Reply::Document(Document {
-                path: path.into(),
-                content: original.into(),
-                hash,
-            }),
+            Reply::Document {
+                document: Document {
+                    path: path.into(),
+                    content: original.into(),
+                    hash,
+                },
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&store),
         );
@@ -1639,11 +2623,15 @@ mod tests {
             Some(&store),
         );
         workspace.apply(
-            Reply::Document(Document {
-                path: path.into(),
-                content: original.into(),
-                hash: original_hash.clone(),
-            }),
+            Reply::Document {
+                document: Document {
+                    path: path.into(),
+                    content: original.into(),
+                    hash: original_hash.clone(),
+                },
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&store),
         );
@@ -1674,11 +2662,15 @@ mod tests {
             Some(&store),
         );
         restarted.apply(
-            Reply::Document(Document {
-                path: path.into(),
-                content: external_disk.into(),
-                hash: external_hash,
-            }),
+            Reply::Document {
+                document: Document {
+                    path: path.into(),
+                    content: external_disk.into(),
+                    hash: external_hash,
+                },
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&store),
         );
@@ -1721,11 +2713,15 @@ mod tests {
             Some(&store),
         );
         workspace.apply(
-            Reply::Document(Document {
-                path: "team/notes/테스트.md".into(),
-                content: original.into(),
-                hash: hash.clone(),
-            }),
+            Reply::Document {
+                document: Document {
+                    path: "team/notes/테스트.md".into(),
+                    content: original.into(),
+                    hash: hash.clone(),
+                },
+                metadata: None,
+                anchor: None,
+            },
             Some(Pending::Load),
             Some(&store),
         );
@@ -1750,7 +2746,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(wide_input, |ui| {
-            save_action = workspace.show(ui, false, false, None, Some(&store));
+            save_action = workspace.show(ui, false, false, None, Some(&store), None);
         });
         output.textures_delta.clear();
         match save_action {
@@ -1785,7 +2781,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(narrow_input, |ui| {
-            let _ = workspace.show(ui, false, false, None, Some(&store));
+            let _ = workspace.show(ui, false, false, None, Some(&store), None);
         });
         output.textures_delta.clear();
         assert!(workspace.creating_note);
@@ -1818,12 +2814,188 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(reader_input, |ui| {
-            reader_action = workspace.show(ui, false, false, None, Some(&store));
+            reader_action = workspace.show(ui, false, false, None, Some(&store), None);
         });
         output.textures_delta.clear();
         assert!(reader_action.is_none());
         assert!(!workspace.creating_note);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_navigation_disambiguation_anchors_and_attachments_flow() {
+        use crate::api::{Backlink, Heading, LinkKind};
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let content = "# 회의 메모\n\n## 핵심 안건\n\n- [[공통 노트#상세]]\n- [[#핵심 안건]]\n- ![[설계 도표.png]]\n";
+        let metadata = DocumentMetadata {
+            path: "team/notes/회의 메모.md".into(),
+            title: "회의 메모".into(),
+            tags: vec![],
+            headings: vec![
+                Heading {
+                    level: 1,
+                    text: "회의 메모".into(),
+                    anchor: "회의 메모".into(),
+                    line: 1,
+                },
+                Heading {
+                    level: 2,
+                    text: "핵심 안건".into(),
+                    anchor: "핵심 안건".into(),
+                    line: 3,
+                },
+            ],
+            links: vec![
+                ResolvedLink {
+                    kind: LinkKind::Wiki,
+                    raw: "[[공통 노트#상세]]".into(),
+                    target: "공통 노트".into(),
+                    anchor: Some("상세".into()),
+                    label: "공통 노트#상세".into(),
+                    target_kind: LinkTargetKind::Note,
+                    status: LinkStatus::Ambiguous,
+                    candidates: vec![
+                        "team/notes/a/공통 노트.md".into(),
+                        "team/notes/b/공통 노트.md".into(),
+                    ],
+                },
+                ResolvedLink {
+                    kind: LinkKind::Wiki,
+                    raw: "[[#핵심 안건]]".into(),
+                    target: String::new(),
+                    anchor: Some("핵심 안건".into()),
+                    label: "#핵심 안건".into(),
+                    target_kind: LinkTargetKind::Note,
+                    status: LinkStatus::Resolved,
+                    candidates: vec!["team/notes/회의 메모.md".into()],
+                },
+                ResolvedLink {
+                    kind: LinkKind::WikiEmbed,
+                    raw: "![[설계 도표.png]]".into(),
+                    target: "설계 도표.png".into(),
+                    anchor: None,
+                    label: "설계 도표.png".into(),
+                    target_kind: LinkTargetKind::Attachment,
+                    status: LinkStatus::Resolved,
+                    candidates: vec!["team/notes/_attachments/설계 도표.png".into()],
+                },
+            ],
+            backlinks: vec![Backlink {
+                path: "team/notes/a/공통 노트.md".into(),
+                title: "공통 노트 A".into(),
+                raw: "[[회의 메모#핵심 안건]]".into(),
+                anchor: Some("핵심 안건".into()),
+                ambiguous: false,
+            }],
+        };
+
+        let mut workspace = Workspace::new(
+            "http://127.0.0.1:3000".into(),
+            "reader".into(),
+            false,
+            Directory {
+                path: "team/notes".into(),
+                entries: vec![],
+            },
+            false,
+            None,
+        );
+        workspace.apply(
+            Reply::Document {
+                document: Document {
+                    path: "team/notes/회의 메모.md".into(),
+                    content: content.into(),
+                    hash: sha256_prefixed(content.as_bytes()),
+                },
+                metadata: Some(metadata),
+                anchor: None,
+            },
+            Some(Pending::Load),
+            None,
+        );
+
+        // Same-document heading anchor updates active_anchor without a network job.
+        assert!(
+            workspace
+                .activate_link_raw_for_test("[[#핵심 안건]]")
+                .is_none()
+        );
+        assert_eq!(workspace.active_anchor_for_test(), Some("핵심 안건"));
+        assert!(anchor_matches("핵심 안건", "핵심-안건"));
+
+        // Ambiguous wikilink opens disambiguation banner instead of guessing.
+        assert!(
+            workspace
+                .activate_link_raw_for_test("[[공통 노트#상세]]")
+                .is_none()
+        );
+        let disambiguation = workspace.disambiguation_for_test().expect("disambiguation");
+        assert_eq!(disambiguation.candidates.len(), 2);
+        assert_eq!(disambiguation.anchor.as_deref(), Some("상세"));
+
+        // Choosing candidate #1 dispatches Job::Open with the exact path and heading anchor.
+        match workspace.choose_disambiguation_for_test(1) {
+            Some((
+                Job::Open {
+                    path,
+                    anchor: Some(anchor),
+                },
+                Pending::Load,
+            )) => {
+                assert_eq!(path, "team/notes/b/공통 노트.md");
+                assert_eq!(anchor, "상세");
+            }
+            _ => panic!("expected Job::Open for chosen disambiguation candidate"),
+        }
+        assert!(workspace.disambiguation_for_test().is_none());
+
+        // Attachment embed dispatches Job::OpenAttachment and loads PNG preview with exact bytes.
+        match workspace.activate_link_raw_for_test("![[설계 도표.png]]") {
+            Some((Job::OpenAttachment { path, .. }, Pending::Load)) => {
+                assert_eq!(path, "team/notes/_attachments/설계 도표.png");
+            }
+            _ => panic!("expected Job::OpenAttachment"),
+        }
+        let mut png_bytes = Vec::new();
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([180, 229, 207, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let png_hash = sha256_prefixed(&png_bytes);
+        workspace.apply_attachment(
+            AttachmentData {
+                path: "team/notes/_attachments/설계 도표.png".into(),
+                content_type: "image/png".into(),
+                sha256: png_hash.clone(),
+                bytes: png_bytes.clone(),
+            },
+            false,
+            Some(&ctx),
+            None,
+        );
+        let active_attachment = workspace.active_attachment_for_test().expect("attachment");
+        assert_eq!(active_attachment.bytes, png_bytes);
+        assert_eq!(active_attachment.sha256, png_hash);
+
+        // Render wide layout with active anchor, attachment preview, links, and backlinks.
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1160.0, 740.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = workspace.show(ui, false, false, None, None, None);
+            },
+        );
+        output.textures_delta.clear();
     }
 }

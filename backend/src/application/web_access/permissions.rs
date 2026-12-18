@@ -30,10 +30,14 @@ impl WebAccess {
         matches!(self.role, Role::Editor)
     }
 
+    pub(crate) fn includes_canonical(&self, path: &CanonicalPath) -> bool {
+        self.root
+            .as_ref()
+            .is_none_or(|root| path != root && suffix_in(path, root).is_some())
+    }
+
     pub(crate) fn includes_file(&self, path: &MarkdownPath) -> bool {
-        self.root.as_ref().is_none_or(|root| {
-            path.as_canonical() != root && suffix_in(path.as_canonical(), root).is_some()
-        })
+        self.includes_canonical(path.as_canonical())
     }
 
     pub(crate) fn directory_access(&self, path: Option<&CanonicalPath>) -> DirectoryAccess<'_> {

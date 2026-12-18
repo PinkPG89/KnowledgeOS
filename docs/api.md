@@ -1,7 +1,7 @@
 # API Draft
 
 - 상태: Draft
-- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정, Tree, Search
+- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), PostgreSQL Object API(Ink 게시·조회·reconcile), AI 근거 초안·채택
 
 ## 원칙
 
@@ -21,7 +21,7 @@ API는 UI를 위한 얇은 파일 시스템 래퍼입니다. 원본 상태는 AP
 
 - `POST /api/web/session`은 JSON `{"id":"editor","token":"<로그인 키>"}`를 받는다. 성공 시 계정 `id`, `role`, `root`와 HttpOnly, SameSite=Strict 쿠키를 반환한다. HTTPS에서는 Secure와 `__Host-` 접두사를 적용한다. 세션은 발급 후 8시간 유효하다.
 - `GET /api/web/session`은 현재 계정 정보를 반환한다. `DELETE /api/web/session`은 세션을 폐기하고 쿠키를 만료시킨다.
-- `/api/files`, `/api/files/{*path}`, `/api/tree`, `/api/search`는 웹 세션이 필요하다. `reader`는 계정의 `root` 아래를 조회·검색하고 `editor`는 같은 범위에서 생성·수정할 수 있다. Tree는 루트에서 허용 폴더에 이르는 경로를 표시한다. 범위 제한 계정의 검색 결과는 허용 경로를 기준으로 정렬한다.
+- `/api/files`, `/api/files/{*path}`, `/api/attachments/{*path}`, `/api/metadata/{*path}`, `/api/tree`, `/api/search`는 웹 세션이 필요하다. `reader`는 계정의 `root` 아래를 조회·검색·링크 해석·첨부 열람할 수 있고 `editor`는 같은 범위에서 생성·수정할 수 있다. Tree는 루트에서 허용 폴더에 이르는 경로를 표시한다. 범위 제한 계정의 검색·메타데이터·첨부 조회는 허용 경로 안에서만 동작한다.
 - 로그인·로그아웃·파일 생성·수정 요청은 설정한 브라우저 origin과 정확히 일치하는 `Origin`을 요구한다. React가 보내는 `X-KnowledgeOS-Account`는 현재 세션과 일치해야 한다.
 - 인증이 없거나 만료되면 `401 web_login_required`, 권한 또는 origin 검증이 실패하면 `403 web_access_denied`를 반환한다. 웹 세션과 보호된 Markdown 응답은 `Cache-Control: no-store`를 사용한다.
 
@@ -237,7 +237,7 @@ POST /api/files
 
 ### Create Directory
 
-상태: Planned
+상태: Implemented
 
 ```http
 POST /api/directories
@@ -251,7 +251,7 @@ POST /api/directories
 
 ### Rename
 
-상태: Planned
+상태: Implemented
 
 ```http
 POST /api/move
@@ -264,24 +264,37 @@ POST /api/move
 }
 ```
 
+Markdown 파일 또는 폴더를 이동·이름 변경하고 계정 권한 범위 내 다른 문서의 상대 Markdown 링크와 `[[wikilink]]`를 자동 갱신합니다(`updated_links`에 갱신 파일과 건수 반환).
+
 ### Delete
 
-상태: Planned
+상태: Implemented
 
 ```http
 DELETE /api/files/{*path}
 ```
 
-초기 정책은 실제 삭제가 아니라 `_trash/` 이동입니다.
+실제 삭제 대신 `_trash/<YYYY-MM-DD>/<original_path>`로 이동하고 검색 인덱스에서 제거합니다.
 
 응답:
 
 ```json
 {
   "path": "projects/old.md",
-  "trashed_path": "_trash/2026-07-12/projects-old.md"
+  "trashed_path": "_trash/2026-12-18/projects/old.md"
 }
 ```
+
+### Trash List & Restore
+
+상태: Implemented
+
+```http
+GET /api/trash
+POST /api/trash/restore
+```
+
+`POST /api/trash/restore` 요청은 `{"trashed_path":"_trash/...","target_path":null}`을 받아 계정 권한 범위 안의 원래 경로(또는 지정 경로)로 복원하고 검색 인덱스에 즉시 재반영합니다.
 
 ### Search
 
@@ -330,23 +343,87 @@ DB/index가 깨져도 이 endpoint로 복구 가능해야 합니다.
 
 ### Metadata
 
-상태: Planned
+상태: Implemented
 
 ```http
 GET /api/metadata/{*path}
 ```
 
+권한이 허용된 계정 범위(`root`) 안에서 문서의 제목, 태그, 헤딩 앵커, 상대 Markdown 링크·`[[wikilink]]`·`![[첨부]]` 해석 결과와 백링크를 반환합니다. 동명 노트나 첨부가 여러 개 있으면 `status: "ambiguous"`와 후보 경로 목록을 반환하며, 권한 범위 밖의 문서·첨부·백링크는 노출하지 않습니다.
+
 응답:
 
 ```json
 {
-  "path": "projects/agent.md",
-  "title": "Agent",
-  "tags": ["architecture", "knowledgeos"],
-  "links": ["projects/knowledgeos/api-design.md"],
-  "backlinks": ["daily/2026-07-11.md"]
+  "path": "team/notes/회의 메모.md",
+  "title": "회의 메모",
+  "tags": ["mac", "links"],
+  "headings": [
+    { "level": 1, "text": "회의 메모", "anchor": "회의 메모", "line": 6 },
+    { "level": 2, "text": "핵심 안건", "anchor": "핵심 안건", "line": 8 }
+  ],
+  "links": [
+    {
+      "kind": "wiki",
+      "raw": "[[공통 노트#상세|공통 보기]]",
+      "target": "공통 노트",
+      "anchor": "상세",
+      "label": "공통 보기",
+      "target_kind": "note",
+      "status": "ambiguous",
+      "candidates": ["team/notes/a/공통 노트.md", "team/notes/b/공통 노트.md"]
+    },
+    {
+      "kind": "wiki_embed",
+      "raw": "![[설계 도표.png]]",
+      "target": "설계 도표.png",
+      "label": "설계 도표.png",
+      "target_kind": "attachment",
+      "status": "resolved",
+      "candidates": ["team/notes/_attachments/설계 도표.png"]
+    }
+  ],
+  "backlinks": [
+    {
+      "path": "team/notes/a/공통 노트.md",
+      "title": "공통 노트 A",
+      "raw": "[[회의 메모#핵심 안건]]",
+      "anchor": "핵심 안건",
+      "ambiguous": false
+    }
+  ]
 }
 ```
+
+### Read Attachment
+
+상태: Implemented
+
+```http
+GET /api/attachments/{*path}
+```
+
+- 허용된 이미지(`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`)와 `.pdf` 파일의 원본 바이트를 변형 없이 반환합니다.
+- `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline`, `ETag`, `X-Content-Sha256`, `Cache-Control: no-store` 헤더를 포함합니다.
+- 기본 최대 크기는 25 MiB이며 `KNOWLEDGEOS_MAX_ATTACHMENT_BYTES`로 변경할 수 있습니다.
+- 허용되지 않은 확장자는 `422 unsupported_attachment_type`, 계정 `root` 밖 경로는 `403 web_access_denied`, 심볼릭링크나 Vault 밖 경로는 `403 path_not_allowed`를 반환합니다.
+
+### PostgreSQL Knowledge Object API
+
+상태: Implemented (`KNOWLEDGEOS_POSTGRES_URL` 설정 시 활성화)
+
+- `POST /api/objects/ink`: `editor` 권한 + `Idempotency-Key` 헤더(또는 body 필드) + strict `InkDocument` JSON으로 Ink Object를 게시합니다. 동일 키·동일 payload 재전송 시 `200 OK`와 `replayed: true`를 반환하고 중복 revision을 만들지 않습니다. 다른 payload면 `409 idempotency_conflict`입니다.
+- `GET /api/objects`: 계정 권한 범위 안의 Object 목록을 반환합니다.
+- `GET /api/objects/{object_id}`: DB 메타데이터와 `ObjectStore` manifest, 원본 `InkDocument`를 무결성 검증 후 반환합니다.
+- `GET /api/objects/{object_id}/blobs/{blob_id}`: 해당 Object가 참조하는 원본 blob 바이트를 SHA-256 검증 후 반환합니다.
+- `POST /api/objects/reconcile`: PostgreSQL 레코드와 `ObjectStore`/`BlobStore` 파일 원본 간 정합성을 전수 검증합니다. 상세 계약은 [PostgreSQL · Object 저장 계약](object-storage-contract.md)을 따릅니다.
+
+### AI Grounded Drafts
+
+상태: Implemented
+
+- `POST /api/ai/drafts`: `{"query":"...","title":"...(선택)","limit":5}`로 계정 권한 범위 안의 Markdown 문서와 Ink Object만 인용한 초안(`citations`, `draft_markdown`)을 생성합니다.
+- `POST /api/ai/drafts/accept`: `editor` 권한으로 검토한 초안을 허용 경로에 새 `.md` 파일로 저장하고 검색 인덱스에 즉시 반영합니다.
 
 ### Git Version Snapshot
 

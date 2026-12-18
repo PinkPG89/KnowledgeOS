@@ -15,11 +15,20 @@
 //! - [`markdown`]: 메타데이터 기반 읽기 중 변경 감지 및 안전한 UTF-8 마크다운 판독
 //! - [`markdown_writer`]: 원자적 파일 교체와 backend process 내부 hash 충돌 제어
 
+/// Vault 경계와 심볼릭링크 정책 아래 허용된 첨부파일 원본 바이트를 읽는 판독기 모듈입니다.
+pub mod attachment;
+
 /// 원본 binary를 SHA-256 content-addressed immutable blob으로 저장하는 어댑터입니다.
 pub mod blob_store;
 
 /// 검증된 manifest를 staging directory에서 완성한 뒤 atomic publish하는 어댑터입니다.
 pub mod object_store;
+
+/// `PostgreSQL` 메타데이터·멱등성 테이블과 `BlobStore`·`ObjectStore`를 조율하는 어댑터입니다.
+pub mod object_pg;
+
+/// 권한 범위 내 문서 링크·첨부 후보 해석과 백링크 계산 어댑터입니다.
+pub mod links;
 
 /// 디스크에서 안전하게 UTF-8 마크다운 파일 스냅샷을 읽어오는 판독기 모듈입니다.
 pub mod markdown;
@@ -78,3 +87,6 @@ pub mod tree;
 
 /// 마크다운 저장소(Vault)의 물리적 루트 검증, 바운더리 체크, 심볼릭 링크 보안 격리를 수행하는 핵심 모듈입니다.
 pub mod vault;
+
+/// 폴더 생성, 이동·이름 변경(링크 자동 갱신 포함), `_trash/` 이동·복원을 담당합니다.
+pub mod vault_ops;

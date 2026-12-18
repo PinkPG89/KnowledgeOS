@@ -20,10 +20,16 @@ pub struct AppConfig {
     pub knowledge_root: PathBuf,
     /// 검색 인덱스와 Vault 식별자, 키 작업 이력을 저장하는 Vault 외부 경로
     pub state_root: PathBuf,
+    /// Knowledge Object의 immutable blob과 manifest를 저장하는 경로
+    pub object_root: PathBuf,
+    /// `PostgreSQL` Object 저장소 연결 문자열 (선택)
+    pub postgres_url: Option<String>,
     /// 로깅 시스템(`tracing`)에서 적용할 로그 범위와 필터 옵션
     pub log_filter: String,
     /// API가 한 번에 읽을 수 있는 Markdown file의 최대 byte 수
     pub max_markdown_bytes: u64,
+    /// API가 한 번에 읽을 수 있는 첨부파일의 최대 byte 수
+    pub max_attachment_bytes: u64,
     /// 웹 세션과 Native 세션에 사용하는 브라우저 origin입니다.
     pub trusted_origin: String,
     pub web_accounts: WebAccounts,
@@ -42,6 +48,8 @@ impl AppConfig {
     const DEFAULT_LOG_FILTER: &'static str = "knowledgeos_backend=info";
     /// 모바일 JSON 응답과 process memory를 제한하는 기본 Markdown 크기입니다.
     pub const DEFAULT_MAX_MARKDOWN_BYTES: u64 = 5 * 1024 * 1024;
+    /// 첨부 이미지·PDF 읽기의 기본 최대 크기(25 MiB)입니다.
+    pub const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 
     /// `KNOWLEDGEOS_` 접두사를 가지는 시스템 환경 변수에서 설정값을 읽어들이고,
     /// 알맞은 타입으로 변환 및 검증한 뒤 `AppConfig` 인스턴스를 생성해 반환합니다.
@@ -67,8 +75,17 @@ impl AppConfig {
             env::var("KNOWLEDGEOS_STATE_ROOT")
                 .unwrap_or_else(|_| Self::DEFAULT_STATE_ROOT.to_owned()),
         );
+        let object_root = env::var_os("KNOWLEDGEOS_OBJECT_ROOT")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| state_root.join("object-store"), PathBuf::from);
+        let postgres_url = env::var("KNOWLEDGEOS_POSTGRES_URL")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
         let max_markdown_value = env::var("KNOWLEDGEOS_MAX_MARKDOWN_BYTES").ok();
         let max_markdown_bytes = parse_max_markdown_bytes(max_markdown_value.as_deref())?;
+        let max_attachment_value = env::var("KNOWLEDGEOS_MAX_ATTACHMENT_BYTES").ok();
+        let max_attachment_bytes = parse_max_attachment_bytes(max_attachment_value.as_deref())?;
         let trusted_origin = match env::var("KNOWLEDGEOS_TRUSTED_ORIGIN") {
             Ok(value) => validate_trusted_origin(&value)?.to_owned(),
             Err(env::VarError::NotPresent) if bind_address.ip().is_loopback() => {
@@ -94,10 +111,13 @@ impl AppConfig {
             bind_address,
             knowledge_root,
             state_root,
+            object_root,
+            postgres_url,
             // KNOWLEDGEOS_LOG 환경 변수를 조회하여 로깅 범위 필터를 구성하며, 없을 시 기본 필터를 사용합니다.
             log_filter: env::var("KNOWLEDGEOS_LOG")
                 .unwrap_or_else(|_| Self::DEFAULT_LOG_FILTER.to_owned()),
             max_markdown_bytes,
+            max_attachment_bytes,
             trusted_origin,
             web_accounts,
         })
@@ -111,15 +131,19 @@ impl AppConfig {
     pub fn for_test(knowledge_root: impl Into<PathBuf>) -> Self {
         let knowledge_root = knowledge_root.into();
         let state_root = knowledge_root.join(".knowledgeos");
+        let object_root = state_root.join("object-store");
         Self {
             // 테스트 시에는 항상 고정된 로컬 IP `127.0.0.1:3000` 주소를 주입합니다.
             bind_address: SocketAddr::from(([127, 0, 0, 1], 3000)),
             // 테스트용 지식 저장소 루트 폴더를 "knowledge"로 지정합니다.
             knowledge_root,
             state_root,
+            object_root,
+            postgres_url: None,
             // 디버그 출력 로그 필터를 설정합니다.
             log_filter: Self::DEFAULT_LOG_FILTER.to_owned(),
             max_markdown_bytes: Self::DEFAULT_MAX_MARKDOWN_BYTES,
+            max_attachment_bytes: Self::DEFAULT_MAX_ATTACHMENT_BYTES,
             trusted_origin: "http://127.0.0.1:3000".to_owned(),
             web_accounts: WebAccounts::default(),
         }
@@ -138,6 +162,17 @@ fn parse_max_markdown_bytes(value: Option<&str>) -> Result<u64, AppError> {
     };
     if maximum == 0 {
         return Err(AppError::ZeroMaxMarkdownBytes);
+    }
+    Ok(maximum)
+}
+
+fn parse_max_attachment_bytes(value: Option<&str>) -> Result<u64, AppError> {
+    let maximum = match value {
+        Some(value) => value.parse().map_err(AppError::InvalidMaxAttachmentBytes)?,
+        None => AppConfig::DEFAULT_MAX_ATTACHMENT_BYTES,
+    };
+    if maximum == 0 {
+        return Err(AppError::ZeroMaxAttachmentBytes);
     }
     Ok(maximum)
 }

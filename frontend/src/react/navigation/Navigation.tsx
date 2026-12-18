@@ -1,3 +1,5 @@
+import AiDraftPanel from '../ai/AiDraftPanel'
+import ObjectsPanel from '../objects/ObjectsPanel'
 import type { WorkspaceAccess } from '../session/webSession'
 import FileTreePanel from './FileTreePanel'
 import SearchPanel from './SearchPanel'
@@ -5,7 +7,7 @@ import { useNavigationSearch } from './useNavigationSearch'
 import { useNavigationTree } from './useNavigationTree'
 import './navigation.css'
 
-export type NavigationMode = 'files' | 'search'
+export type NavigationMode = 'files' | 'search' | 'objects' | 'ai'
 
 export interface NavigationProps {
   access: WorkspaceAccess
@@ -44,8 +46,34 @@ export default function Navigation({
         >
           검색
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'objects'}
+          onClick={() => onModeChange('objects')}
+        >
+          객체
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'ai'}
+          onClick={() => onModeChange('ai')}
+        >
+          AI 초안
+        </button>
       </div>
-      {mode === 'files' ? <FileTreePanel {...treeProps} /> : <SearchPanel {...searchProps} />}
+      {mode === 'files' && <FileTreePanel {...treeProps} />}
+      {mode === 'search' && <SearchPanel {...searchProps} />}
+      {mode === 'objects' && <ObjectsPanel client={access.objectClient} />}
+      {mode === 'ai' && (
+        <AiDraftPanel
+          client={access.aiDraftClient}
+          canEdit={access.canEdit}
+          root={access.root}
+          onOpen={onOpen}
+        />
+      )}
     </aside>
   )
 }

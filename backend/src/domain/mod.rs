@@ -13,6 +13,8 @@ pub mod document;
 pub mod key_lifecycle;
 /// Multimodal Knowledge Object identity와 source manifest 규칙입니다.
 pub mod knowledge_object;
+/// 문서 헤딩, 내부 링크·첨부 해석과 백링크 응답 모델입니다.
+pub mod links;
 // 경로 검증 및 마크다운 파일 전용 경로 규칙을 다루는 `path` 하위 모듈을 공개합니다.
 pub mod path;
 /// 검색 index에 저장할 Markdown 파생 데이터를 정의합니다.

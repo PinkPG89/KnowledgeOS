@@ -1,4 +1,6 @@
+import type { AiDraftClient } from '@/services/aiDraftClient'
 import type { MarkdownClient, MarkdownCreateClient } from '@/services/markdownClient'
+import type { ObjectClient } from '@/services/objectClient'
 import type { SearchClient } from '@/services/searchClient'
 import type { TreeClient } from '@/services/treeClient'
 
@@ -15,4 +17,6 @@ export interface WorkspaceAccess {
   markdownClient: MarkdownClient & MarkdownCreateClient
   treeClient: TreeClient
   searchClient: SearchClient
+  objectClient?: ObjectClient
+  aiDraftClient?: AiDraftClient
 }

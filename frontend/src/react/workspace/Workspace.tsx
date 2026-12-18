@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router'
 
-import Navigation from '../navigation/Navigation'
+import Navigation, { type NavigationMode } from '../navigation/Navigation'
 import PwaNotice from './PwaNotice'
 import { documentUrl, readWorkspaceRoute } from '../route'
 import type { WorkspaceAccess } from '../session/webSession'
@@ -46,7 +46,7 @@ export default function Workspace({
   const activePath = route.kind === 'document' ? route.path : null
   const online = useOnlineStatus()
   const [dirty, setDirty] = useState(false)
-  const [mode, setMode] = useState<'files' | 'search'>('files')
+  const [mode, setMode] = useState<NavigationMode>('files')
   const [navigationPath, setNavigationPath] = useState<string | null>(null)
   const navigationVisible = navigationPath === pathname || route.kind === 'workspace'
   const blocker = useBlocker(

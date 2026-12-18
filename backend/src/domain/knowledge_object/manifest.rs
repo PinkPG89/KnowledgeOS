@@ -81,12 +81,14 @@ impl<'de> Deserialize<'de> for Timestamp {
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeObjectType {
     VoiceNote,
+    InkNote,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactRole {
     OriginalAudio,
+    OriginalInk,
     AcceptedTranscript,
     AcceptedSummary,
 }
@@ -331,6 +333,7 @@ impl ObjectManifest {
     ) -> Result<Self, ManifestError> {
         validate_manifest(
             schema_version,
+            object_type,
             revision,
             &title,
             &tags,
@@ -477,7 +480,11 @@ fn validate_artifact(
         return Err(ManifestError::EmptyArtifactBlob(role));
     }
     match (role, source_kind, derivation_id) {
-        (ArtifactRole::OriginalAudio, ArtifactSourceKind::Original, None)
+        (
+            ArtifactRole::OriginalAudio | ArtifactRole::OriginalInk,
+            ArtifactSourceKind::Original,
+            None,
+        )
         | (
             ArtifactRole::AcceptedTranscript | ArtifactRole::AcceptedSummary,
             ArtifactSourceKind::User,
@@ -501,6 +508,7 @@ fn validate_artifact(
 #[allow(clippy::too_many_arguments)]
 fn validate_manifest(
     schema_version: u32,
+    object_type: KnowledgeObjectType,
     revision: u64,
     title: &str,
     tags: &[String],
@@ -526,20 +534,35 @@ fn validate_manifest(
 
     let mut artifact_ids = std::collections::HashSet::with_capacity(artifacts.len());
     let mut original_audio_count = 0_usize;
+    let mut original_ink_count = 0_usize;
     for artifact in artifacts {
         if !artifact_ids.insert(artifact.artifact_id()) {
             return Err(ManifestError::DuplicateArtifactId(
                 artifact.artifact_id().to_string(),
             ));
         }
-        if artifact.role() == ArtifactRole::OriginalAudio {
-            original_audio_count += 1;
+        match artifact.role() {
+            ArtifactRole::OriginalAudio => original_audio_count += 1,
+            ArtifactRole::OriginalInk => original_ink_count += 1,
+            ArtifactRole::AcceptedTranscript | ArtifactRole::AcceptedSummary => {}
         }
     }
-    match original_audio_count {
-        0 => return Err(ManifestError::OriginalAudioRequired),
-        1 => {}
-        count => return Err(ManifestError::MultipleOriginalAudio(count)),
+    match object_type {
+        KnowledgeObjectType::VoiceNote => match original_audio_count {
+            0 => return Err(ManifestError::OriginalAudioRequired),
+            1 => {}
+            count => return Err(ManifestError::MultipleOriginalAudio(count)),
+        },
+        KnowledgeObjectType::InkNote => {
+            match original_ink_count {
+                0 => return Err(ManifestError::OriginalInkRequired),
+                1 => {}
+                count => return Err(ManifestError::MultipleOriginalInk(count)),
+            }
+            if original_audio_count > 1 {
+                return Err(ManifestError::MultipleOriginalAudio(original_audio_count));
+            }
+        }
     }
 
     for key in extensions.keys() {
@@ -644,6 +667,10 @@ pub enum ManifestError {
     OriginalAudioRequired,
     #[error("voice object has {0} original audio artifacts; exactly one is required")]
     MultipleOriginalAudio(usize),
+    #[error("ink object requires exactly one original ink artifact")]
+    OriginalInkRequired,
+    #[error("ink object has {0} original ink artifacts; exactly one is required")]
+    MultipleOriginalInk(usize),
     #[error("extension key must contain lowercase namespaced segments: {0}")]
     InvalidExtensionKey(String),
     #[error("invalid RFC3339 timestamp: {0}")]
