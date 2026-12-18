@@ -66,7 +66,7 @@ Mac mini에서 Rust 1.97 이상으로 빌드한다. 저장소 루트에서 다�
 cargo run --locked --manifest-path apps/macos/Cargo.toml -- --demo
 ```
 
-로컬 Axum에 연결하려면 [합성 Vault와 계정 설정](#로컬-실행)의 환경 변수를 사용하고, Mac 앱용 서버의 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다. 접속 화면에서 `127.0.0.1:3000`과 `reader` 또는 `editor` 계정의 로그인 키를 입력한다. 다른 포트를 사용하면 바인드 주소, trusted origin, 앱 접속 주소의 포트를 일치시킨다. `editor` 계정은 현재 폴더에서 `+ 새 노트`(`⌘N`)로 `.md` 파일을 만들고 `편집` 모드에서 `⌘S`로 저장할 수 있으며, 미저장 초안은 `~/Library/Application Support/KnowledgeOS/drafts`(`KNOWLEDGEOS_MACOS_DRAFT_DIR`로 경로 재지정 가능)에 계정·origin별로 보관된다. 앱은 로컬 HTTP의 루프백 IP에 연결하며, HTTPS 원격 서버 연결은 후속 범위다.
+로컬 Axum에 연결하려면 [합성 Vault와 계정 설정](#로컬-실행)의 환경 변수를 사용하고, Mac 앱용 서버의 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다. 접속 화면에서 `127.0.0.1:3000`과 `reader` 또는 `editor` 계정의 로그인 키를 입력한다. 다른 포트를 사용하면 바인드 주소, trusted origin, 앱 접속 주소의 포트를 일치시킨다. `editor` 계정은 현재 폴더에서 `+ 새 노트`(`⌘N`)로 `.md` 파일을 만들고 `편집` 모드에서 `⌘S`로 저장할 수 있으며, 미저장 초안은 `~/Library/Application Support/KnowledgeOS/drafts`(`KNOWLEDGEOS_MACOS_DRAFT_DIR`로 경로 재지정 가능)에 계정·origin별로 보관된다. `![[첨부]]`로 연 PNG·PDF의 시스템 뷰어 열기용 원본 바이트 캐시는 `~/Library/Application Support/KnowledgeOS/attachments`(`KNOWLEDGEOS_MACOS_ATTACHMENT_DIR`로 경로 재지정 가능)에 저장된다. 앱은 로컬 HTTP의 루프백 IP에 연결하며, HTTPS 원격 서버 연결은 후속 범위다.
 
 ```sh
 cargo fmt --manifest-path apps/macos/Cargo.toml -- --check
@@ -82,15 +82,43 @@ scripts/package-macos.sh
 
 Mac mini(arm64)에서 로컬 Axum 통합 테스트(`reader` 범위·한글 검색·쓰기 차단·로그아웃, `editor` 한글·공백 경로 `.md` 생성·편집·저장·재열람, YAML·링크 원문 보존, `409 write_conflict`와 앱 재실행 후 초안 복구), 단위 테스트 10건, Clippy, 릴리스 `.app` 패키징·서명 검증을 통과했다.
 
+2026-12-18 Linux x86_64에서 노트 연결과 첨부 기능(`GET /api/metadata/{*path}`, `GET /api/attachments/{*path}`, 상대 링크·`[[wikilink]]`·제목 앵커·동명 노트 선택·백링크·PNG 인라인 미리보기 및 PNG/PDF 원본 바이트 보존)을 추가하고 백엔드 계약 테스트(`links_and_attachments_contract`), macOS 앱 단위 테스트 12건, 라이브 Axum 통합 테스트 2건, `cargo fmt`, `cargo clippy -- -D warnings`를 통과했다. Mac mini arm64 실기기 UI 및 `.app` 패키징 확인이 남아 있다.
+
+## Galaxy Android 앱 (Docker 빌드)
+
+Linux 서버에 Android Studio 없이도 [`docker/android-builder.Dockerfile`](../docker/android-builder.Dockerfile)(Temurin JDK 17, Gradle 8.13, Android SDK 35, Build Tools 35.0.0)로 [`apps/galaxy/`](../apps/galaxy/)를 빌드·테스트하고 Debug APK를 생성할 수 있다.
+
+```bash
+docker build -t knowledgeos-android-builder:local -f docker/android-builder.Dockerfile .
+docker run --rm \
+  -v "$(pwd):/workspace" \
+  -v knowledgeos-gradle-cache:/root/.gradle \
+  -e GRADLE_USER_HOME=/root/.gradle \
+  knowledgeos-android-builder:local \
+  bash -lc "set -euo pipefail
+    gradle --no-daemon -p /workspace/apps/galaxy/ink-contract verifyInkFixture
+    gradle --no-daemon -p /workspace/apps/galaxy :app:testDebugUnitTest :app:assembleDebug
+    chown -R $(id -u):$(id -g) /workspace/apps/galaxy"
+```
+
+생성된 Debug APK는 `apps/galaxy/app/build/outputs/apk/debug/app-debug.apk`에 출력되며, Galaxy Tab에 USB 디버깅 연결 후 `adb install -r apps/galaxy/app/build/outputs/apk/debug/app-debug.apk`로 설치해 실기기 검증을 진행할 수 있다.
+
+2026-12-18 Linux x86_64 Docker에서 `ink-contract:verifyInkFixture`("Ink v1 fixture matches the Rust reference"), `:app:testDebugUnitTest`(5개 스위트 7건: 좌표 변환, 손바닥 차단 필터, 펜/형광펜/지우개/Undo/Redo, 오프라인 원자 저장·재실행 복원, 루프백 세션 로그인 및 `Idempotency-Key` 재전송), `:app:assembleDebug`(`dev.pinkpg.knowledgeos.galaxy`, minSdk 29 / targetSdk 35, `libink.so` 포함) 및 `aapt2 dump badging` 확인을 통과했다. 실기기 Galaxy Tab에서의 S펜 저지연 반응, 손바닥 오입력 체감, 비행기 모드 강제 종료 복구 검증은 남아 있다.
+
 ## 개발 항목과 검증
 
 | 영역 | 파일 또는 경로 | 검증 |
 | --- | --- | --- |
 | Markdown HTTP | [`backend/src/api/`](../backend/src/api/) | 파일 읽기·생성·수정, Tree, Search 계약 테스트 |
 | 웹 세션 | [`backend/tests/web_access_contract.rs`](../backend/tests/web_access_contract.rs) | 미인증 요청, 폴더 경계, 역할, origin, 충돌 및 로그아웃 검증 |
+| 링크와 첨부 | [`backend/tests/links_and_attachments_contract.rs`](../backend/tests/links_and_attachments_contract.rs) | 상대 링크, `[[wikilink]]`, 동명 노트, 제목 앵커, 권한 내 백링크, PNG/PDF 원본 바이트·권한 검증 |
+| Vault 정리 | [`backend/tests/vault_ops_contract.rs`](../backend/tests/vault_ops_contract.rs) | 폴더 생성, 파일·폴더 이동 및 링크 자동 갱신, `_trash/` 이동·조회·복원 검증 |
+| AI 근거 초안 | [`backend/tests/ai_drafts_contract.rs`](../backend/tests/ai_drafts_contract.rs) | 권한 내 원본 인용 초안 생성, 비공개 차단, 채택 저장 및 재검색 검증 |
+| Object·PostgreSQL | [`docs/object-storage-contract.md`](object-storage-contract.md) · [`backend/src/api/objects.rs`](../backend/src/api/objects.rs) | `postgres:18.7-alpine` 격리 게시, `Idempotency-Key` 재전송 중복 방지, 권한 차단, `pg_dump`·파일 별도 경로 복구(`reconcile`) 검증 |
 | 저장소와 인덱스 | [`backend/src/infrastructure/`](../backend/src/infrastructure/) | 경로 격리, atomic update, startup·incremental index 테스트 |
 | Ink 계약 | [`backend/tests/ink_document_contract.rs`](../backend/tests/ink_document_contract.rs) | 정상·오류 fixture와 후속 Android encoder 호환성 |
-| React PWA | [`frontend/src/react/`](../frontend/src/react/) | 파일 탐색·검색·딥링크 테스트, Chromium 저장 충돌·초안 복구·오프라인 App Shell 확인 |
+| Galaxy Android 앱 | [`apps/galaxy/app/`](../apps/galaxy/app/) · [`docker/android-builder.Dockerfile`](../docker/android-builder.Dockerfile) | Docker Android SDK 35에서 `verifyInkFixture`, JVM 단위 테스트 7건, Debug APK 빌드 검증(실기기 S펜 검증 대기) |
+| React PWA | [`frontend/src/react/`](../frontend/src/react/) | 파일 탐색·검색·딥링크·Ink v1 Object 프리뷰·AI 근거 초안 테스트(117건), PWA 빌드 검증 |
 
 ```bash
 cargo fmt --manifest-path backend/Cargo.toml --all -- --check

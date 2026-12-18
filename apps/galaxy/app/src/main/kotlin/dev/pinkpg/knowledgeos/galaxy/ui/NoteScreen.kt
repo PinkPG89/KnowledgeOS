@@ -1,0 +1,409 @@
+package dev.pinkpg.knowledgeos.galaxy.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.pinkpg.knowledgeos.galaxy.capture.ActiveEditorTool
+import dev.pinkpg.knowledgeos.galaxy.capture.InkAuthoringHost
+import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
+import dev.pinkpg.knowledgeos.galaxy.capture.PalmRejectionFilter
+import dev.pinkpg.knowledgeos.galaxy.storage.LocalInkRepository
+import dev.pinkpg.knowledgeos.galaxy.storage.LocalNoteState
+import dev.pinkpg.knowledgeos.galaxy.sync.KnowledgeOsSyncClient
+import dev.pinkpg.knowledgeos.galaxy.sync.SyncEndpointConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun NoteScreen(
+    controller: InkCanvasController,
+    palmFilter: PalmRejectionFilter,
+    repository: LocalInkRepository,
+    initialState: LocalNoteState?,
+    onNoteSaved: (LocalNoteState) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val syncClient = remember { KnowledgeOsSyncClient() }
+
+    var noteTitle by remember { mutableStateOf(initialState?.title ?: "Galaxy 필기 노트") }
+    var activeTool by remember { mutableStateOf(controller.activeTool) }
+    var stylusOnly by remember { mutableStateOf(palmFilter.stylusOnlyMode) }
+    var localState by remember { mutableStateOf(initialState) }
+    var canvasRevision by remember { mutableIntStateOf(0) }
+    var hostRef by remember { mutableStateOf<InkAuthoringHost?>(null) }
+
+    var showSyncDialog by remember { mutableStateOf(false) }
+    var serverUrl by remember { mutableStateOf("http://10.0.2.2:3000") }
+    var accountId by remember { mutableStateOf("owner") }
+    var loginToken by remember { mutableStateOf("") }
+    var isSyncing by remember { mutableStateOf(false) }
+    var syncError by remember { mutableStateOf<String?>(null) }
+    var syncBanner by remember { mutableStateOf<String?>(null) }
+
+    fun persistOfflineNow(title: String = noteTitle) {
+        val saved = repository.saveOffline(title = title.ifBlank { "Galaxy 필기 노트" }, document = controller.toDocument())
+        localState = saved
+        onNoteSaved(saved)
+    }
+
+    val strokeCount = remember(canvasRevision, localState) { controller.currentStrokes.size }
+    val canUndo = remember(canvasRevision) { controller.canUndo }
+    val canRedo = remember(canvasRevision) { controller.canRedo }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFFF1F5F9),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // 상단 바: 제목 + 도구 + 상태 배지(로컬 저장 / 서버 동기화 분리 표시)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = noteTitle,
+                            onValueChange = { updated ->
+                                noteTitle = updated
+                                persistOfflineNow(updated)
+                            },
+                            label = { Text("노트 제목") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        StatusBadge(
+                            label = if (localState != null) "로컬 저장됨 · 획 ${strokeCount}개" else "로컬 대기",
+                            bg = Color(0xFFECFDF5),
+                            fg = Color(0xFF065F46),
+                        )
+
+                        val syncLabel = when {
+                            isSyncing -> "동기화 중…"
+                            localState?.isSyncedLatest == true -> "서버 동기화됨 rev ${localState?.syncedRevision}"
+                            localState?.syncedObjectId != null -> "로컬 변경 있음 (미동기화)"
+                            else -> "오프라인 전용 (미동기화)"
+                        }
+                        StatusBadge(
+                            label = syncLabel,
+                            bg = if (localState?.isSyncedLatest == true) Color(0xFFEFF6FF) else Color(0xFFFFFBEB),
+                            fg = if (localState?.isSyncedLatest == true) Color(0xFF1D4ED8) else Color(0xFF92400E),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = activeTool == ActiveEditorTool.Pen,
+                            onClick = {
+                                activeTool = ActiveEditorTool.Pen
+                                controller.activeTool = ActiveEditorTool.Pen
+                            },
+                            label = { Text("펜") },
+                        )
+                        FilterChip(
+                            selected = activeTool == ActiveEditorTool.Highlighter,
+                            onClick = {
+                                activeTool = ActiveEditorTool.Highlighter
+                                controller.activeTool = ActiveEditorTool.Highlighter
+                            },
+                            label = { Text("형광펜") },
+                        )
+                        FilterChip(
+                            selected = activeTool == ActiveEditorTool.Eraser,
+                            onClick = {
+                                activeTool = ActiveEditorTool.Eraser
+                                controller.activeTool = ActiveEditorTool.Eraser
+                            },
+                            label = { Text("지우개") },
+                        )
+                        FilterChip(
+                            selected = stylusOnly,
+                            onClick = {
+                                stylusOnly = !stylusOnly
+                                palmFilter.stylusOnlyMode = stylusOnly
+                            },
+                            label = { Text(if (stylusOnly) "S펜 전용: 켜짐" else "S펜 전용: 꺼짐") },
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        OutlinedButton(
+                            enabled = canUndo,
+                            onClick = {
+                                if (controller.undo()) {
+                                    canvasRevision++
+                                    hostRef?.refreshCommittedCanvas()
+                                    persistOfflineNow()
+                                }
+                            },
+                        ) {
+                            Text("실행 취소")
+                        }
+                        OutlinedButton(
+                            enabled = canRedo,
+                            onClick = {
+                                if (controller.redo()) {
+                                    canvasRevision++
+                                    hostRef?.refreshCommittedCanvas()
+                                    persistOfflineNow()
+                                }
+                            },
+                        ) {
+                            Text("재실행")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                controller.resetNewNote()
+                                noteTitle = "Galaxy 필기 노트"
+                                canvasRevision++
+                                hostRef?.refreshCommittedCanvas()
+                                persistOfflineNow("Galaxy 필기 노트")
+                                syncBanner = "새 노트를 시작하고 로컬에 저장했습니다."
+                            },
+                        ) {
+                            Text("새 노트")
+                        }
+                        Button(
+                            enabled = !isSyncing,
+                            onClick = {
+                                syncError = null
+                                showSyncDialog = true
+                            },
+                        ) {
+                            Text("서버 동기화")
+                        }
+                    }
+
+                    syncBanner?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF1D4ED8),
+                        )
+                    }
+                }
+            }
+
+            // 필기 캔버스 (A3 가로 비율 420:297 유지)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .aspectRatio(
+                            ratio = controller.canvas.widthUm.toFloat() / controller.canvas.heightUm.toFloat(),
+                            matchHeightConstraintsFirst = false,
+                        )
+                        .background(Color.White, RoundedCornerShape(8.dp))
+                        .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(8.dp)),
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            InkAuthoringHost(
+                                context = ctx,
+                                controller = controller,
+                                palmFilter = palmFilter,
+                                onStrokesChanged = {
+                                    canvasRevision++
+                                    persistOfflineNow()
+                                },
+                            ).also { hostRef = it }
+                        },
+                        update = { host ->
+                            hostRef = host
+                            host.refreshCommittedCanvas()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSyncDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isSyncing) showSyncDialog = false },
+            title = { Text("KnowledgeOS 서버 동기화") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "현재 로컬 Ink v1 원본을 /api/objects/ink로 멱등 게시합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = { Text("서버 주소") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = accountId,
+                        onValueChange = { accountId = it },
+                        label = { Text("계정 ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = loginToken,
+                        onValueChange = { loginToken = it },
+                        label = { Text("웹 로그인 토큰") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    syncError?.let { err ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSyncing && serverUrl.isNotBlank() && accountId.isNotBlank() && loginToken.isNotBlank(),
+                    onClick = {
+                        isSyncing = true
+                        syncError = null
+                        val saved = repository.saveOffline(
+                            title = noteTitle.ifBlank { "Galaxy 필기 노트" },
+                            document = controller.toDocument(),
+                        )
+                        localState = saved
+                        onNoteSaved(saved)
+
+                        scope.launch {
+                            val result = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    syncClient.publishInkIdempotent(
+                                        config = SyncEndpointConfig(
+                                            baseUrl = serverUrl,
+                                            accountId = accountId,
+                                            loginToken = loginToken,
+                                        ),
+                                        title = saved.title,
+                                        tags = listOf("galaxy", "ink"),
+                                        idempotencyKey = saved.idempotencyKey,
+                                        document = saved.document,
+                                        objectId = saved.syncedObjectId,
+                                    )
+                                }
+                            }
+                            isSyncing = false
+                            result.onSuccess { receipt ->
+                                val synced = repository.markSynced(
+                                    objectId = receipt.objectId,
+                                    revision = receipt.revision,
+                                    manifestHash = receipt.manifestHash,
+                                    syncedSha256 = saved.sha256,
+                                )
+                                if (synced != null) {
+                                    localState = synced
+                                    onNoteSaved(synced)
+                                }
+                                syncBanner = if (receipt.replayed) {
+                                    "동일 키 재전송 확인 (중복 생성 없음 · ${receipt.objectId} rev ${receipt.revision})"
+                                } else {
+                                    "서버 동기화 완료 (${receipt.objectId} rev ${receipt.revision})"
+                                }
+                                showSyncDialog = false
+                            }.onFailure { err ->
+                                syncError = err.message ?: "동기화에 실패했습니다."
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (isSyncing) "전송 중…" else "게시")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSyncing,
+                    onClick = { showSyncDialog = false },
+                ) {
+                    Text("닫기")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StatusBadge(
+    label: String,
+    bg: Color,
+    fg: Color,
+) {
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}

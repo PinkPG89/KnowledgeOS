@@ -3,6 +3,11 @@
 .rustup-home/
 backend/target/
 apps/macos/target/
+apps/galaxy/.gradle/
+apps/galaxy/.kotlin/
+apps/galaxy/build/
+apps/galaxy/app/build/
+apps/galaxy/local.properties
 apps/galaxy/ink-contract/.gradle/
 apps/galaxy/ink-contract/.kotlin/
 apps/galaxy/ink-contract/build/

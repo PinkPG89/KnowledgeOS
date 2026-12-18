@@ -578,6 +578,7 @@ OpenAI 또는 ChatGPT 연동이 Markdown source of truth와 기본 파일 기능
 - 범위: `search`, `fetch`, directory allowlist와 read-only authentication
 - 후보: Custom GPT Action 또는 remote MCP gateway
 - 완료 기준: 외부 adapter 제거 후에도 Markdown workspace가 완전함
+- 현재 코드 상태와 내장 MCP를 선택할 경우의 작업 순서 및 완료 기준은 [내장 MCP 인수인계](development-handoff.md#내장-mcp)를 참고합니다.
 
 ### E03 Controlled remote write
 
