@@ -1,6 +1,21 @@
-# 호스팅 재설계 미확인 항목
+# KnowledgeOS 미확인 항목
 
 현재 상태는 저장소와 공식 문서를 바탕으로 기록했다. 검증 시 대상 태그·SHA 또는 이미지 digest, 재현 명령, 결과를 연결한다. 검증 순서는 [TODO](../TODO.md)와 [Phase 0 PoC](hosting-redesign.md#phase-0-격리-poc)를 따른다.
+
+## Local-first · Windows 확장
+
+| 항목 | 검증 질문 및 통과 조건 |
+| --- | --- |
+| 로컬 프로세스 | 중앙 서버·WAN·원격 DB 없이 macOS/Windows/Linux 설치 패키지에서 실제 로컬 Vault를 열고 작성·저장·검색·재시작한다. 다른 OS 사용자와 임의 로컬 HTTP 호출자가 인증을 우회할 수 없는지 확인한다. |
+| 파일명 및 권한 | Windows 예약명·경로 길이·case/Unicode 충돌·reparse point와 macOS/Windows ACL 및 안전한 쓰기/교체를 합성 자료/실기기에서 확인한다. |
+| 원본과 영속 상태 | 파일과 SQLite/PG 사이 장애·전원 중단에서 pending operation·확정 receipt·scope·blob/manifest가 보존되는지 확인한다. |
+| 양방향 동기화 | 고정 snapshot, 변경 cursor, 동일 ID 재전송, 서로 다른 오프라인 편집, 삭제와 복원·외부 파일 변경을 여러 기기에서 검증한다. |
+| 기존 Object | 현재 최초 게시 API는 기존 Object 수정·다운로드 동기화 및 로컬 SQLite Object 상태를 구현하지 않는다. 공통 revision/CAS·복구 경계를 검증한다. |
+| 기기/브라우저 보관 | 기기 등록·권한 회수·오프라인 승인, 자격증명 보관, PWA 계정 분리·eviction, Galaxy 강제 종료·재연결에서 로컬 작업을 유지하는지 확인한다. |
+
+구체 완료 기준 및 확인 상태는 [로드맵](roadmap.md#교차-검증-표)과 [TODO](../TODO.md)에 기록한다.
+
+## 호스팅 후보 검증 이력
 
 아래 표의 실행 결과는 Librarium 비교 검증 이력이다. SilverBullet 3.0.1의 결과도 [격리 검증](hosting-redesign.md#silverbullet-301-격리-검증)에 보존한다. 제품 검증은 [단일 Axum 백엔드와 PostgreSQL의 완료 조건](hosting-redesign.md#phase-0-완료-조건)을 따른다.
 

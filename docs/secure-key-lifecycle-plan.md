@@ -4,20 +4,21 @@
 - 작성일: 2026-08-04
 - 범위: protected object index와 이후 Secure Vault key management
 
+Local-first Portable Vault의 로컬 API 인증 및 서버 동기화 기기 등록은 [아키텍처](architecture.md#데스크톱-공통-구조)와 [동기화 계약](data-model.md#권한과-오프라인-보관)을 참고한다. 이 문서의 Native key provisioning과 Secure Vault 복제는 OS별 보안 기능 및 검증에 따르는 별도 경계다.
+
 ## 결론
 
 backend host key, Android offline capture key와 container secret을 하나의 구현으로 취급하지
 않는다.
 
-| 실행 환경 | key 경계 | 현재 상태 |
+| 실행 환경 | key 경계 | 초기 계획 기준 |
 |---|---|---|
 | Windows native backend | Windows Credential Manager | guarded create adapter, API 미연결 |
 | Linux desktop backend | Secret Service | guarded create adapter, API 미연결 |
 | Android PWA | Web Crypto + IndexedDB | 설계 경계만 확정 |
 | Docker/headless Linux | explicit unseal 또는 external secret provider | 미결정, fail closed |
 
-Android Keystore는 native application process를 위한 API다. 현재 Android client는 PWA이므로
-backend Rust key provider와 직접 연결하지 않는다. Web Crypto specification은 non-extractable
+Android Keystore는 native application process를 위한 API다. 초기 Android PWA 방식은 backend Rust key provider와 직접 연결하지 않는다. 이후 Galaxy native 앱이 추가됐고, 해당 앱의 Secure Vault key adapter 및 다중 기기 키 복제는 구현 전이다. Web Crypto specification은 non-extractable
 `CryptoKey`를 IndexedDB 같은 storage에 보존할 수 있는 경계를 제공하지만, browser가 hardware
 backing을 보장하지는 않는다.
 

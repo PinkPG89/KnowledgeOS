@@ -1,7 +1,7 @@
 # Decision Record
 
 - 상태: Active
-- 최종 갱신: 2026-07-12
+- 최종 갱신: 2026-12-18
 
 ## ADR-001: Markdown 파일을 Source of Truth로 둔다
 
@@ -31,6 +31,8 @@
 - WebDAV 기반 파일 편집 앱 조합
 
 ## ADR-002: DB는 캐시로만 사용한다
+
+상태: 검색 인덱스 원칙으로 범위 축소. Vault identity·키·Object revision·동기화 영속 상태는 ADR-008, ADR-011 및 ADR-012를 따른다.
 
 ### 결정
 
@@ -408,7 +410,31 @@ Many Notes와 Flatnotes를 직접 합치는 대신, 두 프로젝트를 참고 �
 
 ## ADR-011: 단일 Axum 백엔드와 PostgreSQL을 사용한다
 
-- 상태: 채택 (2026-12-10), 구현 전
+- 상태: 채택 (2026-12-10), PostgreSQL Object 최초 게시·조회 구현 및 격리 복구 검증 완료
 - 기존 KnowledgeOS 백엔드 하나에서 Markdown API와 Ink·Voice Object API를 제공한다. Baalda와 SilverBullet은 제품 배포 대상에서 제외한다.
-- PostgreSQL을 노트 revision, 권한과 기기 동기화에 필요한 상태를 관리하는 제품 DB로 채택한다. Markdown과 Knowledge Object의 원본 파일 보존은 [ADR-008](#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)을 따른다.
-- Markdown과 Object의 인증·저장 경로를 한 서버에서 운영한다. PostgreSQL과 파일에 걸친 쓰기 실패, 재시도와 복구의 일관성은 상세 설계에서 정의하고 검증한다. [호스팅 재설계](hosting-redesign.md#서버와-저장소-경계)
+- 중앙 서버의 PostgreSQL을 노트 revision, 권한과 기기 동기화에 필요한 상태를 관리하는 제품 DB로 채택한다. Markdown과 Knowledge Object의 원본 파일 보존은 [ADR-008](#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)을 따른다.
+- Markdown과 Object의 인증·저장 경로를 한 서버에서 운영한다. PostgreSQL과 파일에 걸친 최초 게시·재시도·복구의 구현 계약은 [Object 저장 계약](object-storage-contract.md)에 기록한다. 범용 동기화 목표는 ADR-012를 따른다.
+
+## ADR-012: Local-first 및 공통 데스크톱 구조
+
+상태: Proposed (2026-12-18, 설계 기준 · 구현 및 검증 대기)
+
+### 결정안
+
+- ADR-006·ADR-011의 단일 Rust/Axum 코드베이스를 공유한다. 중앙 서버와 데스크톱 로컬 코어는 각각 자신이 관리하는 Vault를 연다.
+- macOS 앱의 Rust·egui UI를 Windows·Linux까지 지원하는 공통 데스크톱으로 발전시킨다. 로컬 실행과 인증은 OS 사용자에게 한정한다.
+- 중앙 서버는 PostgreSQL로 확정 revision·권한·동기화 로그를 관리한다. 로컬 데스크톱은 SQLite 영속 상태 및 원본 파일을 보관하고 Git은 백업·이력 수단으로 활용한다.
+- 연결이 끊겨도 로컬 저장 commit과 검색이 가능해야 한다. 재연결 시 snapshot/cursor, base revision과 operation 멱등 처리로 변경을 교환하고 충돌본을 보존한다.
+- Portable Vault를 먼저 적용한다. Secure Vault 복제는 별도의 key·권한 계약을 검증한 뒤 도입한다.
+
+### 이유와 대안
+
+기존 중앙 API에 초안만 보존하는 접근은 작성 중 연결이 끊겼을 때의 일부 내용 복구에 유리하다. 독립형으로 작업하려면 파일·검색·원본 저장 서비스가 기기에 존재해야 한다. 공통 Axum 실행을 선택하면 현재 UI와 API·도메인 정책을 활용할 수 있다. UI에 Rust 라이브러리를 직접 결합하는 방법보다 기존 호출 경계를 유지하지만 프로세스 수명주기와 안전한 IPC가 추가된다.
+
+Git 기반 복제와 직접 공유 폴더는 파일의 이력·복사에 사용할 수 있다. 사용자 scope, Object revision, pending operation, stale 삭제와 이동 묶음에 대한 제품 수준의 충돌 처리는 별도 계약이 필요하다.
+
+### 검증과 영향
+
+- [아키텍처와 대안](architecture.md) · [데이터 모델 및 동기화](data-model.md) · [로드맵](roadmap.md)
+- ADR-002의 재생성 가능한 DB 원칙은 검색 projection에 적용한다. Local-first의 미전송 작업·journal·cursor·권한 및 서버의 확정 상태는 백업 대상이다.
+- 첫 검증은 macOS·Windows·Linux의 독립 실행과 Portable 각 기기 간 변경 충돌·복구다.

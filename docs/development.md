@@ -1,6 +1,6 @@
 # KnowledgeOS 개발 안내
 
-작업 순서는 [TODO](../TODO.md), 제품 범위와 작업 식별자는 [로드맵](roadmap.md)과 [구현 계획](incremental-implementation-plan.md)을 기준으로 확인한다. 변경한 계약과 실행 결과는 해당 설계 문서에 남긴다. 호스팅 후보 검증은 [미확인 항목](unknown.md)에 기록한다.
+작업 순서는 [TODO](../TODO.md) 및 [로드맵](roadmap.md)을 기준으로 확인한다. Local-first와 Windows 확장 목표는 [아키텍처](architecture.md) 및 [동기화 계약](data-model.md)을 참고한다. 초기 작업 식별자는 [구현 계획](incremental-implementation-plan.md)에 보존한다. 아래 명령은 현재 구현의 개발·검증 절차다. 변경한 계약과 실행 결과는 해당 설계 문서에 남긴다. 호스팅 후보 검증은 [미확인 항목](unknown.md)에 기록한다.
 
 ## 로컬 실행
 
@@ -83,6 +83,10 @@ scripts/package-macos.sh
 Mac mini(arm64)에서 로컬 Axum 통합 테스트(`reader` 범위·한글 검색·쓰기 차단·로그아웃, `editor` 한글·공백 경로 `.md` 생성·편집·저장·재열람, YAML·링크 원문 보존, `409 write_conflict`와 앱 재실행 후 초안 복구), 단위 테스트 10건, Clippy, 릴리스 `.app` 패키징·서명 검증을 통과했다.
 
 2026-12-18 Linux x86_64에서 노트 연결과 첨부 기능(`GET /api/metadata/{*path}`, `GET /api/attachments/{*path}`, 상대 링크·`[[wikilink]]`·제목 앵커·동명 노트 선택·백링크·PNG 인라인 미리보기 및 PNG/PDF 원본 바이트 보존)을 추가하고 백엔드 계약 테스트(`links_and_attachments_contract`), macOS 앱 단위 테스트 12건, 라이브 Axum 통합 테스트 2건, `cargo fmt`, `cargo clippy -- -D warnings`를 통과했다. Mac mini arm64 실기기 UI 및 `.app` 패키징 확인이 남아 있다.
+
+## 공통 데스크톱 / Windows 개발 예정
+
+현재 데스크톱은 `apps/macos/`이며 패키징 스크립트는 Apple Silicon Mac용이다. 로컬 Axum을 별도로 실행하면 중앙 연결 없이 기존 Markdown API 기능을 사용할 수 있다. 실제 로컬 Vault 선택·코어 자동 시작·OS별 독립 패키징 및 양방향 동기화는 [로드맵](roadmap.md#2-공통-데스크톱과-독립형-vault)의 확인 대상이다. Windows와 Linux에 대해 배포 가능한 설치 명령은 실제 빌드·기동·실기기 검증 후 이 문서에 추가한다.
 
 ## Galaxy Android 앱 (Docker 빌드)
 

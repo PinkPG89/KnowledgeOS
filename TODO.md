@@ -1,50 +1,44 @@
 # KnowledgeOS TODO
 
-**첫 작업은 웹에서 `.md` 파일을 생성·편집·저장하고 다시 여는 흐름이다.** 기존 Axum 파일 API와 웹 편집기를 활용한다. 제품 목표는 [제품 재설계](docs/product-redesign.md), 이후 구현 순서는 [로드맵](docs/roadmap.md)에 있다.
+제품은 **Local-first 및 공통 macOS·Windows·Linux 데스크톱** 방향으로 확장한다. 현재 실행 기준과 작업 진입점은 [개발 인수인계](docs/development-handoff.md), 설계는 [아키텍처](docs/architecture.md)와 [동기화 계약](docs/data-model.md), 단계별 완료 조건은 [로드맵](docs/roadmap.md)을 따른다. 체크는 소스 구현 및 해당 검증을 실제 확인한 항목에만 적용한다.
 
-후속 작업을 시작할 때는 [개발 인수인계](docs/development-handoff.md)에서 기준 커밋, 작업별 진입점과 완료 기준을 확인한다.
+## 1. 기존 구현·검증
 
-## Phase 0 · 확인한 항목
+- [x] **서버 후보와 스택 결정.** Librarium 동시 저장 부적합, SilverBullet 3.0.1 격리 검증 및 로컬 HTTPS 검증 후 단일 Rust/Axum·PostgreSQL·React를 제품으로 결정했다. 구체 실행 기록은 [호스팅 조사 이력](docs/hosting-redesign.md)에 보존했다.
+- [x] **웹 Markdown.** 합성 Vault Chromium에서 한글 파일 생성·편집·저장·재열람·검색, 외부 수정의 `409` 충돌, 권한 차단·계정별 IndexedDB 복구와 Vue→React PWA 업데이트를 확인했다. [개발 안내](docs/development.md#로컬-실행)
+- [x] **Mac Markdown 앱.** Mac mini arm64에서 폴더 탐색·한글 검색·편집·저장·재열람·권한·`409`·재실행 초안 복구, 1160pt/700pt UI 및 릴리스 `.app` 패키징을 검증했다. 합성 Obsidian Vault의 노트·PNG·PDF·Canvas·Bases 등 파일 8개 복제 원문도 대조했다. [Mac 검증](docs/development.md#macos-데스크톱-앱) · [전환 리허설](docs/obsidian-vault-migration-plan.md)
+- [x] **Mac 링크·첨부·Vault 정리 구현.** 상대 링크·wikilink·앵커·동명 선택·백링크·PNG/PDF, 폴더 생성·이동 및 링크 갱신·휴지통 복원의 서버 API와 앱 연결을 Linux에서 구현·자동 검증했다.
+- [ ] **Mac 실기기 회귀.** 링크·동명 선택·첨부·폴더 정리·휴지통 복원을 Mac mini에서 실행하고 arm64 `.app`을 패키징한다.
+- [x] **PostgreSQL Object API와 AI.** 격리 `postgres:18.7-alpine` 및 Axum에서 Ink 최초 게시·멱등 재전송·권한·원본과 DB 격리 복구 및 React 열람, 권한 기반 AI 근거 초안·채택·재검색을 검증했다. [Object 계약](docs/object-storage-contract.md)
+- [x] **Galaxy 필기 구현.** Kotlin/Rust I00 fixture, Jetpack Ink 1.0.0 단일 페이지 필기·지우개·Undo/Redo·오프라인 원자 저장·복원과 사용자 실행형 Ink 게시·동일 키 재전송을 Linux Docker 단위 테스트 및 Debug APK로 검증했다. [Galaxy 빌드](docs/development.md#galaxy-android-앱-docker-빌드)
+- [ ] **Galaxy 실기기.** S펜 반응·팜 리젝션, 비행기 모드 및 강제 종료 뒤 획 복원, 현재 게시 API와 서버/React 원본 재열람을 확인한다. [품질 기준](docs/product-redesign.md#삼성-노트-대체-완료-기준)
 
-- [x] MailOS의 README·TODO·UPSTREAM·UNKNOWN 구성을 적용하고 현재 설계와 기존 구현 이력을 연결했다.
-- [x] KnowledgeOS의 Markdown API, Object 저장 계층, Native 세션 경계와 개발 Compose를 소스에서 확인했다. [기준 상태](docs/hosting-redesign.md#현재-구조)
-- [x] Rust 서버 후보 Librarium과 RefMD를 확인했다. CollabMD와 Otter Wiki는 각각 외부 파일 동기화와 Git 이력의 비교 사례로 조사했다. [GitHub 후보](docs/upstream.md)
-- [x] 브라우저 UI의 목표 스택을 React/TypeScript로 결정했다. [전환 기준](docs/hosting-redesign.md#브라우저-ui-전환)
-- [x] 삼성 노트 수준의 필기 완성도와 사람·AI의 공동 지식 작업 흐름을 제품 목표로 기록했다. [품질 기준](docs/product-redesign.md#품질-검증)
-- [x] **Librarium 빌드·기동.** 고정한 `f230bc1`을 격리 환경에서 빌드하고 loopback에서 상태·버전·초기 로그인과 합성 Markdown API를 확인했다. [격리 실행 결과](docs/hosting-redesign.md#격리-실행-결과)
-- [x] **Librarium 호스팅 적합성 판정.** 동시 저장 기준을 충족하지 못해 쓰기 서버 채택을 보류했다. [검증 결과](docs/hosting-redesign.md#호스팅-적합성-결과)
-- [x] **SilverBullet 3.0.1 격리 검증.** 같은 버전의 동시 저장, 외부 변경 보호, 3방향 병합, 계정별 권한, 한글 검색과 별도 경로 복원이 통과했다. [검증 결과](docs/hosting-redesign.md#silverbullet-301-격리-검증)
-- [x] **격리 HTTPS 검증.** 별도 루프백 프록시로 TLS·로그인 쿠키·권한과 조건부 저장을 검증했다. 같은 HTTPS 주소에서 백업 복원을 확인했다. [검증 결과](docs/hosting-redesign.md#로컬-https-프록시-검증)
-- [x] **제품 호스팅 결정.** 단일 Axum 백엔드와 PostgreSQL을 채택했다. Baalda와 SilverBullet은 제품 배포 대상에서 제외한다. [서버와 저장소 경계](docs/hosting-redesign.md#서버와-저장소-경계)
+## 2. Local-first 공통 데스크톱
 
-## 1. 웹 Markdown 저장
+- [x] **통합 설계 문서.** Windows·Linux 지원, 로컬 Axum과 SQLite, 서버 PostgreSQL, 파일/DB journal과 동기화 계약 및 검증 순서를 정리했다.
+- [ ] **공통 데스크톱 이식.** 기존 `apps/macos`의 UI/API/저장 로직을 공통 구성으로 정리하고 OS별 사용자 경로, 파일명·viewer·ACL·IPC 및 단축키·한글 입력을 검증한다.
+- [ ] **독립형 앱 실행.** 같은 Rust/Axum 실행 파일을 패키지에 포함하고 중앙 서버 계정 없이 로컬 Vault 생성/선택·인증·재시작·검색·노트/첨부 저장을 검증한다. local-only 모드와 동기화 등록을 구분한다.
+- [ ] **Windows·Linux·macOS 패키징.** Windows x86_64, Linux x86_64, macOS arm64에서 실제 GUI·독립형 동작·패키지 설치 및 회귀를 검증한다.
+- [ ] **로컬 Object 어댑터.** `PgObjectStorage` 결합을 필요한 만큼 분리해 SQLite 영속 state와 기존 BlobStore/ObjectStore로 네트워크/원격 DB 없이 Object 열람·저장·수정을 검증한다.
 
-- [x] **기존 웹·Axum 저장 검증.** Chromium과 합성 Vault에서 한글 `.md` 생성·편집·저장, 디스크 내용 일치와 새로고침 후 본문·표 재열람을 확인했다. 외부에서 파일이 먼저 변경되면 서버는 `409`를 반환하고 디스크 파일과 브라우저 초안이 모두 보존됐다. [로컬 실행](docs/development.md#로컬-실행)
-- [x] **React 전환 검증.** Chromium에서 Markdown 생성·저장·검색, `409` 충돌과 초안 복구를 확인했다. 같은 로컬 주소에서 Vue PWA를 React 빌드로 업데이트해 기존 딥링크와 IndexedDB 초안이 유지되고 디스크에 저장되는 것을 확인했다. [전환 기준](docs/hosting-redesign.md#브라우저-ui-전환)
-- [x] **웹 인증·권한.** 합성 Vault와 루프백 HTTPS의 Chromium에서 미인증 접근 거절, 폴더별 읽기·검색, 편집자의 생성·저장·재열람, 로그아웃 후 차단을 확인했다. `409` 충돌 시 디스크 원본과 계정별 IndexedDB 초안이 보존됐으며 같은 계정으로 로그인해 초안을 복구했다. 운영 Vault 적용 전 확인 항목은 호스팅 완료 조건을 따른다. [로컬 재현](docs/development.md#로컬-실행) · [호스팅 완료 조건](docs/hosting-redesign.md#phase-0-완료-조건)
+## 3. Portable Vault 동기화
 
-## Mac mini · macOS 데스크톱 앱
+- [ ] **Identity 및 복구 상태.** 논리 Vault와 기기 ID, 문서·첨부·폴더 identity, base revision/hash, 로컬 영속 journal·outbox·cursor와 중앙 receipt·변경 로그·tombstone을 설계대로 구현한다. 기존 파일 원문과 외부 편집 호환성을 확인한다.
+- [ ] **Snapshot·operation 계약.** 기기 등록·권한, 원본 전송, snapshot/cursor, base 조건 기반의 멱등 변경 교환을 합성 Vault에서 구현·검증한다. 현재 REST·AI·외부 변경의 journal 수집과 복구를 연결한다.
+- [ ] **두 데스크톱 오프라인 동기화.** 서로 다른 기기로 Vault를 내려받고 단절 상태에서 생성·편집·재실행 후 연결을 복구한다. 충돌·디스크/응답 장애에서 pending 편집 및 서버 revision이 보존되는지 확인한다.
+- [ ] **이동·삭제·첨부와 복원.** 링크 묶음, 경로 충돌, stale delete/update, tombstone, 권한 철회, 서버/기기 격리 복원 및 오래된 cursor 재처리를 검증한다.
+- [ ] **Object 양방향 변경.** 기존 Ink 최초 게시와 별도로 revision 기반 수정·다운로드·충돌 처리 및 immutable blob 무결성을 검증한다. [교차 검증 기준](docs/roadmap.md#교차-검증-표)
 
-기준 커밋은 `a542ae6`이다. [Mac 앱 실행](docs/development.md#macos-데스크톱-앱) · [디자인 기준](apps/macos/DESIGN.md)
+## 4. Galaxy 및 PWA 오프라인 확장
 
-- [x] **첫 UI 구현.** MailOS의 Rust·egui 구조를 참고해 폴더, 문서·검색 결과, Markdown 열람을 연결했다.
-- [x] **합성 Vault 검증.** Mac mini에서 하위 폴더 이동, 문서 열기, `⌘F` 한글 검색과 연결 화면 복귀를 확인했다.
-- [x] **창 크기와 패키징.** macOS 27.2.1 arm64에서 1160pt와 700pt 창의 화면을 확인했다. arm64 릴리스 `.app` 빌드·로컬 서명 검증, 단위 테스트 3건과 Clippy가 통과했다.
-- [x] **Obsidian Vault 복제 리허설.** Mac 기본 Bash에서 이전 스크립트의 복사 오류를 수정했다. 합성 Vault의 노트·PNG·PDF·Canvas·Bases 파일 8개를 바이트 단위로 대조했다.
-- [x] **Mac에서 노트 작성과 저장.** Mac mini에서 로컬 Axum과 합성 Vault(`reader`·`editor`)를 연결해 허용 폴더·한글 검색·읽기 전용 차단·로그아웃과 한글·공백 경로 `.md` 생성·편집·`⌘S` 저장·재열람을 검증했다. YAML frontmatter와 링크 원문을 보존하고, `base_hash` `409` 충돌 시 디스크 원본과 Mac 초안을 모두 유지하며 앱 재실행 후 초안을 복구한다. 단위 테스트 10건, 로컬 Axum 통합 테스트 1건, Clippy와 arm64 `.app` 패키징이 통과했다.
-- [ ] **다음 · 노트 연결과 첨부.** 상대 Markdown 링크, `[[wikilink]]`와 제목 앵커, 백링크, `![[첨부]]`의 이미지·PDF를 사본에서 검증한다. 경로가 모호한 동명 노트는 선택할 수 있게 표시한다. _(Linux 서버 구현·계약·라이브 Axum 통합 검증 완료, Mac mini 실기기·arm64 `.app` 확인 대기)_
-- [ ] **Vault 정리와 전환 검증.** 폴더 생성, 이동·이름 변경 시 링크 갱신, 휴지통 복원을 검증한다. Ubuntu에 호스팅한 사본을 Mac에서 HTTPS로 열어 대표 작업을 반복하고, 원본으로 되돌리는 절차를 확인한다. _(Linux 서버 폴더 생성·이동/링크 갱신·휴지통 복원 API·Mac 앱 연결 및 통합 검증 완료, Ubuntu HTTPS 사본의 Mac 실기기 리허설 대기)_ [Obsidian 대체 완료 기준](docs/obsidian-vault-migration-plan.md#obsidian-대체-완료-기준)
+- [ ] **Galaxy 다중 노트·동기화.** 기기 필기 및 기존 게시 계약을 다중 노트, Markdown/Ink 로컬 열람·검색, 영속 변경 작업·양방향 동기화와 재연결 처리로 확장한다.
+- [ ] **PWA 오프라인 자료.** 계정·Vault별 선택 자료 저장, 로컬 편집·검색, IndexedDB 보존/공간 부족/로그아웃 격리를 검증하고 공통 동기화 계약에 연결한다.
+- [ ] **교차 기기 검증.** Galaxy·Mac·Windows·웹에서 같은 노트 ID, 확정 revision과 원본 hash를 확인한다.
+- [ ] **일상 필기와 PDF 주석.** 여러 페이지, 지우개·올가미·실행 취소, PDF 원본과 주석 보존 및 공유용 PDF 내보내기를 검증한다.
+- [ ] **기존 노트 이전과 검색.** 삼성 노트에서 내보낸 PDF 및 SDOCX 샘플의 복원 범위를 확인하고 한국어 필기 검색·텍스트 변환을 검증한다. [삼성 노트 대체 기준](docs/product-redesign.md#삼성-노트-대체-완료-기준)
 
-## 2. 서버와 웹 확장
+## 5. 운영 전환 및 AI 후속
 
-- [x] **PostgreSQL과 Object API 저장 계약.** 노트 ID(`ObjectId`), `revision`, 계정 권한(`owner_account`/`scope_root`), 재전송 중복 방지(`Idempotency-Key`), DB·원본 파일 부분 실패 처리와 공통 백업·복구 지점을 정했다. 격리 `postgres:18.7-alpine`과 Axum에서 합성 Ink 게시·재전송 중복 방지·권한 차단·`pg_dump` 및 원본 파일 별도 경로 복구(`reconcile`)와 React Object 열람 UI를 검증했다. [저장 계약](docs/object-storage-contract.md) · [서버와 저장소 경계](docs/hosting-redesign.md#서버와-저장소-경계)
-- [x] **AI 근거 확인.** Axum `POST /api/ai/drafts`·`POST /api/ai/drafts/accept`와 React AI 근거 초안 패널에서 허용된 Markdown·Ink Object 원본만 인용해 초안을 만들고(비공개 범위 차단), 사용자가 채택한 노트를 저장 직후 검색으로 다시 찾을 수 있음을 검증했다. [제품 흐름](docs/product-redesign.md#첫-사용-흐름)
-- [ ] **내장 MCP 읽기 연동 · 후속 후보.** 현재 Axum에 MCP 서버가 연결되어 있지 않다. 대상 클라이언트의 연결 방식과 인증을 확인한 뒤 합성 Portable Vault에서 권한이 제한된 검색·문서 조회를 검증한다. [내장 MCP 인수인계](docs/development-handoff.md#내장-mcp) · [기존 E02 계획](docs/incremental-implementation-plan.md#e02-remote-ai-read-adapter)
-
-## 3. Galaxy 앱 · 삼성 노트 대체
-
-- [x] **Ink `I00` Kotlin/JVM 검증.** Kotlin encoder가 생성한 JSON과 기존 Rust fixture가 같고, 기존 Rust decoder가 두 문서를 같게 복원했다. Mac에서 격리 실행했다. [Ink 로드맵](docs/ink-knowledge-object-prototype-plan.md#i00--contract-fixture)
-- [ ] **다음 · Galaxy에서 한 장 필기.** Jetpack Ink로 S펜 입력을 기록하고 오프라인 저장·앱 재실행 후 같은 획을 복원한다. 손바닥 오입력과 필기 반응을 실기기에서 확인한다. _(Linux Docker에서 Jetpack Ink 1.0.0 앱 구현, 오프라인 원자 저장·복원·손바닥 차단·지우개/Undo/Redo 단위 테스트 7건, `ink-contract:verifyInkFixture` 및 Debug APK 빌드 완료 — Galaxy Tab 실기기 S펜 체감·비행기 모드 강제 종료 검증 대기)_
-- [ ] **동기화와 재열람.** 재전송 후에도 노트가 한 건만 저장되고 Galaxy·Mac·웹에서 같은 노트 ID, revision과 필기 원본을 확인한다. _(Linux에서 Galaxy `Idempotency-Key` 동기화 클라이언트·루프백 재전송 테스트 및 웹 React Ink v1 프리뷰 정렬 완료 — 실기기 Galaxy↔서버↔Mac↔웹 교차 확인 대기)_ [Ink 검증 기준](docs/hosting-redesign.md#후속-ink-검증-기준)
-- [ ] **일상 필기와 PDF 주석.** 여러 페이지, 지우개·올가미·실행 취소를 검증한다. PDF는 원본과 주석을 보존하고 공유용 PDF로 내보낸다.
-- [ ] **기존 노트 이전과 검색.** 삼성 노트에서 내보낸 PDF 사본을 가져오고 SDOCX 샘플의 복원 범위를 확인한다. 한국어 필기 검색과 텍스트 변환을 검증한다. [삼성 노트 대체 완료 기준](docs/product-redesign.md#삼성-노트-대체-완료-기준)
+- [ ] **Vault 사본 전환 리허설.** Ubuntu에 호스팅한 사본을 Mac에서 HTTPS로 열어 대표 작업 및 원본 복귀를 확인한다. Windows 파일명 호환성·기기 동기화 및 중앙/로컬 백업 복원을 확인한 뒤 운영 전환을 별도 결정한다. [Obsidian 대체 기준](docs/obsidian-vault-migration-plan.md#obsidian-대체-완료-기준)
+- [ ] **내장 MCP 읽기 연동.** 대상 클라이언트의 연결 방식과 인증을 확정하고 합성 Portable Vault에서 권한이 제한된 검색·문서 조회를 검증한다. [내장 MCP 인수인계](docs/development-handoff.md#내장-mcp)
+- [ ] **Secure Vault 기기 복제.** 로컬 key lifecycle, 키 공유·회수·분실 복구 및 보호된 원본 접근 계약을 확보한 후 확장한다. [Secure RAG](docs/secure-rag-architecture-decision.md)

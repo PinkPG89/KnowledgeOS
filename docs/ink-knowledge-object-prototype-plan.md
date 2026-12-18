@@ -1,6 +1,7 @@
 # Ink Knowledge Object 최소 수직 프로토타입
 
-- 상태: Accepted for prototype design
+- 상태: Ink 수직 프로토타입 계약 및 구현 이력
+- 후속 양방향 오프라인 동기화: [데이터 모델](data-model.md), [로드맵](roadmap.md)
 - 작성일: 2026-08-15
 - 선행 문서: [Knowledge Object 전환 분석](knowledge-object-transition-analysis.md),
   [Voice Knowledge Object 최소 수직 프로토타입](voice-knowledge-object-prototype-plan.md),

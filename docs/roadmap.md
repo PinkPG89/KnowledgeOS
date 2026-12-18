@@ -1,137 +1,66 @@
-# Roadmap
+# KnowledgeOS 로드맵
 
-- 상태: Knowledge Object 전환 active roadmap + legacy baseline
-- 최종 갱신: 2026-12-11
+- 갱신: 2026-12-18
+- 현재 작업 및 체크 상태: [TODO](../TODO.md)
+- 제품 기준: [제품 설계](product-redesign.md), [Local-first 아키텍처](architecture.md), [데이터 모델과 동기화 계약](data-model.md)
 
-제품은 단일 Rust/Axum 백엔드와 PostgreSQL을 사용한다. **웹 Markdown 작성·저장 → 서버와 웹의 Object·AI 기능 → Galaxy 앱** 순서로 개발한다. React 화면에서 Axum을 통한 Markdown 저장을 검증했다. [제품 구현 순서](product-redesign.md#구현-순서) · [현재 작업](../TODO.md)
+기존 Markdown·Object·AI·Galaxy 기능을 기반으로 로컬 독립 실행과 Windows 지원을 검증한 뒤 기기 간 동기화를 완성한다. 이미 구현된 기능과 합성·실기기 검증 기록은 [개발 인수인계](development-handoff.md)와 [개발 안내](development.md)에 보존한다. 아래 단계는 구현 목표와 완료 기준을 정의한다.
 
-## 2026-07-28 방향 전환
+## 1. 기존 기능 기준선 확정
 
-아래 Markdown 중심 phase와 완료 내역은 삭제하지 않고 구현 이력으로 보존한다. 신규 개발의
-active roadmap은 다음 문서를 따른다.
+- Mac mini에서 링크·첨부·폴더 생성·이동·휴지통 복원과 `.app` 패키징을 재현한다.
+- Galaxy Tab에서 S펜·팜 리젝션·오프라인 저장·강제 종료 후 복원과 현재 Ink 게시를 확인한다.
+- 기존 Markdown API, React 딥링크·편집·충돌·초안, Object API와 AI 근거 초안의 회귀 테스트를 유지한다.
 
-1. [Knowledge Object 전환 분석](knowledge-object-transition-analysis.md)
-2. [Voice Knowledge Object 최소 수직 프로토타입](voice-knowledge-object-prototype-plan.md)
-3. [Ink Knowledge Object 최소 수직 프로토타입](ink-knowledge-object-prototype-plan.md)
-4. [Knowledge Object 점진 전환 계획](knowledge-object-migration-plan.md)
-5. [ADR-008](decision-record.md#adr-008-portable-knowledge-object-bundle을-원본-단위로-추가한다)
-6. [ADR-010](decision-record.md#adr-010-ink를-원본-evidence로-보존하고-native-android-capture로-수집한다)
+완료 조건은 [Obsidian 대체 기준](obsidian-vault-migration-plan.md#obsidian-대체-완료-기준)과 [삼성 노트 대체 기준](product-redesign.md#삼성-노트-대체-완료-기준) 중 이미 구현된 기능에 해당하는 테스트의 결과를 남기는 것이다. 실기기 검증은 다음 단계 로컬 개발과 병렬로 진행할 수 있다.
 
-Phase 1의 object identity, immutable blob, atomic manifest와 governed retrieval 기반은
-구현되어 있다. Phase 2A `I00`의 JSON Schema, Rust strict parser와 fixture는 완료했다.
-Galaxy 단계의 첫 Ink 구현 단위인 Kotlin encoder와 Rust decoder의 fixture 검증을 마쳤다.
-다음은 Galaxy 실기기에서 S펜으로 한 장을 작성하고 오프라인 상태에서 복구하는 검증이다.
-[삼성 노트 대체 기준](product-redesign.md#삼성-노트-대체-완료-기준)을 적용한다. Voice Object 계약은 취소하지 않고
-Ink의 optional audio, timed evidence와 processing 기반으로 재사용한다. 웹 Markdown의 현재 작업 범위는 [TODO](../TODO.md)를 따른다.
+## 2. 공통 데스크톱과 독립형 Vault
 
-## 시각화
+- 현 Rust·egui 데스크톱을 공통 구조로 정리한다. 기존 `apps/macos`에 있는 UI와 API, draft, attachment 로직을 재사용한다.
+- macOS·Windows·Linux의 데이터 경로, viewer, 사용자 범위 IPC, 자격증명과 파일 접근을 검증한다. 로컬 Axum 프로세스 시작·종료·복구와 single writer를 앱에 연결한다.
+- 사용자가 로컬 Vault를 선택하고 중앙 서버 계정 없이 초기화·로그인·Markdown 생성/편집/검색/링크/첨부/이동/삭제/복원을 수행한다. 독립형 상태와 동기화 등록 상태를 구분한다.
+- Windows x86_64와 Linux x86_64 패키징, macOS arm64 회귀, 한글 IME·한글/공백 경로·단축키·화면 배율을 실기기에서 확인한다.
+- Object 저장 계층은 공통 파일 manifest/blob와 로컬 SQLite 영속 상태 경계를 조립한다. PostgreSQL을 사용하지 않고 기기에 보관한 Object를 열고 수정하는 수직 기능을 검증한다.
 
-- [KnowledgeOS 좌→우 구현 로드맵](knowledgeos-roadmap.drawio)
-- Draw.io 또는 [diagrams.net](https://app.diagrams.net/)에서 열어 편집합니다.
+완료 조건은 인터넷·중앙 서버·원격 DB를 끈 상태에서 앱을 처음 설정하고 노트 작성·검색·저장·앱 재시작·첨부 및 Object 재열람까지 수행하는 것이다. 로컬 코어 비정상 종료, 디스크 쓰기 실패 및 기존 문서의 충돌도 검증한다. Windows 경로·권한 안전성이 확보된 후 Windows 지원을 선언한다.
 
-## Phase 0: 조사와 기준 확정
+## 3. Portable Vault 양방향 동기화
 
-- [x] Many Notes UI 구조 분석
-- [x] Flatnotes filesystem 저장 방식 분석
-- [x] 참고 구현 commit과 license 기준 고정
-- [x] 채택·제외 항목 문서화
-- [x] 작은 구현 단위와 완료 기준 정의
-- CodeMirror 6 모바일 편집 UX 검증
-- Rust/Axum 파일 API PoC 진행 중
-- [x] Rust/Axum backend skeleton과 health contract test
-- [x] Canonical path policy와 Rust value object
-- [x] 단일 활성 Vault와 symlink containment policy
-- [x] UTF-8 Markdown read API와 SHA-256 snapshot
-- [x] Exclusive Markdown create API
-- [x] Atomic update와 base hash conflict detection
-- [x] Docker backend build와 Vault bind mount smoke 구성
-- [x] Lazy Tree API와 depth-1 stable listing
-- [x] Vue 3 installable PWA foundation과 offline shell
-- [x] Desktop 3영역과 mobile drawer responsive shell
-- [x] Lazy tree frontend state model과 API boundary validation
-- [x] Keyboard와 touch를 지원하는 lazy file tree UI
-- [x] Markdown deep link, read-only open flow와 mobile drawer 연동
-- [x] KnowledgeOS 핵심 아키텍처 확정
-- [x] 디렉터리 구조 확정
-- API 초안과 구현 상태 동기화
-- Frontend 기술과 컴포넌트 경계 ADR 확정
+1. **영속 계약.** 논리 Vault와 기기·entity ID, 로컬 base/hash, outbox, journal, 중앙 revision·receipt·변경 로그와 tombstone을 도입한다. 현재 Markdown/첨부 파일을 원문 변경 없이 등록한다.
+2. **서버 동기화.** 기기 등록·폐기, 권한 범위 snapshot과 cursor, 조건부 operation, 원본 전송 및 멱등 재시도 구현을 검증한다. 기존 REST·AI 저장과 외부 파일 변경도 같은 변경 로그를 통과하도록 연결한다.
+3. **두 데스크톱 실증.** 독립형 Vault를 빈 서버에 최초 등록하고 다른 기기로 내려받는다. 연결을 끊고 양쪽에서 문서를 작성·수정한 뒤 다시 연결해 수렴과 충돌 복구를 검증한다.
+4. **정리와 복구.** 첨부, 폴더 이동·링크 갱신, 삭제·휴지통 복원, 오래된 기기의 재등록, 서버 복원 이후 stale cursor, 권한 철회 및 전송 실패를 검증한다.
+5. **Object 동기화.** Ink/Voice의 기존 immutable blob과 manifest 계약을 사용해 최초 게시, 갱신, 다운로드 및 revision 충돌을 검증한다.
 
-완료 기준:
+[데이터 모델의 구체 계약](data-model.md)을 따른다. 이 단계의 승인 기준은 아래 교차 검증 표 전체다.
 
-- 포크할지, 새로 만들지 결정
-- Markdown 파일 원본 원칙 확정
-- MVP API 확정
-- 구현 전에 문서가 Source of Truth 역할을 수행
+## 4. Galaxy 및 웹 오프라인 확장
 
-상세 문서:
+- Galaxy의 단일 페이지 로컬 저장과 현재 멱등 게시 구현을 다중 노트 작업공간, 저장된 Markdown·Ink 목록/검색/열람, 영속 변경 작업 및 양방향 sync에 연결한다. 연결 복구와 앱 재시작 후 pending 작업이 유지되어야 한다.
+- React PWA는 기존 IndexedDB 초안과 service worker를 유지하고 승인된 오프라인 보관 자료의 원본/첨부, 검색, outbox와 cursor를 도입한다. storage eviction, 계정 격리, 서비스 데이터 마이그레이션과 앱 업데이트를 검증한다.
+- Galaxy·Mac·Windows·웹에서 동일한 ID와 중앙 확정 revision을 확인한다. 모바일과 웹의 오프라인 범위는 내려받은 자료로 명시한다. 카메라·S펜·PDF 등 기기별 사용성 및 다중 페이지 필기, PDF 주석·검색·이전은 [제품 품질 기준](product-redesign.md#삼성-노트-대체-완료-기준)에 따라 진행한다.
 
-- [Reference Implementation Analysis](reference-implementation-analysis.md)
-- [Incremental Implementation Plan](incremental-implementation-plan.md)
-- [Git Versioning and Backup Policy](git-backup.md)
+## 5. 운영 전환 및 AI 확장
 
-## Phase 1: MVP
+- 승인된 Obsidian Vault 사본으로 OS 간 파일명 호환성, 원본/첨부/링크, 동기화 및 백업 복원을 리허설한다. 운영 전환은 [전환 계획](obsidian-vault-migration-plan.md)의 승인 조건을 적용한다.
+- 중앙 PostgreSQL과 파일 원본, 로컬 미동기화 작업을 일관된 지점에서 백업·복원한다.
+- 내장 MCP 읽기 어댑터, Voice Object 및 근거 검색 확장은 기존 계약과 실제 클라이언트 요구에 따라 진행할 수 있다. 원격 AI와 Secure Vault 복제는 권한·key lifecycle·회수·복원이 검증된 범위에서 확장한다.
 
-- [x] 설치 가능한 PWA foundation
-- [x] 모바일 responsive app shell
-- [x] 파일 트리 backend API
-- [x] 파일 트리 frontend UI
-- [x] Markdown 파일 deep link와 읽기
-- [x] 새 Markdown 문서 추가 UI
-- Markdown editor
-- 파일 읽기/저장
-- 파일 생성/삭제/이름변경
-- [x] 검색 API와 반응형 검색 UI
-- Git 수동 version snapshot
+## 교차 검증 표
 
-완료 기준:
+| 시나리오 | 통과 조건 |
+| --- | --- |
+| 오프라인 첫 실행 | 중앙 서버가 없을 때 독립형 데스크톱의 설정, 문서 생성·검색·저장·재시작이 성공한다. 등록된 기기는 내려받은 자료를 계속 쓸 수 있다. |
+| 장애 중 로컬 commit | 디스크 부족, 파일 교체 및 DB commit 전후 강제 종료를 주입한다. 성공으로 표시한 원본과 pending 작업이 재기동 후 모두 존재한다. |
+| 최초 동기화 | 두 기기에서 한글·공백 경로, Markdown·첨부·Object 원본의 ID/path/revision/SHA-256을 비교한다. snapshot 중 추가 변경을 만들어 증분 로그 누락이 없는지 확인한다. |
+| 재시도와 중복 | 응답을 유실시키고 같은 operation을 재전송한다. 한 번만 확정되고 이전과 같은 receipt를 얻는다. 같은 ID에 payload를 바꾸면 거부된다. |
+| 동시 수정 | 두 기기를 단절해 같은 문서 또는 Object를 수정한다. 한 revision이 확정되고 나머지 편집과 기준 원본이 보존돼 사용자 해결 후 동기화된다. |
+| 이동·삭제 | 폴더 이동·링크 갱신 도중 장애, 삭제와 stale update, 휴지통 복원을 실증한다. 오래된 기기가 삭제 내용을 자동 재생성하지 않는다. |
+| 파일명 이식성 | 키보드 입력, Unicode normalization, Windows 예약명·경로 길이·대소문자 충돌, symlink·reparse point를 포함한다. 문제 파일의 원문이 보존되고 다른 파일의 덮어쓰기를 방지한다. |
+| 권한 | 서로 다른 계정·기기의 snapshot/changes/blob/operation을 검증한다. 타 계정 정보가 새로 내려받아지지 않고 재연결·계정 변경 시 scope 정책이 적용된다. |
+| 복원 | 중앙 DB·원본과 로컬 outbox를 서로 다른 임시 경로로 복원한다. 재스냅샷 후 기존 미전송 편집, tombstone, ID와 hash가 보존된다. |
+| 실제 기기 | Mac mini arm64, Windows x86_64, Linux x86_64, Galaxy Tab 및 Chromium PWA에서 각 지원 범위의 정상 경로와 장애 복구를 확인한다. |
 
-- iPhone/Galaxy에서 30분 이상 실제 작성 가능
-- PC에서는 VS Code로 같은 `knowledge/` 편집 가능
-- AI가 파일 직접 수정 후 UI에서 반영 가능
+## 이전 설계와 작업 상세
 
-## Phase 2: 안정화
-
-- filesystem watcher
-- index rebuild
-- optimistic concurrency
-- `_trash/` 복구
-- 자동 Git version snapshot과 별도 repository 복제
-- 인증/권한
-- Docker Compose
-
-완료 기준:
-
-- 외부 파일 수정, 삭제, 이동 후 인덱스 복구 가능
-- AI 대량 수정 후 `git diff`로 검토 가능
-- 서버 재시작 후 데이터 일관성 유지
-
-## Phase 3: Knowledge 기능
-
-- Wiki link
-- Backlink
-- tag index
-- related notes
-- duplicate detection
-- note template
-- daily note
-
-완료 기준:
-
-- Obsidian의 핵심 지식관리 흐름 일부 대체 가능
-- DB를 지워도 모든 기능 재구성 가능
-
-## Phase 4: Optional Remote Access
-
-- 원격 AI용 제한 접근 adapter
-- 사용자가 명시적으로 선택한 ChatGPT 대화의 구조화된 Markdown capture
-- directory allowlist와 인증
-- 변경 audit log
-- 선택적 MCP gateway
-- remote change review
-
-완료 기준:
-
-- local AI는 filesystem 직접 접근을 유지
-- 모든 ChatGPT 대화를 자동 수집하거나 ChatGPT history를 대체하지 않음
-- 원격 adapter를 제거해도 Markdown workspace가 완전함
-- MCP는 실제 client 요구가 확인된 경우에만 도입
+기존 작업 ID, 테스트 내역과 상세 계약은 [점진 구현 계획](incremental-implementation-plan.md), [Knowledge Object 전환 계획](knowledge-object-migration-plan.md), [Ink 계획](ink-knowledge-object-prototype-plan.md), [Voice 계획](voice-knowledge-object-prototype-plan.md)에 있다. 기존 [Draw.io 로드맵](knowledgeos-roadmap.drawio)은 초기 Markdown/PWA 단계의 설계 기록이다. 이전 로드맵의 전체 체크 상태는 기준 커밋 `6f2fe7a:docs/roadmap.md`에서도 확인할 수 있다. 신규 작업 순서는 이 문서와 TODO를 사용한다.

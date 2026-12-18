@@ -1,24 +1,37 @@
 # KnowledgeOS 개발 인수인계
 
-2026-12-18 기준 소스는 `main`의 `75e5a97`이다. 새 작업을 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 현재 상태를 확인한다. 작업 우선순위와 체크 상태는 [TODO](../TODO.md), 제품의 전체 순서는 [로드맵](roadmap.md)을 따른다.
+2026-12-18 구현 기준 소스는 `6f2fe7a` (Galaxy 앱), 선행 커밋 `3a89335` (링크·Vault 정리·Object/AI) 및 `75e5a97` (Mac 편집·Ink 계약)이다. 새 작업을 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 현재 상태를 확인한다. 작업 우선순위와 체크 상태는 [TODO](../TODO.md), 제품의 전체 순서는 [로드맵](roadmap.md)을 따른다. 새 Local-first 기능은 [아키텍처](architecture.md) 및 [데이터 모델과 동기화 계약](data-model.md)부터 확인한다.
 
 ## 구현과 검증 기준선
 
 | 영역 | 기준 커밋에서 확인한 상태 | 검증 범위 |
 | --- | --- | --- |
 | 웹 Markdown | React PWA와 Axum 파일·트리·검색 API, 계정별 폴더 권한, `base_hash` 충돌 처리 및 IndexedDB 초안 복구가 연결되어 있다. | 합성 Vault와 루프백 HTTPS의 Chromium에서 생성·저장·재열람·검색, 권한 차단, `409` 후 디스크 파일과 초안 보존을 확인한 기록이 있다. |
-| macOS | Rust·egui 앱에 폴더 탐색, 검색, `.md` 생성·편집·저장·초안 복구와 상대 링크·`[[wikilink]]`·제목 앵커·동명 노트 선택·백링크·PNG/PDF 첨부 열람이 연결되어 있다. 현재 앱의 HTTP 연결은 리터럴 루프백 주소를 받는다. | Mac mini arm64에서 편집·저장·초안 복구 및 `.app` 패키징을 검증했다. 2026-12-18 Linux x86_64에서 링크·동명 선택·백링크·첨부 백엔드 API(`metadata`, `attachments`)와 앱 단위 테스트 12건·라이브 Axum 통합 테스트 2건·Clippy·fmt를 검증했다. Mac mini 실기기 UI 및 arm64 `.app` 패키징 확인이 남아 있다. |
+| macOS | Rust·egui 앱에 폴더 탐색, 검색, `.md` 생성·편집·저장·초안 복구와 상대 링크·`[[wikilink]]`·제목 앵커·동명 노트 선택·백링크·PNG/PDF 첨부 열람이 연결되어 있다. 현재 앱의 HTTP 연결은 리터럴 루프백 주소를 받는다. | Mac mini arm64에서 편집·저장·초안 복구 및 `.app` 패키징을 검증했다. 2026-12-18 Linux x86_64에서 링크·동명 선택·백링크·첨부 백엔드 API(`metadata`, `attachments`)와 앱 단위 테스트 12건·라이브 Axum 통합 테스트 2건·Clippy·fmt를 검증했다. 폴더 생성·이동·휴지통 API와 Mac 앱 연결도 후속 구현했다. Mac mini 실기기 UI 및 arm64 `.app` 패키징 확인이 남아 있다. |
 | Object와 AI | 파일 기반 `ObjectStore`·`BlobStore`와 `PostgreSQL`(`PgObjectStorage`)을 연결해 `POST /api/objects/ink`, `GET /api/objects`, `GET /api/objects/{id}`, `GET /api/objects/{id}/blobs/{blob_id}`, `POST /api/objects/reconcile`와 `POST /api/ai/drafts`, `POST /api/ai/drafts/accept`를 구현했고 React 웹에 `ObjectsPanel`·`AiDraftPanel`을 연결했다. | 격리 `postgres:18.7-alpine`과 실기동 Axum에서 합성 Ink 게시, 동일 `Idempotency-Key` 재전송 중복 방지(`replayed: true`/`409`), 권한 차단, `pg_dump`·원본 파일 별도 경로 복구(`reconcile`)와 AI 근거 초안·채택·재검색, React Vitest 117건·PWA 빌드를 검증했다. |
 | Galaxy | `apps/galaxy/ink-contract`(encoder/decoder + UUIDv7)와 Jetpack Compose + Jetpack Ink 1.0.0 Android 앱(`apps/galaxy/app/`: S펜 캡처, 손바닥 오입력 필터, 펜·형광펜·whole-stroke 지우개·Undo/Redo, 오프라인 원자 저장·복원, `POST /api/objects/ink` 멱등 동기화) 및 React 웹 Ink v1 프리뷰 정렬을 구현했다. | Linux x86_64 Docker(`knowledgeos-android-builder:local`, Android SDK 35)에서 `ink-contract:verifyInkFixture`, `:app:testDebugUnitTest`(7건), `:app:assembleDebug`(`app-debug.apk`)를 통과했다. 실기기 Galaxy Tab에서의 S펜 입력 체감, 손바닥 차단, 비행기 모드 강제 종료 복구와 교차 기기 동기화는 후속 실기기 검증이다. |
 | 내장 MCP | 기동 모드, Axum 라우터, 도구 등록·호출 경로가 연결되어 있지 않다. | [내장 MCP](#내장-mcp)의 계획 및 완료 기준을 참고한다. |
 
 기존 실행 명령과 상세 테스트 기록은 [개발 안내](development.md), 실제 Vault로 전환하기 전의 확인 항목은 [호스팅 완료 조건](hosting-redesign.md#phase-0-완료-조건)과 [Obsidian 전환 계획](obsidian-vault-migration-plan.md)을 참고한다. 개발과 리허설에는 합성 Vault 또는 승인된 사본을 사용한다.
 
+## Local-first 및 Windows 확장 진입점
+
+| 책임 | 재사용할 현재 진입점 | 현재 제약과 첫 검증 |
+| --- | --- | --- |
+| 데스크톱 | [Cargo.toml](../apps/macos/Cargo.toml), [main.rs](../apps/macos/src/main.rs), [app.rs](../apps/macos/src/app.rs), [workspace.rs](../apps/macos/src/workspace.rs), [api.rs](../apps/macos/src/api.rs) | eframe/egui, loopback HTTP, demo Vault 및 기존 API. 실제 Vault의 로컬 코어 시작·로컬 계정·프로세스 복구를 구현하고 Windows의 빌드/런타임을 검증한다. |
+| OS별 저장·첨부·패키징 | [drafts.rs](../apps/macos/src/drafts.rs), [attachments.rs](../apps/macos/src/attachments.rs), [package-macos.sh](../scripts/package-macos.sh) | 현재 Mac 경로와 Unix viewer. Windows 데이터 경로, viewer, OS ACL 및 패키지 검증이 필요하다. |
+| 코어 및 state | [backend main](../backend/src/main.rs), [AppConfig](../backend/src/config.rs), [AppState](../backend/src/state.rs), [라우터](../backend/src/api/mod.rs) | 현재 별도 실행 가능한 Axum·SQLite 검색. PostgreSQL 없이는 Object 저장소가 비활성화된다. 로컬 프로세스의 OS 사용자에 바인딩된 IPC·인증과 SQLite Object 어댑터를 설계대로 연결한다. |
+| 변경 및 경로 | [Markdown writer](../backend/src/infrastructure/markdown_writer.rs), [Vault 정리](../backend/src/infrastructure/vault_ops.rs), [경로 domain](../backend/src/domain/path.rs), [Vault root](../backend/src/infrastructure/vault.rs) | 실제 파일 작업과 base hash를 유지하며 영속 identity·journal·outbox와 외부 변경 수집을 연결한다. |
+| Object | [ObjectStore](../backend/src/infrastructure/object_store.rs), [BlobStore](../backend/src/infrastructure/blob_store.rs), [PgObjectStorage](../backend/src/infrastructure/object_pg.rs), [Object API](../backend/src/api/objects.rs) | revision 1 최초 게시, read, reconcile. 기존 Object 갱신과 양방향 동기화는 미구현이다. |
+| Galaxy | [앱 프로젝트](../apps/galaxy/app/), [LocalInkRepository](../apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/storage/LocalInkRepository.kt), [KnowledgeOsSyncClient](../apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/sync/KnowledgeOsSyncClient.kt) | 단일 페이지 원자 저장과 사용자 실행형 최초 게시. 다중 노트·pull·영속 재전송·conflict는 후속이다. |
+| 웹 | [React Workspace](../frontend/src/react/workspace/), [draft repository](../frontend/src/services/draftRepository.ts), [PWA 설정](../frontend/vite.config.ts) | offline shell과 초안, 온라인 session/API. 선택 자료의 보관·로컬 검색 및 공통 동기화를 구현한다. |
+
 ## 다음 작업
 
-1. **Mac 노트 연결·첨부 및 Vault 정리**의 백엔드 API(`metadata`, `attachments`, `directories`, `move`, `DELETE /api/files`, `trash`, `trash/restore`)와 Mac 앱 연결 및 Linux x86_64 자동 검증을 마쳤다(기준 커밋 `75e5a97` 이후 작업 트리). **남은 확인 사항:** Mac mini arm64에서 `scripts/package-macos.sh`, 실제 macOS 창 동작(동명 선택·앵커 스크롤·PNG 미리보기·Preview PDF 열기·폴더 생성·이동·휴지통 복원)과 Ubuntu 사본의 Mac HTTPS 접속·원본 복귀 리허설 후 [TODO](../TODO.md) 항목을 체크한다. [Obsidian 대체 기준](obsidian-vault-migration-plan.md#obsidian-대체-완료-기준)
-2. **서버의 PostgreSQL·Object API 저장 계약 및 AI 근거 확인**은 Linux x86_64에서 구현과 격리 검증을 완료했다([저장 계약](object-storage-contract.md), [`object_pg.rs`](../backend/src/infrastructure/object_pg.rs), [`objects.rs`](../backend/src/api/objects.rs), [`ai_drafts.rs`](../backend/src/api/ai_drafts.rs), [`ObjectsPanel.tsx`](../frontend/src/react/objects/ObjectsPanel.tsx), [`AiDraftPanel.tsx`](../frontend/src/react/ai/AiDraftPanel.tsx)). 다음 서버 후보 작업은 [내장 MCP](#내장-mcp) 또는 Galaxy 동기화 연동이다.
-3. **Galaxy 한 장 필기 및 동기화**는 [`apps/galaxy/ink-contract/`](../apps/galaxy/ink-contract/)와 [`apps/galaxy/app/`](../apps/galaxy/app/)에 Jetpack Ink 1.0.0 기반 단일 페이지 캡처·손바닥 필터·오프라인 원자 저장/복원·`/api/objects/ink` 멱등 동기화 구현과 Docker Android SDK 35 단위 테스트·Debug APK 빌드를 완료했고, 웹 [`ObjectsPanel.tsx`](../frontend/src/react/objects/ObjectsPanel.tsx)도 Ink v1 스키마로 정렬했다. **남은 확인 사항:** 생성된 `apps/galaxy/app/build/outputs/apk/debug/app-debug.apk`를 Galaxy Tab 실기기에 설치해 S펜 필기 반응·손바닥 차단·비행기 모드 강제 종료 후 획 복원·서버 게시 및 Mac/웹 동일 노트 재열람을 확인한 뒤 [TODO](../TODO.md) 항목을 체크한다. 이후 여러 페이지, PDF 주석·내보내기, 기존 노트 이전과 한글 필기 검색을 진행한다. [Ink 구현 단계](ink-knowledge-object-prototype-plan.md#단계별-구현)
+1. Mac mini와 Galaxy Tab 실기기 잔여 검증은 [TODO 1단계](../TODO.md#1-기존-구현검증)를 적용한다. Mac의 로컬 HTTPS 사본 연결은 원격 HTTPS 전송 추가 및 호스팅 리허설 단계에서 확인한다.
+2. 로컬 독립형 실행과 Windows x86_64 이식을 작은 수직 기능으로 시작한다. 현재 데스크톱의 로컬 API 및 합성 Vault 테스트를 재사용해 실제 로컬 Vault 생성·저장·검색·재시작을 중앙 서버와 네트워크 없이 실행한다. OS별 플랫폼 코드 및 패키징은 이 경계에서 추가한다.
+3. 문서/첨부/폴더 identity, 복구 journal, outbox와 중앙 확정 변경 로그를 순서대로 검증한다. 첫 기기 양방향 동기화 대상은 합성 Portable Markdown Vault다. Object/Ink의 최초 게시 회귀를 유지하면서 업데이트·다운로드 및 Galaxy·PWA를 연결한다.
+4. 운영 Vault 사본 전환, 내장 MCP, Secure 복제 및 고급 필기는 [로드맵](roadmap.md)과 각 계약의 완료 기준을 따른다.
 
 ## 내장 MCP
 

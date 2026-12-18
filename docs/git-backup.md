@@ -1,7 +1,7 @@
 # Git Versioning and Backup Policy
 
 - 상태: Accepted
-- 최종 갱신: 2026-07-19
+- 최종 갱신: 2026-12-18
 
 ## 결론
 
@@ -72,6 +72,21 @@ Forgejo 또는 Gitea는 다음 요구가 생길 때만 도입합니다.
 - SSH key와 repository lifecycle을 UI에서 관리
 
 Git service를 추가하면 UI 편의성은 높아지지만 database, upgrade, backup, 인증과 보안 패치 대상이 늘어납니다.
+
+## Local-first 및 Object 복구 (설계)
+
+기기 간 동기화는 최신 작업을 교환하는 경로다. 독립 장애 복구를 위해 별도 백업을 유지한다. 원본 파일과 영속 상태의 공통 복구 지점을 사용한다.
+
+| 위치 | 추가 보존 대상 |
+| --- | --- |
+| 중앙 | Markdown·첨부·Object manifest·blob, PostgreSQL 권한·identity·확정 revision·receipt·변경 로그·tombstone, Vault 보안 상태 |
+| 데스크톱 | 로컬 원본, SQLite 영속 identity·base/outbox/cursor, journal·충돌 자료, 복구에 필요한 보안 metadata |
+| Galaxy | 아직 게시되지 않은 앱 내부 원본·첨부·동기화 작업 및 관련 metadata |
+| 웹 | 중앙 서버가 확인하지 않은 IndexedDB 자료·초안의 내보내기/복구 수단 (보관 기능 구현과 함께 검증) |
+
+기존 Git 정책은 Portable Markdown과 첨부의 이력에 계속 사용한다. 영속 SQLite metadata와 PostgreSQL은 일관된 DB backup 절차를 사용하고 재생성 가능한 검색 projection은 제외할 수 있다. raw 인증 키나 OS 저장 자격증명은 Git에 포함하지 않는다. 권한이 확인된 보호 저장소의 key recovery 절차를 별도로 확보한다.
+
+복원 전 writer를 중지하거나 검증된 일관된 snapshot을 사용한다. 별도 경로에 복원해 원본 hash, identity/revision, 권한, 미전송 작업을 확인한다. 서버 복원 이전 cursor와 pending 작업은 최신 상태를 대조한 뒤 전송한다. [Object 복구](object-storage-contract.md#6-공통-백업--복구-지점) · [Local-first 복구](data-model.md#복구-계약)
 
 ## 복구 검증
 

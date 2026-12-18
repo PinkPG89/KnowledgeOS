@@ -3,6 +3,8 @@
 - 상태: Knowledge Object 전환 전 legacy implementation baseline
 - 최종 갱신: 2026-08-17
 
+초기 A–E Track 및 세부 작업 ID와 구현 이력을 보존한다. 현재 구현 우선순위·완료 상태는 [로드맵](roadmap.md)과 [TODO](../TODO.md), Local-first 계약은 [아키텍처](architecture.md)와 [데이터 모델](data-model.md)을 따른다.
+
 ## 전환 안내
 
 이 문서는 Markdown 중심 구현 단위와 완료 이력을 보존한다. 2026-07-28 이후의 active

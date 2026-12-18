@@ -1,6 +1,7 @@
 # Knowledge Object 전환 분석
 
-- 상태: Reviewed
+- 상태: 2026-07-28 전환 분석 기록
+- 현재 제품 및 Local-first 설계 기준: [아키텍처](architecture.md) · [로드맵](roadmap.md)
 - 작성일: 2026-07-28
 - 범위: 현재 구현 분석, 충돌 전제 식별, 재사용 분류, 전환 방식 결정
 

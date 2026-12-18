@@ -5,7 +5,7 @@
 
 ## 원칙
 
-API는 UI를 위한 얇은 파일 시스템 래퍼입니다. 원본 상태는 API가 아니라 `knowledge/` 디렉터리에 있습니다.
+API는 원본 파일과 Object 저장소에 인증·권한 및 도메인 조건을 적용한다. 로컬 및 중앙 실행의 Local-first 목표는 [아키텍처](architecture.md)를 따른다. 아래 endpoint는 구현된 계약과 기존 계획을 기록한다.
 
 모든 path는 `knowledge/` 내부 상대 경로만 허용합니다.
 
@@ -417,6 +417,10 @@ GET /api/attachments/{*path}
 - `GET /api/objects/{object_id}`: DB 메타데이터와 `ObjectStore` manifest, 원본 `InkDocument`를 무결성 검증 후 반환합니다.
 - `GET /api/objects/{object_id}/blobs/{blob_id}`: 해당 Object가 참조하는 원본 blob 바이트를 SHA-256 검증 후 반환합니다.
 - `POST /api/objects/reconcile`: PostgreSQL 레코드와 `ObjectStore`/`BlobStore` 파일 원본 간 정합성을 전수 검증합니다. 상세 계약은 [PostgreSQL · Object 저장 계약](object-storage-contract.md)을 따릅니다.
+
+### Local-first 동기화 API
+
+상태: Planned. 등록·snapshot/cursor·operation·원본 전송 API와 기존 Object 수정 API의 확장은 [동기화 계약](data-model.md#https-동기화-프로토콜)을 기준으로 한다. 현재 REST와 Ink 멱등 게시를 양방향 동기화가 완료된 상태로 간주하지 않는다.
 
 ### AI Grounded Drafts
 

@@ -1,20 +1,23 @@
 # Directory Structure
 
 - 상태: Accepted
-- 최종 갱신: 2026-12-11
+- 최종 갱신: 2026-12-18
 
 ## 결론
 
-KnowledgeOS는 앱 코드, Portable Markdown 원본, 서버 상태를 분리합니다. 앱은 `backend/`와 `frontend/`에 있고, 활성 Markdown Vault와 서버 상태는 각각 환경 변수로 지정합니다. Knowledge Object의 manifest와 원본 blob은 해당 저장소 모듈이 관리합니다.
+KnowledgeOS는 앱 코드, Portable Markdown 원본, 서버 상태를 분리합니다. 공통 코어는 `backend/`, 웹은 `frontend/`, 기기 앱은 `apps/`에 있고, 활성 Markdown Vault와 서버 상태는 각각 환경 변수로 지정합니다. Knowledge Object의 manifest와 원본 blob은 해당 저장소 모듈이 관리합니다.
 
 ## 선택 이유
 
-AI Agent, CLI, Git, 백업 도구가 같은 Markdown 파일을 직접 다루려면 원본 위치가 명확해야 합니다. `knowledge/`를 단일 vault로 고정하면 앱을 재작성하거나 DB를 삭제해도 사용자 지식은 그대로 유지됩니다.
+AI Agent, CLI, Git, 백업 도구가 같은 Markdown 파일을 직접 다루려면 원본 위치가 명확해야 합니다. `knowledge/`를 단일 vault로 고정하면 다른 편집기로 Markdown을 열고 검색 인덱스를 재생성할 수 있다. Vault identity, key metadata 및 동기화의 영속 상태는 원본과 함께 보존한다.
 
 ## 루트 디렉터리
 
 ```text
 KnowledgeOS/
+├── apps/
+│   ├── macos/       # 현재 Rust/egui 데스크톱
+│   └── galaxy/      # Kotlin/Compose/Jetpack Ink
 ├── backend/         # Rust/Axum, 데이터 정책, 저장소 연동
 ├── compose.yaml     # 로컬 backend 컨테이너
 ├── docker/          # 이미지 빌드, 프록시, smoke test
@@ -39,6 +42,12 @@ KnowledgeOS/
 | [`backend/tests/`](../backend/tests/) | Axum의 파일·트리·검색·웹 세션 계약, 저장소와 인덱스의 기동·복구 흐름을 검증합니다. |
 
 웹 로그인이나 쿠키 정책을 바꿀 때는 HTTP adapter에서 응답을 결정하고, 로그인 자격·세션 수명·Vault 범위는 `application/web_access/`에서 확인합니다. PostgreSQL을 연결할 때는 데이터 저장을 `infrastructure/`에서 구현하고, Object 게시·revision 처리를 `application/`에서 조립합니다. [서버와 저장소 경계](hosting-redesign.md#서버와-저장소-경계)
+
+## 공통 데스크톱 전환 (설계)
+
+`apps/macos/`를 검증된 플랫폼 중립 코드와 OS별 패키징으로 정리하고 필요 시 `apps/desktop/`으로 이동한다. 실제 경로 이동 시 스크립트·테스트·사용 문서의 기존 참조도 함께 갱신한다. 로컬 코어는 `backend/`의 같은 실행 파일 및 application 정책을 사용한다. 로컬과 중앙의 파일/DB 저장 어댑터는 기존 `infrastructure/` 영역에서 구현한다.
+
+사용자 데이터는 독립적으로 선택한 Vault root와 OS별 사용자 데이터 디렉터리에 둔다. macOS는 Application Support, Windows는 LocalAppData, Linux는 XDG data/state 위치를 사용한다. 실제 사용자 Vault root와 state root는 명시적으로 연결하고 한 로컬 root에 여러 writer가 붙지 않도록 한다. 현재 OS별 지원 및 IPC 조건은 [데스크톱 설계](architecture.md#데스크톱-공통-구조)를 따른다.
 
 ## Frontend 모듈
 
@@ -116,6 +125,8 @@ Backend는 `KNOWLEDGEOS_STATE_ROOT`와 `KNOWLEDGEOS_KNOWLEDGE_ROOT`로 두 위�
 - `index.sqlite`는 Markdown에서 재생성할 수 있는 FTS5 검색 인덱스입니다.
 - `vault-identity.json`과 `key-metadata.sqlite`는 Vault 식별자, 키 상태와 작업 이력을 보존합니다. 해당 어댑터는 동기화에 lock 파일을 사용합니다.
 - 계정 설정은 `KNOWLEDGEOS_WEB_ACCOUNTS_FILE`에 지정한 Vault 외부 JSON에서 읽습니다. 로그인 키 digest와 폴더 권한은 이 파일에, 발급한 웹 세션은 프로세스 메모리에 둡니다.
+
+Local-first 확장에서는 이 state root에 로컬 동기화의 SQLite 영속 상태, 미전송 작업·복구 journal·충돌 자료를 추가한다. 중앙에는 PostgreSQL의 확정 상태 및 변경 기록과 해당 원본 파일을 둔다. 실제 파일명과 DB migration은 구현 시 확정한다. [데이터 모델](data-model.md)
 
 서버 상태에는 재생성 가능한 인덱스와 복구에 필요한 키 메타데이터가 함께 있습니다. 복구 범위는 [Git 백업 정책](git-backup.md)과 [키 수명주기 설계](secure-key-lifecycle-plan.md)를 확인합니다.
 

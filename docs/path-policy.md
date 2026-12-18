@@ -1,8 +1,8 @@
 # Path Policy
 
 - 상태: Accepted
-- 최종 갱신: 2026-07-12
-- 적용 단계: A02 Canonical Path Policy
+- 최종 갱신: 2026-12-18
+- 적용 단계: A02 Canonical Path Policy · Local-first 확장 설계
 
 ## 결론
 
@@ -60,7 +60,7 @@ _trash/2026-07-12/deleted-note.md
 
 ## 선택 이유
 
-- 외부 AI, Git, CLI, UI가 동일한 Linux filesystem identity를 공유해야 합니다.
+- 외부 AI, Git, CLI, UI가 동일한 논리 상대 경로를 공유해야 합니다.
 - 위험한 입력을 조용히 수정하면 사용자가 의도하지 않은 파일을 조작할 수 있습니다.
 - validated value object를 사용하면 모든 CRUD use case가 같은 path invariant를 공유합니다.
 - OS path 처리와 HTTP decoding을 domain 규칙에서 분리할 수 있습니다.
@@ -92,4 +92,15 @@ _trash/2026-07-12/deleted-note.md
 - filesystem 접근 직전에는 A03 root containment와 symlink 검사를 추가로 수행합니다.
 - 외부 AI가 API를 우회하므로 Git audit와 filesystem permission은 별도로 적용합니다.
 - `_attachments/` binary API는 Markdown file API와 분리합니다.
-- case sensitivity는 Linux filesystem 동작을 유지하며 대소문자를 자동 병합하지 않습니다.
+- 기존 Linux canonical path는 대소문자를 보존한다. 동기화 구현은 대상 파일 시스템의 실제 이름 동등성까지 검사한다.
+
+## Windows·macOS 동기화 경로 확장 (설계)
+
+서버와 기기 모두 같은 이식 가능한 논리 경로를 사용한다. 기존 canonical path의 UTF-8 원문 및 `/` 규칙은 유지한다. 새로 생성하거나 이동하는 동기화 대상 경로와 import 및 snapshot 적용에서 서버와 클라이언트가 다음 규칙을 추가해 실제 경로에 접근하기 전에 검증한다.
+
+- Windows의 금지 문자 `< > : " | ? *` 및 기존 separator·제어문자 금지를 적용한다. `CON`, `PRN`, `AUX`, `NUL`, `COM1`~`COM9`, `LPT1`~`LPT9` 등 Windows 장치 예약명(확장자 포함, superscript ¹²³ 형태 포함)과 끝의 ASCII space 또는 점을 거부한다. NTFS alternate data stream을 구성하는 콜론도 허용하지 않는다. [Microsoft 파일 이름 정책](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+- 기존 segment/전체 UTF-8 크기 제한과 더불어 대상 OS·volume·실제 Vault root의 경로 길이/인코딩 제약에 맞는지 확인한다. 긴 경로를 지원하는 설치 구성은 Windows 실기기에서 검증한다.
+- 각 parent 아래 대소문자 및 Unicode normalization 동등성으로 충돌하는 이름이 있는지 확인한다. 원래 문자열은 보존하고 자동 병합하거나 이름을 조용히 정규화하지 않는다. 서버의 동기화 import에서 같은 이식성 검사를 하고 대상 기기 파일시스템에서도 확인한다.
+- 이미 존재하는 Linux/Mac 파일 중 이식할 수 없는 이름이나 동등성 충돌은 preflight 목록에 원문·경로와 함께 표시한다. 해당 항목을 동기화에서 격리하고 사용자 승인으로 이름을 바꾼다. 원본 삭제나 기존 파일 덮어쓰기를 허용하지 않는다.
+- Windows에서 junction·reparse point와 root containment, OS별 파일 ACL·원자 교체·case-only rename을 검증한다. 첨부 캐시에도 서버에서 받은 파일명을 그대로 로컬 경로에 사용하기 전에 이식 가능한 파일명 검사를 적용한다.
+- 동기화 완료 조건은 [로드맵 교차 검증](roadmap.md#교차-검증-표)을 따른다. 위 추가 규칙을 기존 서버의 canonical path가 모두 구현한 상태는 아니다.

@@ -1,7 +1,7 @@
 # Frontend Components
 
 - 상태: Accepted
-- 최종 갱신: 2026-12-11
+- 최종 갱신: 2026-12-18
 
 제품 진입점은 [`frontend/src/react/main.tsx`](../frontend/src/react/main.tsx)입니다. React 화면은 `/files/…` 딥링크, Axum 파일·트리·검색 API와 계정별 IndexedDB 초안을 사용합니다. Vue 소스와 테스트는 전환 결과를 비교하는 데 사용합니다. [호환성 검증](hosting-redesign.md#브라우저-ui-전환)
 
@@ -11,6 +11,16 @@
 | [`session/`](../frontend/src/react/session/) | `useWebSession`이 세션 확인과 로그인·로그아웃, 탭 간 상태 갱신, 계정에 묶인 API 요청을 관리합니다. |
 | [`navigation/`](../frontend/src/react/navigation/) | `Navigation`이 파일과 검색 탭을 연결합니다. `useNavigationTree`와 `useNavigationSearch`가 요청과 상태를 관리하고, `FileTreePanel`과 `SearchPanel`이 각각의 화면을 표시합니다. 탭을 바꿔도 펼친 폴더와 검색 상태가 보존됩니다. |
 | [`document/`](../frontend/src/react/document/) | `DocumentPane`은 편집·미리보기 UI를 연결합니다. `useCodeMirrorEditor`는 편집기 인스턴스와 입력 조합을, `useDocumentWorkflow`는 문서 조회, hash 기반 저장, 충돌과 계정별 브라우저 초안 복구를 관리합니다. |
+
+## 오프라인 PWA 확장 (설계)
+
+현재 PWA의 service worker는 앱 shell과 빌드 asset을 보관하고 IndexedDB는 계정별 초안 복구에 사용한다. 세션·문서·검색 API는 서버 연결에 의존한다.
+
+사용자가 선택한 자료의 원본, identity/base, outbox, cursor 및 account/Vault namespace를 IndexedDB에 추가하는 단계에서 오프라인 열람·편집·검색을 구현한다. 앱 shell 업데이트와 자료 저장 schema migration, 저장 공간 부족 및 eviction, 로그아웃·계정 변경 시 로컬 자료의 안전한 격리를 검증한다. 공통 service worker cache에는 보호된 계정 API 응답을 담지 않는다.
+
+편집 UI는 로컬 저장 완료와 동기화 완료를 구분하고, 충돌에서 원문을 확인할 수 있게 한다. 자세한 데이터와 권한 계약은 [데이터 모델](data-model.md), 단계별 기준은 [로드맵](roadmap.md#4-galaxy-및-웹-오프라인-확장)을 따른다.
+
+아래 화면·컴포넌트의 상세 기록에는 초기 Vue 설계 및 후속 후보가 포함되어 있다. 제품 진입점과 현재 실행 상태는 이 문서 상단 및 [개발 안내](development.md)를 따른다.
 
 ## 결론
 

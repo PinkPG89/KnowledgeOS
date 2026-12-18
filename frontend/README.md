@@ -2,6 +2,8 @@
 
 React, TypeScript와 React Router로 구성한 Markdown 작업공간입니다. Vite의 기본 진입점에서 파일 탐색, 검색, CodeMirror 편집과 저장을 제공하며 기존 Axum API와 IndexedDB 초안 저장소를 사용합니다.
 
+오프라인 앱 shell과 IndexedDB 초안이 현재 구현되어 있다. 사용자가 선택한 원본 자료의 오프라인 검색·편집, 기기 동기화는 [PWA 확장 설계](../docs/frontend-components.md#오프라인-pwa-확장-설계)와 [로드맵](../docs/roadmap.md)의 후속 범위를 따른다.
+
 ## Requirements
 
 - Node.js `^20.19.0 || >=22.12.0`

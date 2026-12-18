@@ -1,7 +1,7 @@
 # Vault Policy
 
 - 상태: Accepted
-- 최종 갱신: 2026-07-12
+- 최종 갱신: 2026-12-18
 - 적용 단계: A03 Root Containment and Symlink Policy
 
 ## 결론
@@ -9,6 +9,14 @@
 KnowledgeOS MVP는 process 하나당 하나의 활성 Vault만 사용합니다. 사용자는 `KNOWLEDGEOS_KNOWLEDGE_ROOT`로 원하는 Markdown directory를 선택하고, 변경한 설정은 process 재시작 후 적용됩니다.
 
 설정된 root 자체는 symlink일 수 있습니다. backend는 startup에서 root를 한 번 canonicalize해 실제 절대 directory로 고정합니다. Vault 내부 descendant symlink는 대상이 Vault 안에 있더라도 전부 거부합니다.
+
+## Local-first 확장 (설계)
+
+프로세스마다 하나의 활성 물리 Vault 원칙을 유지한다. 데스크톱은 중앙 서버와 무관한 독립형 로컬 Vault를 열거나 서버에 등록한 논리 Vault의 기기 사본을 연다. 같은 물리 root의 writer는 하나로 제한하고 서로 다른 기기는 독립 root를 사용한다.
+
+논리 동기화 Vault ID와 로컬 canonical root에 연결된 현재 보안 identity는 명확히 매핑한다. 기기 등록 및 복원에서 잘못된 root와 다른 계정의 Vault가 결합되는 상황을 거부한다. [identity 계약](data-model.md#기기와-동기화-식별자)
+
+복제 가능한 Portable 범위는 기기 등록 시 승인한다. ACL, symlink 및 Windows reparse point에 대한 검증은 기기 파일시스템에서도 적용한다. Secure Vault 복제는 [키 수명주기](secure-key-lifecycle-plan.md) 및 [Secure RAG](secure-rag-architecture-decision.md)의 추가 계약 검증 이후 사용한다.
 
 ## 시작 계약
 

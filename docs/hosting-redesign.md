@@ -1,13 +1,13 @@
 # KnowledgeOS 호스팅 재설계안
 
-- 상태 **서버와 DB 채택** · 상세 설계 대기
+- 상태: 중앙 서버 채택 및 후보 격리 검증 이력 (2026-12-18 갱신)
 - 결정 2026-12-10 · [ADR-011](decision-record.md#adr-011-단일-axum-백엔드와-postgresql을-사용한다)
 
-이 문서는 [제품 재설계](product-redesign.md)의 필기·웹 재열람·AI 협업 흐름을 지원할 서버와 배포 방식을 다룬다.
+이 문서는 중앙 서버·DB 선정 근거와 격리 검증 이력을 보존한다. Local-first 실행 구성과 동기화 계약의 현재 설계는 [아키텍처](architecture.md) 및 [데이터 모델](data-model.md)을 따른다.
 
 ## 결론
 
-**KnowledgeOS의 Rust/Axum 백엔드 하나가 Markdown, Ink·Voice, Secure Vault와 governed retrieval을 담당한다.** 제품 DB는 **PostgreSQL**, 브라우저 목표 스택은 **React/TypeScript**다. Baalda와 SilverBullet의 배포는 제품 범위에서 제외한다. SilverBullet과 Librarium의 격리 검증은 동시 저장·권한·복구 설계에 참고한다. [SilverBullet 결과](#silverbullet-301-격리-검증) · [Librarium 결과](#호스팅-적합성-결과)
+**하나의 KnowledgeOS Rust/Axum 코드베이스가 Markdown, Ink·Voice, Secure Vault와 governed retrieval을 담당한다.** 중앙 서버 DB는 **PostgreSQL**, 웹은 **React/TypeScript**다. 데스크톱 로컬 실행에서는 같은 코어와 SQLite를 사용하도록 확장한다. Baalda와 SilverBullet의 배포는 제품 범위에서 제외한다. SilverBullet과 Librarium의 격리 검증은 동시 저장·권한·복구 설계에 참고한다. [SilverBullet 결과](#silverbullet-301-격리-검증) · [Librarium 결과](#호스팅-적합성-결과)
 
 ## 현재 구조
 
@@ -16,18 +16,19 @@
 | 브라우저 | React/TypeScript PWA가 파일 트리, 검색, CodeMirror 편집, IndexedDB 초안 복구를 제공한다. | 기존 Vue의 딥링크와 저장 형식을 유지하고, 운영 Vault 적용 시 인증과 경로별 권한을 검증한다. [현재 UI 설계](frontend-components.md) |
 | Markdown | Axum이 read/create/update, Tree, Search를 제공한다. 업데이트는 `base_hash`를 검사하고 원자적으로 교체한다. | 기존 상대 경로와 API 계약, 브라우저 draft, 무손실 충돌 처리를 기준군으로 둔다. [라우터](../backend/src/api/mod.rs) · [파일 API](../backend/src/api/files.rs) |
 | 검색 | `AppState`가 Markdown 인덱스를 기동 시 Vault와 대조한다. Object 검색 계층은 별도의 SQLite 인덱스를 사용한다. | 파일과 Object 원본, 재생성할 검색 데이터, 복구에 필요한 보안 상태를 구분한다. [상태 초기화](../backend/src/state.rs) · [Object 인덱스](../backend/src/infrastructure/object_index.rs) |
-| Object·Ink | Object manifest와 blob 저장 모듈, Ink strict parser·fixture, retrieval application 기반이 있다. 현재 HTTP 라우터에는 공개 Object 조회·캡처 API가 연결되어 있지 않다. | 브라우저 Markdown 기능과 독립적으로 Object 원본·캡처 계약을 검증한다. [Object 저장소](../backend/src/infrastructure/object_store.rs) · [Ink 계약](../backend/tests/ink_document_contract.rs) |
+| Object·Ink | Object manifest와 blob 저장 모듈, Ink strict parser·fixture, retrieval application 기반에 PostgreSQL Object 게시·조회·reconcile API 및 AI 근거 초안 API를 연결했다. | 브라우저 Markdown 기능과 독립적으로 Object 원본·캡처 계약을 검증한다. [Object 저장소](../backend/src/infrastructure/object_store.rs) · [Ink 계약](../backend/tests/ink_document_contract.rs) |
 | 세션·호스팅 | 루트 Compose는 backend를 loopback에 게시한다. Markdown 파일·Tree·Search는 웹 세션과 계정별 폴더 권한을 적용한다. Native 프로비저닝은 기존 로컬 세션 경로를 사용한다. | 운영 접속 경로에서 실제 계정과 경로별 권한을 확인한다. [Compose](../compose.yaml) · [웹 API 계약](api.md#웹-세션과-markdown-권한) |
 
 기존 Docker 운영 주소는 [Docker 실행 문서](docker.md)에 기록돼 있다. 이 제안의 기준은 저장소와 upstream 소스이며 실제 운영 접속 경로와 활성 writer는 전환 검토 시 확인한다.
 
 ## 서버와 저장소 경계
 
-웹·Galaxy·AI는 단일 KnowledgeOS 서버의 API를 사용한다. 서버 내에서 각 요청의 인증, Vault 권한과 governed retrieval 정책을 적용한다.
+다음은 중앙 서버의 논리 구성이다. 데스크톱과 Galaxy의 로컬 자료는 [동기화 계약](data-model.md)에 따라 중앙 서버와 교환한다. 서버는 모든 요청에 인증, Vault 권한과 governed retrieval 정책을 적용한다.
 
 ```mermaid
 flowchart TD
     User["브라우저 · React/TypeScript"] --> Api
+    Desktop["공통 데스크톱 · 로컬 코어"] <-->|"HTTPS 동기화 (설계)"| Api
     Capture["Galaxy · Ink/Voice"] --> Api
     Agent["AI 클라이언트"] --> Api
     subgraph Server["KnowledgeOS · Rust/Axum"]
@@ -42,17 +43,17 @@ flowchart TD
     Publish --> Static["선택적 정적 사이트"]
 ```
 
-- **Portable Markdown.** 기존 폴더 구조와 파일을 원본으로 유지한다. 웹 쓰기가 필요한 경우 Vault마다 쓰기 서비스 하나를 지정한다. 외부 편집과 서버의 동시 쓰기는 충돌 검증을 통과한 경로에서만 연다. 조회·검색은 권한에 맞춰 제공한다.
+- **Portable Markdown.** 기존 폴더 구조와 파일을 원본으로 유지한다. 같은 물리 Vault에서는 쓰기 서비스 하나를 지정한다. 기기마다 독립된 로컬 사본을 보관하고 동기화로 조율한다. 외부 편집과 서버의 동시 쓰기는 충돌 검증을 통과한 경로에서만 연다. 조회·검색은 권한에 맞춰 제공한다.
 - **Knowledge Object와 Secure Vault.** 안정적인 `ObjectId`, manifest, 원본 blob 계약을 기준으로 한다. 원격 AI는 권한과 감사가 적용된 governed retrieval 경로를 사용한다. [Secure RAG 설계](secure-rag-architecture-decision.md)
-- **PostgreSQL.** 노트 revision, 권한과 기기 간 동기화에 필요한 상태를 관리할 제품 DB다. 테이블, 적용 순서, 기존 파일에 대한 참조와 실패 복구 방식은 상세 설계에서 정한다. 현재 SQLite 검색 인덱스의 전환 여부는 검색 설계에서 별도로 판단한다.
+- **PostgreSQL.** 노트 revision, 권한과 기기 간 동기화에 필요한 상태를 관리할 제품 DB다. 현재 서버의 구현은 [Object 저장 계약](object-storage-contract.md)을 따른다. 범용 revision·변경 로그, 로컬 SQLite 영속 상태와 동기화의 상세 목표는 [데이터 모델](data-model.md)에 정의한다.
 - **문서 공개.** 필요할 때 승인된 Portable Markdown의 사본과 허용된 첨부로 정적 사이트를 만든다. 게시 대상에 포함된 링크·검색 결과·첨부를 검토한다. 개인 Vault와 공개 사이트의 저장 경로를 분리한다.
 - **복구.** PostgreSQL과 원본 파일·Object manifest·blob의 일관된 복구 지점을 정의한다. 원본 복원 후 인덱스를 재구축하고 DB의 파일 참조와 권한을 대조한다. 배포 전환 시 이전 writer를 정지한 뒤 새 writer를 활성화하고, 롤백 시에도 두 writer의 쓰기가 겹치지 않게 한다. [Git 백업 정책](git-backup.md)
 
 ## 브라우저 UI 전환
 
-첫 구현 범위는 브라우저에서 Markdown을 생성·편집·저장하고 다시 여는 흐름이다. 기존 Vue 편집기로 확인한 동작을 기준으로 React를 기본 진입점으로 전환했다. Galaxy 앱 개발은 웹·서버 이후 단계다. [제품 구현 순서](product-redesign.md#구현-순서)
+첫 구현 범위는 브라우저에서 Markdown을 생성·편집·저장하고 다시 여는 흐름이다. 기존 Vue 편집기로 확인한 동작을 기준으로 React를 기본 진입점으로 전환했다. Galaxy의 필기·오프라인 저장 및 최초 게시 구현은 이후 추가됐다. 현재 개발 순서는 [로드맵](roadmap.md)을 따른다. [제품 구현 순서](product-redesign.md#구현-순서)
 
-2026 Stack Overflow 개발자 조사에서 지난 1년간 사용 비율은 React 41.5%, Vue.js 17.2%였다. React를 선택하면 사용 경험이 있는 개발자와 공개 구현 사례를 찾을 수 있는 범위가 넓어진다. 전환 비용은 Vue 컴포넌트와 Pinia 상태, 라우팅, PWA 생명주기의 이식 및 회귀 검증이다. [Stack Overflow Developer Survey 2026](https://survey.stackoverflow.co/2026/technology/data)
+React 전환 검토 당시 개발자 경험과 공개 구현 사례를 조사했다. React를 선택하면 사용 경험이 있는 개발자와 공개 구현 사례를 찾을 수 있는 범위가 넓어진다. 전환 비용은 Vue 컴포넌트와 Pinia 상태, 라우팅, PWA 생명주기의 이식 및 회귀 검증이다. [Stack Overflow Developer Survey 2026](https://survey.stackoverflow.co/2026/technology/data)
 
 1. 기존 Axum Markdown REST API로 문서 열기·편집·저장을 React에서 검증한다. 기존 TypeScript API 클라이언트는 요청·응답 계약이 맞는 부분을 재사용한다. CodeMirror 6와 IndexedDB 저장 모듈은 현재 동작을 기준으로 연결한다.
 2. 기존 `/files/…` 딥링크, `base_hash` 저장 충돌, 같은 origin에서 Vue로 작성한 IndexedDB 초안 복구를 확인한다. 파일 트리·검색 및 모바일 한글 입력 동작을 비교한다.

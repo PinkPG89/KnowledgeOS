@@ -4,6 +4,8 @@
 - 작성일: 2026-07-28
 - 선행 문서: [Knowledge Object 전환 분석](knowledge-object-transition-analysis.md)
 
+기기 간 양방향 동기화의 후속 계약과 작업 우선순위는 [데이터 모델](data-model.md) 및 [로드맵](roadmap.md)을 따른다.
+
 ## 결론
 
 첫 프로토타입은 다음 한 흐름만 끝까지 검증한다.

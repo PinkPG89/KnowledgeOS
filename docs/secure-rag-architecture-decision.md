@@ -4,6 +4,8 @@
 - 작성일: 2026-08-04
 - 범위: Secure-first Inbox, Portable/Secure Vault, local RAG와 remote AI egress
 
+Portable Vault의 오프라인 사본을 허용하는 Local-first 확장 및 Secure Vault의 다중 기기 복제 보류 조건은 [아키텍처](architecture.md#권한-및-ai)와 [동기화 계약](data-model.md#권한과-오프라인-보관)을 따른다.
+
 ## 결론
 
 KnowledgeOS는 원본 저장 형식과 AI 입력 형식을 분리한다. RAG는 평문 파일을 직접

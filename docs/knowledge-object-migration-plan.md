@@ -1,6 +1,7 @@
 # Knowledge Object 점진 전환 계획
 
-- 상태: Proposed
+- 상태: Object 전환 상세 계획 및 기존 의사결정 기록
+- 현재 개발 단계: [Local-first 로드맵](roadmap.md) · [동기화 계약](data-model.md)
 - 작성일: 2026-07-28
 - 전략: 같은 저장소 안의 격리된 수직 프로토타입에서 점진적 코어 교체
 

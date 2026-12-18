@@ -143,6 +143,12 @@ SilverBullet과 KnowledgeOS가 서로 다른 Vault에 write하면 데이터가 �
 - final sync와 checksum 검증
 - application state archive와 source snapshot 완료
 
+## Local-first 전환 추가 조건 (설계)
+
+기존 초기 복제와 운영 전환 보류 기준을 유지한다. 중앙/로컬 사본을 등록하기 전 [이식 가능한 경로 정책](path-policy.md#windowsmacos-동기화-경로-확장-설계)으로 원본의 case 충돌, Windows 예약명·파일 길이·Unicode 이름을 확인한다. 문제 파일의 hash·경로를 보존하고 사용자 확인 후 이식 가능한 이름과 링크로 반영한다.
+
+동기화 검증에는 원본 사본과 빈 로컬/중앙 Vault를 사용한다. 중앙 및 두 데스크톱의 원본·첨부 hash, ID·revision, 서로 다른 오프라인 편집의 보존, 폴더 이동/삭제 및 별도 경로 복원을 확인한다. 운영 Vault 전환은 [교차 검증 표](roadmap.md#교차-검증-표)를 통과하고 승인된 뒤 수행한다.
+
 ## 데이터 안전 규칙
 
 - migration script는 source를 수정하지 않습니다.
