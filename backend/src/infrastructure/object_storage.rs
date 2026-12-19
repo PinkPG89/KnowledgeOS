@@ -43,6 +43,16 @@ pub struct PublishInkRequest {
     pub scope_root: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct UpdateInkRequest {
+    pub object_id: ObjectId,
+    pub base_manifest_hash: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub ink_json: String,
+    pub scope: Option<CanonicalPath>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObjectSummary {
     pub object_id: ObjectId,
@@ -96,6 +106,12 @@ pub enum ObjectStorageError {
     #[error("idempotency key already used with different payload")]
     IdempotencyConflict,
 
+    #[error("invalid base_manifest_hash format")]
+    InvalidBaseManifestHash,
+
+    #[error("object manifest hash conflict; current manifest hash is {current_manifest_hash}")]
+    Conflict { current_manifest_hash: String },
+
     #[error("object not found: {0}")]
     NotFound(ObjectId),
 
@@ -146,6 +162,13 @@ pub trait KnowledgeObjectStorage: fmt::Debug + Send + Sync {
         &self,
         request: &PublishInkRequest,
     ) -> Result<PublishInkResult, ObjectStorageError>;
+
+    /// 기존 Ink Object를 `base_manifest_hash` CAS와 새 immutable blob으로 revision `+1` 갱신합니다.
+    ///
+    /// # Errors
+    ///
+    /// 권한 밖, 존재하지 않음, hash 충돌, Ink/manifest 검증 실패 또는 DB/파일 오류 시 [`ObjectStorageError`]를 반환합니다.
+    fn update_ink(&self, request: &UpdateInkRequest) -> Result<ObjectSummary, ObjectStorageError>;
 
     /// 계정 권한 범위(`scope`) 안의 Object 목록을 반환합니다.
     ///
@@ -214,6 +237,20 @@ pub(crate) struct ObjectCommitRecord {
     pub(crate) request_sha256: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ObjectUpdateRecord {
+    pub(crate) object_id: ObjectId,
+    pub(crate) expected_manifest_hash: String,
+    pub(crate) revision: u64,
+    pub(crate) title: String,
+    pub(crate) tags: Vec<String>,
+    pub(crate) manifest_hash: String,
+    pub(crate) original_blob_id: String,
+    pub(crate) original_media_type: String,
+    pub(crate) original_size_bytes: u64,
+    pub(crate) updated_at: String,
+}
+
 /// 백엔드별 DB 구현(`PostgreSQL`, `SQLite`)이 제공하는 메타데이터·멱등성 카탈로그 포트입니다.
 pub(crate) trait ObjectCatalog: fmt::Debug + Send + Sync {
     fn find_idempotency_record(
@@ -229,6 +266,11 @@ pub(crate) trait ObjectCatalog: fmt::Debug + Send + Sync {
     fn commit_published_object(
         &self,
         commit: &ObjectCommitRecord,
+    ) -> Result<ObjectSummary, ObjectStorageError>;
+
+    fn commit_updated_object(
+        &self,
+        update: &ObjectUpdateRecord,
     ) -> Result<ObjectSummary, ObjectStorageError>;
 }
 
@@ -393,6 +435,102 @@ impl<C: ObjectCatalog> KnowledgeObjectStorage for CatalogObjectStorage<C> {
             summary,
             replayed: false,
         })
+    }
+
+    fn update_ink(&self, request: &UpdateInkRequest) -> Result<ObjectSummary, ObjectStorageError> {
+        let existing = self.catalog.load_summary_by_id(request.object_id)?;
+        if !scope_allows_object(request.scope.as_ref(), &existing.scope_root) {
+            return Err(ObjectStorageError::Forbidden);
+        }
+        if existing.object_type != KnowledgeObjectType::InkNote {
+            return Err(ObjectStorageError::Integrity(
+                "cannot update non-ink object via ink endpoint".into(),
+            ));
+        }
+
+        let base_hash = ManifestHash::parse(&request.base_manifest_hash)
+            .map_err(|_| ObjectStorageError::InvalidBaseManifestHash)?;
+        if existing.manifest_hash != base_hash.to_string() {
+            return Err(ObjectStorageError::Conflict {
+                current_manifest_hash: existing.manifest_hash,
+            });
+        }
+
+        let _parsed_ink = InkDocument::parse_json(request.ink_json.as_bytes())?;
+        let snapshot = self.objects.read(request.object_id)?;
+        if snapshot.hash != base_hash {
+            return Err(ObjectStorageError::Conflict {
+                current_manifest_hash: snapshot.hash.to_string(),
+            });
+        }
+
+        let stored_blob = self.blobs.store(Cursor::new(request.ink_json.as_bytes()))?;
+        let now = Timestamp::try_from_datetime(OffsetDateTime::now_utc())?;
+        let media_type = MediaType::parse(INK_MEDIA_TYPE)
+            .map_err(|e| ObjectStorageError::Integrity(e.to_string()))?;
+        let new_original = Artifact::try_new(
+            ArtifactId::generate(),
+            ArtifactRole::OriginalInk,
+            ArtifactSourceKind::Original,
+            BlobDescriptor::new(stored_blob.blob_id, media_type, stored_blob.size_bytes),
+            now,
+            None,
+        )?;
+        let mut artifacts: Vec<Artifact> = snapshot
+            .manifest
+            .artifacts()
+            .iter()
+            .filter(|a| a.role() != ArtifactRole::OriginalInk)
+            .cloned()
+            .collect();
+        artifacts.insert(0, new_original);
+
+        let next_revision =
+            snapshot
+                .manifest
+                .revision()
+                .checked_add(1)
+                .ok_or(ObjectStorageError::ObjectStore(
+                    ObjectStoreError::RevisionExhausted,
+                ))?;
+        let updated_manifest = ObjectManifest::try_new(
+            OBJECT_MANIFEST_SCHEMA_VERSION,
+            snapshot.manifest.object_id(),
+            snapshot.manifest.object_type(),
+            next_revision,
+            request.title.clone(),
+            request.tags.clone(),
+            snapshot.manifest.captured_at(),
+            snapshot.manifest.received_at(),
+            now,
+            snapshot.manifest.origin().clone(),
+            artifacts,
+            snapshot.manifest.extensions().clone(),
+        )?;
+
+        let updated_snapshot = match self.objects.update(&updated_manifest, base_hash) {
+            Ok(snap) => snap,
+            Err(ObjectStoreError::ManifestConflict { actual, .. }) => {
+                return Err(ObjectStorageError::Conflict {
+                    current_manifest_hash: actual.to_string(),
+                });
+            }
+            Err(error) => return Err(ObjectStorageError::ObjectStore(error)),
+        };
+
+        let update = ObjectUpdateRecord {
+            object_id: request.object_id,
+            expected_manifest_hash: base_hash.to_string(),
+            revision: next_revision,
+            title: updated_manifest.title().to_owned(),
+            tags: updated_manifest.tags().to_vec(),
+            manifest_hash: updated_snapshot.hash.to_string(),
+            original_blob_id: stored_blob.blob_id.to_string(),
+            original_media_type: INK_MEDIA_TYPE.to_owned(),
+            original_size_bytes: stored_blob.size_bytes,
+            updated_at: updated_manifest.updated_at().to_string(),
+        };
+        self.catalog.commit_updated_object(&update)
     }
 
     fn list_objects(

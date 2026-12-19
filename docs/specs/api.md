@@ -216,9 +216,10 @@ GET /api/attachments/{*path}
 
 ### Knowledge Object API
 
-상태: Implemented (`KnowledgeObjectStorage` trait — `KNOWLEDGEOS_POSTGRES_URL` 설정 시 `PgObjectStorage` 활성화, 로컬 어댑터 `SqliteObjectStorage` 구현)
+상태: Implemented (`KnowledgeObjectStorage` trait — `KNOWLEDGEOS_POSTGRES_URL` 설정 시 `PgObjectStorage`, 미설정 시 로컬 `SqliteObjectStorage` 자동 활성화)
 
 - `POST /api/objects/ink`: `editor` 권한 + `Idempotency-Key` 헤더(또는 body 필드) + strict `InkDocument` JSON으로 Ink Object를 게시한다. 동일 키·동일 payload 재전송 시 `200 OK`와 `replayed: true`, 다른 payload면 `409 idempotency_conflict`.
+- `PUT /api/objects/{object_id}/ink`: `editor` 권한 + `base_manifest_hash` CAS + strict `InkDocument` JSON으로 기존 Ink Object를 `revision + 1`로 갱신하고 새 immutable blob을 저장한다. 오래된 hash면 `409 object_conflict`와 `current_manifest_hash`를 반환한다.
 - `GET /api/objects`: 계정 권한 범위 안의 Object 목록을 반환한다.
 - `GET /api/objects/{object_id}`: DB 메타데이터와 `ObjectStore` manifest, 원본 `InkDocument`를 무결성 검증 후 반환한다.
 - `GET /api/objects/{object_id}/blobs/{blob_id}`: 해당 Object가 참조하는 원본 blob 바이트를 SHA-256 검증 후 반환한다.

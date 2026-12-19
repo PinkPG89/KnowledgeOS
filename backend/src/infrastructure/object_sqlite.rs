@@ -10,7 +10,7 @@ use crate::domain::knowledge_object::identity::ObjectId;
 
 use super::object_storage::{
     CatalogObjectStorage, IdempotencyRecord, ObjectCatalog, ObjectCommitRecord, ObjectStorageError,
-    ObjectSummary, object_type_as_str, parse_object_type,
+    ObjectSummary, ObjectUpdateRecord, object_type_as_str, parse_object_type,
 };
 
 const CATALOG_DB_FILE: &str = "object-catalog.sqlite";
@@ -84,8 +84,10 @@ impl SqliteObjectStorage {
     pub fn open(object_root: &Path) -> Result<Self, ObjectStorageError> {
         let (abs_root, blobs, objects) = Self::open_roots(object_root)?;
         let database_path = abs_root.join(CATALOG_DB_FILE);
+        reject_symlink_database(&database_path)?;
         let connection = Connection::open(&database_path)
             .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+        restrict_database_permissions(&database_path)?;
         connection
             .execute_batch(INIT_SCHEMA_SQL)
             .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
@@ -275,6 +277,127 @@ impl ObjectCatalog for SqliteObjectCatalog {
             updated_at: commit.updated_at.clone(),
         })
     }
+
+    fn commit_updated_object(
+        &self,
+        update: &ObjectUpdateRecord,
+    ) -> Result<ObjectSummary, ObjectStorageError> {
+        let object_id_str = update.object_id.to_string();
+        let revision = i64::try_from(update.revision)
+            .map_err(|_| ObjectStorageError::Integrity("revision overflow".into()))?;
+        let tags_json = serde_json::to_string(&update.tags)
+            .map_err(|e| ObjectStorageError::Integrity(e.to_string()))?;
+        let blob_size_i64 = i64::try_from(update.original_size_bytes)
+            .map_err(|_| ObjectStorageError::Integrity("blob size overflow".into()))?;
+
+        let mut conn = self
+            .connection
+            .lock()
+            .map_err(|_| ObjectStorageError::WorkerDisconnected)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+        let changed = tx
+            .execute(
+                "UPDATE knowledge_objects
+                 SET revision = ?1, title = ?2, tags_json = ?3, manifest_hash = ?4,
+                     original_blob_id = ?5, original_media_type = ?6, original_size_bytes = ?7,
+                     updated_at = ?8
+                 WHERE object_id = ?9 AND manifest_hash = ?10",
+                params![
+                    revision,
+                    update.title,
+                    tags_json,
+                    update.manifest_hash,
+                    update.original_blob_id,
+                    update.original_media_type,
+                    blob_size_i64,
+                    update.updated_at,
+                    object_id_str,
+                    update.expected_manifest_hash,
+                ],
+            )
+            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+        if changed == 0 {
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT manifest_hash FROM knowledge_objects WHERE object_id = ?1",
+                    params![object_id_str],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+            return match current {
+                Some(current_manifest_hash) => Err(ObjectStorageError::Conflict {
+                    current_manifest_hash,
+                }),
+                None => Err(ObjectStorageError::NotFound(update.object_id)),
+            };
+        }
+
+        tx.execute(
+            "INSERT INTO object_revisions (
+                object_id, revision, manifest_hash, original_blob_id, recorded_at
+             ) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT (object_id, revision) DO NOTHING",
+            params![
+                object_id_str,
+                revision,
+                update.manifest_hash,
+                update.original_blob_id,
+                update.updated_at,
+            ],
+        )
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+        let raw = tx
+            .query_row(
+                "SELECT object_id, object_type, revision, title, tags_json, owner_account,
+                        scope_root, manifest_hash, original_blob_id, original_media_type,
+                        original_size_bytes, captured_at, received_at, updated_at
+                 FROM knowledge_objects
+                 WHERE object_id = ?1",
+                params![object_id_str],
+                extract_raw_summary_row,
+            )
+            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+        tx.commit()
+            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+        parse_summary_row(raw)
+    }
+}
+
+fn reject_symlink_database(path: &Path) -> Result<(), ObjectStorageError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(ObjectStorageError::Integrity(format!(
+                    "object catalog database must be a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ObjectStorageError::Io(err)),
+    }
+}
+
+fn restrict_database_permissions(path: &Path) -> Result<(), ObjectStorageError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 type RawSummaryRow = (

@@ -9,12 +9,12 @@ use crate::domain::{
 
 use super::object_storage::{
     CatalogObjectStorage, IdempotencyRecord, ObjectCatalog, ObjectCommitRecord, ObjectStorageError,
-    object_type_as_str, parse_object_type,
+    ObjectUpdateRecord, object_type_as_str, parse_object_type,
 };
 pub use super::object_storage::{
     KnowledgeObjectStorage, ObjectBlobPayload, ObjectDetail, ObjectReconcileReport,
     ObjectStorageError as PgObjectError, ObjectSummary, PublishInkRequest, PublishInkResult,
-    default_object_root,
+    UpdateInkRequest, default_object_root,
 };
 
 const INIT_SCHEMA_SQL: &str = r"
@@ -194,116 +194,212 @@ impl ObjectCatalog for PgObjectCatalog {
         &self,
         commit: &ObjectCommitRecord,
     ) -> Result<ObjectSummary, ObjectStorageError> {
-        let object_id = commit.object_id;
-        let object_type = commit.object_type;
-        let revision_u64 = commit.revision;
-        let title = commit.title.clone();
-        let tags = commit.tags.clone();
-        let object_id_str = object_id.to_string();
-        let object_type_str = object_type_as_str(object_type);
-        let revision = i64::try_from(revision_u64)
+        let revision = i64::try_from(commit.revision)
             .map_err(|_| ObjectStorageError::Integrity("revision overflow".into()))?;
-        let tags_json = serde_json::to_string(&tags)
+        let tags_json = serde_json::to_string(&commit.tags)
             .map_err(|e| ObjectStorageError::Integrity(e.to_string()))?;
-        let manifest_hash_str = commit.manifest_hash.clone();
-        let blob_id_str = commit.original_blob_id.clone();
-        let media_type = commit.original_media_type.clone();
-        let blob_size = commit.original_size_bytes;
-        let blob_size_i64 = i64::try_from(blob_size)
+        let blob_size_i64 = i64::try_from(commit.original_size_bytes)
             .map_err(|_| ObjectStorageError::Integrity("blob size overflow".into()))?;
-        let captured_at = commit.captured_at.clone();
-        let received_at = commit.received_at.clone();
-        let updated_at = commit.updated_at.clone();
-        let owner_account = commit.owner_account.clone();
-        let scope_root = commit.scope_root.clone();
-        let idempotency_key = commit.idempotency_key.clone();
-        let request_sha256 = commit.request_sha256.clone();
+        let record = commit.clone();
 
         self.with_client(move |client| {
-            let mut tx = client
-                .transaction()
-                .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
-
-            tx.execute(
-                "INSERT INTO knowledge_objects (
-                    object_id, object_type, revision, title, tags_json, owner_account, scope_root,
-                    manifest_hash, original_blob_id, original_media_type, original_size_bytes,
-                    captured_at, received_at, updated_at
-                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-                 ON CONFLICT (object_id) DO NOTHING",
-                &[
-                    &object_id_str,
-                    &object_type_str,
-                    &revision,
-                    &title,
-                    &tags_json,
-                    &owner_account,
-                    &scope_root,
-                    &manifest_hash_str,
-                    &blob_id_str,
-                    &media_type,
-                    &blob_size_i64,
-                    &captured_at,
-                    &received_at,
-                    &updated_at,
-                ],
-            )
-            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
-
-            tx.execute(
-                "INSERT INTO object_revisions (
-                    object_id, revision, manifest_hash, original_blob_id, recorded_at
-                 ) VALUES ($1,$2,$3,$4,$5)
-                 ON CONFLICT (object_id, revision) DO NOTHING",
-                &[
-                    &object_id_str,
-                    &revision,
-                    &manifest_hash_str,
-                    &blob_id_str,
-                    &received_at,
-                ],
-            )
-            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
-
-            tx.execute(
-                "INSERT INTO object_idempotency_keys (
-                    owner_account, idempotency_key, request_sha256, object_id, revision,
-                    manifest_hash, original_blob_id, created_at
-                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-                 ON CONFLICT (owner_account, idempotency_key) DO NOTHING",
-                &[
-                    &owner_account,
-                    &idempotency_key,
-                    &request_sha256,
-                    &object_id_str,
-                    &revision,
-                    &manifest_hash_str,
-                    &blob_id_str,
-                    &received_at,
-                ],
-            )
-            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
-
-            tx.commit()
-                .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
-
-            Ok(ObjectSummary {
-                object_id,
-                object_type,
-                revision: revision_u64,
-                title,
-                tags,
-                owner_account,
-                scope_root,
-                manifest_hash: manifest_hash_str,
-                original_blob_id: blob_id_str,
-                original_media_type: media_type,
-                original_size_bytes: blob_size,
-                captured_at,
-                received_at,
-                updated_at,
-            })
+            insert_published_object_tx(client, &record, revision, &tags_json, blob_size_i64)?;
+            Ok(object_summary_from_commit(record))
         })
+    }
+
+    fn commit_updated_object(
+        &self,
+        update: &ObjectUpdateRecord,
+    ) -> Result<ObjectSummary, ObjectStorageError> {
+        let revision = i64::try_from(update.revision)
+            .map_err(|_| ObjectStorageError::Integrity("revision overflow".into()))?;
+        let tags_json = serde_json::to_string(&update.tags)
+            .map_err(|e| ObjectStorageError::Integrity(e.to_string()))?;
+        let blob_size_i64 = i64::try_from(update.original_size_bytes)
+            .map_err(|_| ObjectStorageError::Integrity("blob size overflow".into()))?;
+        let record = update.clone();
+
+        self.with_client(move |client| {
+            update_object_tx(client, &record, revision, &tags_json, blob_size_i64)
+        })
+    }
+}
+
+fn update_object_tx(
+    client: &mut Client,
+    update: &ObjectUpdateRecord,
+    revision: i64,
+    tags_json: &str,
+    blob_size_i64: i64,
+) -> Result<ObjectSummary, ObjectStorageError> {
+    let object_id_str = update.object_id.to_string();
+    let mut tx = client
+        .transaction()
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    let changed = tx
+        .execute(
+            "UPDATE knowledge_objects
+             SET revision = $1, title = $2, tags_json = $3, manifest_hash = $4,
+                 original_blob_id = $5, original_media_type = $6, original_size_bytes = $7,
+                 updated_at = $8
+             WHERE object_id = $9 AND manifest_hash = $10",
+            &[
+                &revision,
+                &update.title,
+                &tags_json,
+                &update.manifest_hash,
+                &update.original_blob_id,
+                &update.original_media_type,
+                &blob_size_i64,
+                &update.updated_at,
+                &object_id_str,
+                &update.expected_manifest_hash,
+            ],
+        )
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    if changed == 0 {
+        let current = tx
+            .query_opt(
+                "SELECT manifest_hash FROM knowledge_objects WHERE object_id = $1",
+                &[&object_id_str],
+            )
+            .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+        return match current {
+            Some(row) => Err(ObjectStorageError::Conflict {
+                current_manifest_hash: row.get(0),
+            }),
+            None => Err(ObjectStorageError::NotFound(update.object_id)),
+        };
+    }
+
+    tx.execute(
+        "INSERT INTO object_revisions (
+            object_id, revision, manifest_hash, original_blob_id, recorded_at
+         ) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (object_id, revision) DO NOTHING",
+        &[
+            &object_id_str,
+            &revision,
+            &update.manifest_hash,
+            &update.original_blob_id,
+            &update.updated_at,
+        ],
+    )
+    .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    let row = tx
+        .query_one(
+            "SELECT object_id, object_type, revision, title, tags_json, owner_account,
+                    scope_root, manifest_hash, original_blob_id, original_media_type,
+                    original_size_bytes, captured_at, received_at, updated_at
+             FROM knowledge_objects
+             WHERE object_id = $1",
+            &[&object_id_str],
+        )
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    tx.commit()
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    row_to_summary(&row)
+}
+
+fn insert_published_object_tx(
+    client: &mut Client,
+    commit: &ObjectCommitRecord,
+    revision: i64,
+    tags_json: &str,
+    blob_size_i64: i64,
+) -> Result<(), ObjectStorageError> {
+    let object_id_str = commit.object_id.to_string();
+    let object_type_str = object_type_as_str(commit.object_type);
+    let mut tx = client
+        .transaction()
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    tx.execute(
+        "INSERT INTO knowledge_objects (
+            object_id, object_type, revision, title, tags_json, owner_account, scope_root,
+            manifest_hash, original_blob_id, original_media_type, original_size_bytes,
+            captured_at, received_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         ON CONFLICT (object_id) DO NOTHING",
+        &[
+            &object_id_str,
+            &object_type_str,
+            &revision,
+            &commit.title,
+            &tags_json,
+            &commit.owner_account,
+            &commit.scope_root,
+            &commit.manifest_hash,
+            &commit.original_blob_id,
+            &commit.original_media_type,
+            &blob_size_i64,
+            &commit.captured_at,
+            &commit.received_at,
+            &commit.updated_at,
+        ],
+    )
+    .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    tx.execute(
+        "INSERT INTO object_revisions (
+            object_id, revision, manifest_hash, original_blob_id, recorded_at
+         ) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (object_id, revision) DO NOTHING",
+        &[
+            &object_id_str,
+            &revision,
+            &commit.manifest_hash,
+            &commit.original_blob_id,
+            &commit.received_at,
+        ],
+    )
+    .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    tx.execute(
+        "INSERT INTO object_idempotency_keys (
+            owner_account, idempotency_key, request_sha256, object_id, revision,
+            manifest_hash, original_blob_id, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (owner_account, idempotency_key) DO NOTHING",
+        &[
+            &commit.owner_account,
+            &commit.idempotency_key,
+            &commit.request_sha256,
+            &object_id_str,
+            &revision,
+            &commit.manifest_hash,
+            &commit.original_blob_id,
+            &commit.received_at,
+        ],
+    )
+    .map_err(|err| ObjectStorageError::Database(err.to_string()))?;
+
+    tx.commit()
+        .map_err(|err| ObjectStorageError::Database(err.to_string()))
+}
+
+fn object_summary_from_commit(commit: ObjectCommitRecord) -> ObjectSummary {
+    ObjectSummary {
+        object_id: commit.object_id,
+        object_type: commit.object_type,
+        revision: commit.revision,
+        title: commit.title,
+        tags: commit.tags,
+        owner_account: commit.owner_account,
+        scope_root: commit.scope_root,
+        manifest_hash: commit.manifest_hash,
+        original_blob_id: commit.original_blob_id,
+        original_media_type: commit.original_media_type,
+        original_size_bytes: commit.original_size_bytes,
+        captured_at: commit.captured_at,
+        received_at: commit.received_at,
+        updated_at: commit.updated_at,
     }
 }
 
@@ -406,6 +502,10 @@ impl KnowledgeObjectStorage for PgObjectStorage {
         request: &PublishInkRequest,
     ) -> Result<PublishInkResult, ObjectStorageError> {
         self.inner.publish_ink(request)
+    }
+
+    fn update_ink(&self, request: &UpdateInkRequest) -> Result<ObjectSummary, ObjectStorageError> {
+        self.inner.update_ink(request)
     }
 
     fn list_objects(

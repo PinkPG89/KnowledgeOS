@@ -138,10 +138,10 @@ impl RetrievalRequest {
         if max_evidence == 0 || max_evidence > MAX_EVIDENCE_ITEMS {
             return Err(RetrievalDomainError::InvalidEvidenceLimit(max_evidence));
         }
-        if let RetrievalScope::Objects { object_ids } = &scope {
-            if object_ids.is_empty() {
-                return Err(RetrievalDomainError::EmptyObjectScope);
-            }
+        if let RetrievalScope::Objects { object_ids } = &scope
+            && object_ids.is_empty()
+        {
+            return Err(RetrievalDomainError::EmptyObjectScope);
         }
         Ok(Self {
             request_id,
@@ -371,13 +371,13 @@ impl EvidenceRef {
                 relevance_basis_points,
             ));
         }
-        if let Some(excerpt) = &excerpt {
-            if excerpt.chars().count() > MAX_CONTEXT_CHARS {
-                return Err(RetrievalDomainError::ContextTooLarge {
-                    observed: excerpt.chars().count(),
-                    maximum: MAX_CONTEXT_CHARS,
-                });
-            }
+        if let Some(excerpt) = &excerpt
+            && excerpt.chars().count() > MAX_CONTEXT_CHARS
+        {
+            return Err(RetrievalDomainError::ContextTooLarge {
+                observed: excerpt.chars().count(),
+                maximum: MAX_CONTEXT_CHARS,
+            });
         }
         let mut seen = HashSet::with_capacity(finding_ids.len());
         if finding_ids.iter().any(|id| !seen.insert(*id)) {

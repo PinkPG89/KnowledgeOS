@@ -355,10 +355,12 @@ pub trait CredentialBackend: Send + Sync {
     -> Result<(), GuardedOsKeyringStoreError>;
 }
 
+type SecretMap = HashMap<(String, String), Zeroizing<Vec<u8>>>;
+
 /// 플랫폼 독립 계약 테스트에서 OS keyring 대신 주입하는 메모리 기반 대역 백엔드입니다.
 #[derive(Default)]
 pub struct InMemoryCredentialBackend {
-    secrets: Mutex<HashMap<(String, String), Zeroizing<Vec<u8>>>>,
+    secrets: Mutex<SecretMap>,
 }
 
 impl fmt::Debug for InMemoryCredentialBackend {

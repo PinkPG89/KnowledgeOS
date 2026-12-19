@@ -273,10 +273,11 @@ impl Drop for PendingSocketCleanup {
 }
 
 fn remove_socket_if_unchanged(path: &Path, identity: SocketIdentity) {
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.file_type().is_socket() && identity.matches(&metadata) {
-            let _ = fs::remove_file(path);
-        }
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && metadata.file_type().is_socket()
+        && identity.matches(&metadata)
+    {
+        let _ = fs::remove_file(path);
     }
 }
 

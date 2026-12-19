@@ -101,10 +101,10 @@ async fn main() -> Result<(), AppError> {
     let _ = shutdown_sender.send(true);
 
     #[cfg(unix)]
-    if let Some(task) = ipc_task {
-        if let Err(error) = task.await {
-            tracing::error!(%error, "native session IPC task failed");
-        }
+    if let Some(task) = ipc_task
+        && let Err(error) = task.await
+    {
+        tracing::error!(%error, "native session IPC task failed");
     }
     signal_task.abort();
     http_result?;

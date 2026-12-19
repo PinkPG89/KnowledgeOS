@@ -330,22 +330,23 @@ fn rewrite_line_outside_code(
         }
 
         // Wikilink `[[...]]` (not embed `![[...]]`).
-        if line[i..].starts_with("[[") && (i == 0 || bytes[i - 1] != b'!') {
-            if let Some(close_rel) = line[i + 2..].find("]]") {
-                let inner = &line[i + 2..i + 2 + close_rel];
-                if let Some(replacement) =
-                    rewrite_wikilink_inner(inner, old_to_new, stem_counts_before, stem_counts_after)
-                {
-                    out.push_str("[[");
-                    out.push_str(&replacement);
-                    out.push_str("]]");
-                    rewrites += 1;
-                } else {
-                    out.push_str(&line[i..i + 2 + close_rel + 2]);
-                }
-                i += 2 + close_rel + 2;
-                continue;
+        if line[i..].starts_with("[[")
+            && (i == 0 || bytes[i - 1] != b'!')
+            && let Some(close_rel) = line[i + 2..].find("]]")
+        {
+            let inner = &line[i + 2..i + 2 + close_rel];
+            if let Some(replacement) =
+                rewrite_wikilink_inner(inner, old_to_new, stem_counts_before, stem_counts_after)
+            {
+                out.push_str("[[");
+                out.push_str(&replacement);
+                out.push_str("]]");
+                rewrites += 1;
+            } else {
+                out.push_str(&line[i..i + 2 + close_rel + 2]);
             }
+            i += 2 + close_rel + 2;
+            continue;
         }
 
         // Standard Markdown link `[label](dest)` (not image `![alt](dest)`).

@@ -636,6 +636,20 @@ impl ApiError {
                 "Idempotency-Key was already used with a different payload",
                 None,
             ),
+            ObjectStorageError::InvalidBaseManifestHash => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_base_manifest_hash",
+                "base_manifest_hash must be a valid sha256 manifest digest",
+                None,
+            ),
+            ObjectStorageError::Conflict {
+                current_manifest_hash,
+            } => Self::new(
+                StatusCode::CONFLICT,
+                "object_conflict",
+                "Knowledge object changed before update",
+                Some(json!({ "current_manifest_hash": current_manifest_hash })),
+            ),
             ObjectStorageError::NotFound(id) => Self::new(
                 StatusCode::NOT_FOUND,
                 "object_not_found",

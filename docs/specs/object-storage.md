@@ -21,7 +21,7 @@ KnowledgeOS는 **원본 파일(`BlobStore`·`ObjectStore`)**과 **카탈로그 D
 
 - **`ObjectId` / `ArtifactId`**: lowercase canonical UUIDv7. path와 독립적인 논리 식별자이며 오프라인 생성이 가능하다.
 - **`BlobId`**: `sha256:<64자리 lowercase hex>`. 실제 바이트 내용을 식별하며 덮어쓰지 않는다.
-- **`revision`**: 1부터 시작하는 단조 증가 양의 정수(`BIGINT`, `>= 1`). `ObjectStore` 갱신은 `current_revision + 1`과 `base_manifest_hash` compare-and-swap을 사용한다. HTTP API의 현재 구현 범위는 revision 1 최초 게시와 동일 요청 재전송이며, 기존 Object 수정 API 및 양방향 sync는 후속 구현이다.
+- **`revision`**: 1부터 시작하는 단조 증가 양의 정수(`BIGINT`, `>= 1`). `POST /api/objects/ink`로 revision 1을 멱등 게시하고, `PUT /api/objects/{object_id}/ink`로 `base_manifest_hash` compare-and-swap 기반 `current_revision + 1` 갱신을 수행한다(오래된 hash는 `409 object_conflict`). 기기 간 양방향 sync는 후속 구현이다.
 - **권한 경계 (`owner_account`, `scope_root`)**:
   - 게시(`POST /api/objects/ink`)는 `editor` 역할의 웹 세션과 trusted `Origin`이 필요하다.
   - `scope_root`는 게시한 계정의 `root`(Vault 전체면 `""`)로 기록한다.

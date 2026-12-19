@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,7 +15,7 @@ use crate::{
         manifest::{KnowledgeObjectType, Timestamp},
     },
     infrastructure::object_storage::{
-        ObjectDetail, ObjectReconcileReport, ObjectSummary, PublishInkRequest,
+        ObjectDetail, ObjectReconcileReport, ObjectSummary, PublishInkRequest, UpdateInkRequest,
     },
     state::AppState,
 };
@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/objects/ink", post(publish_ink))
         .route("/objects/reconcile", post(reconcile_objects))
         .route("/objects/{object_id}", get(get_object))
+        .route("/objects/{object_id}/ink", put(update_ink))
         .route("/objects/{object_id}/blobs/{blob_id}", get(get_object_blob))
 }
 
@@ -58,6 +59,16 @@ fn default_client() -> String {
 
 fn default_device_id() -> String {
     "device-default".to_owned()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateInkBody {
+    base_manifest_hash: String,
+    title: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    ink_document: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -205,6 +216,38 @@ async fn publish_ink(
             object: result.summary.into(),
         }),
     ))
+}
+
+async fn update_ink(
+    AuthenticatedWebRequest(access): AuthenticatedWebRequest,
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    body: Result<Json<UpdateInkBody>, JsonRejection>,
+) -> Result<Json<ObjectSummaryResponse>, ApiError> {
+    if !access.can_edit() {
+        return Err(ApiError::web_access_denied());
+    }
+    let storage = state
+        .object_storage
+        .clone()
+        .ok_or_else(ApiError::object_store_unavailable)?;
+    let object_id = ObjectId::parse(&raw_id).map_err(|_| ApiError::invalid_object_request())?;
+    let Json(payload) = body.map_err(|_| ApiError::invalid_object_request())?;
+    let ink_json = serde_json::to_string(&payload.ink_document)
+        .map_err(|_| ApiError::invalid_object_request())?;
+    let req = UpdateInkRequest {
+        object_id,
+        base_manifest_hash: payload.base_manifest_hash,
+        title: payload.title,
+        tags: payload.tags,
+        ink_json,
+        scope: access.root.clone(),
+    };
+    let summary = tokio::task::spawn_blocking(move || storage.update_ink(&req))
+        .await
+        .map_err(|error| ApiError::task_failure(&error))?
+        .map_err(ApiError::from_object_storage)?;
+    Ok(Json(summary.into()))
 }
 
 async fn list_objects(

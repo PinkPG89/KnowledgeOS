@@ -11,6 +11,7 @@ use crate::{
         markdown::MarkdownReader,
         markdown_writer::MarkdownWriter,
         object_pg::PgObjectStorage,
+        object_sqlite::SqliteObjectStorage,
         object_storage::KnowledgeObjectStorage,
         search_index::SearchIndex,
         tree::TreeReader,
@@ -135,60 +136,13 @@ impl AppState {
         let link_resolver = VaultLinkResolver::new(vault.clone(), config.max_markdown_bytes);
         let raw_markdown_writer = MarkdownWriter::new(vault.clone(), config.max_markdown_bytes);
         let tree_reader = TreeReader::new(vault.clone());
-        let (search_index, index_sync) = match SearchIndex::open(&config.state_root) {
-            Ok(index) => {
-                tracing::info!(
-                    state_root = %index.state_root().display(),
-                    database_path = %index.database_path().display(),
-                    "search index initialized"
-                );
-                let synchronizer = SearchIndexSynchronizer::new(
-                    vault.clone(),
-                    config.max_markdown_bytes,
-                    index.clone(),
-                );
-                match synchronizer.reconcile() {
-                    Ok(report) => {
-                        tracing::info!(
-                            discovered = report.discovered,
-                            skipped = report.skipped,
-                            malformed_frontmatter = report.malformed_frontmatter,
-                            inserted = report.changes.inserted,
-                            updated = report.changes.updated,
-                            unchanged = report.changes.unchanged,
-                            deleted = report.changes.deleted,
-                            "search index reconciled with active Vault"
-                        );
-                        (Some(index), Some(synchronizer))
-                    }
-                    Err(error) => {
-                        tracing::error!(
-                            %error,
-                            "search index reconciliation failed; continuing without search projection"
-                        );
-                        (None, None)
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    state_root = %config.state_root.display(),
-                    "search index unavailable; continuing without search projection"
-                );
-                (None, None)
-            }
-        };
+        let (search_index, index_sync) = initialize_search_index(&config, &vault);
         let vault_organizer =
             VaultOrganizer::new(vault.clone(), config.max_markdown_bytes, index_sync.clone());
         let markdown_writer = IndexedMarkdownWriter::new(raw_markdown_writer, index_sync);
 
         let object_storage = initialize_object_storage(&config);
 
-        // 서버 기동 로그를 Tracing 시스템에 기록합니다.
-        // `%` 접두사는 해당 인스턴스의 Display 포맷을 사용해 구조화된 로깅 필드로 치환 출력하라는 지시어입니다.
-        // `.display()`는 Rust의 `Path` 타입이 유니코드가 깨진 잘못된 바이트 배열일 수도 있기 때문에,
-        // 이를 안전하게 출력 가능한 문자열로 임시 변환해서 보여주는 안전 헬퍼 기능입니다.
         tracing::info!(
             configured_path = %vault.configured_path().display(),
             canonical_path = %vault.canonical_path().display(),
@@ -212,23 +166,93 @@ impl AppState {
     }
 }
 
-fn initialize_object_storage(config: &AppConfig) -> Option<Arc<dyn KnowledgeObjectStorage>> {
-    let url = config.postgres_url.clone()?;
-    match PgObjectStorage::open(&config.object_root, url) {
-        Ok(storage) => {
+fn initialize_search_index(
+    config: &AppConfig,
+    vault: &VaultRoot,
+) -> (Option<SearchIndex>, Option<SearchIndexSynchronizer>) {
+    match SearchIndex::open(&config.state_root) {
+        Ok(index) => {
             tracing::info!(
-                blobs_root = %storage.blobs_root().display(),
-                objects_root = %storage.objects_root().display(),
-                "PostgreSQL object storage initialized"
+                state_root = %index.state_root().display(),
+                database_path = %index.database_path().display(),
+                "search index initialized"
             );
-            Some(Arc::new(storage))
+            let synchronizer = SearchIndexSynchronizer::new(
+                vault.clone(),
+                config.max_markdown_bytes,
+                index.clone(),
+            );
+            match synchronizer.reconcile() {
+                Ok(report) => {
+                    tracing::info!(
+                        discovered = report.discovered,
+                        skipped = report.skipped,
+                        malformed_frontmatter = report.malformed_frontmatter,
+                        inserted = report.changes.inserted,
+                        updated = report.changes.updated,
+                        unchanged = report.changes.unchanged,
+                        deleted = report.changes.deleted,
+                        "search index reconciled with active Vault"
+                    );
+                    (Some(index), Some(synchronizer))
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "search index reconciliation failed; continuing without search projection"
+                    );
+                    (None, None)
+                }
+            }
         }
         Err(error) => {
             tracing::error!(
                 %error,
-                "PostgreSQL object storage initialization failed; continuing without object API"
+                state_root = %config.state_root.display(),
+                "search index unavailable; continuing without search projection"
             );
-            None
+            (None, None)
+        }
+    }
+}
+
+fn initialize_object_storage(config: &AppConfig) -> Option<Arc<dyn KnowledgeObjectStorage>> {
+    if let Some(url) = config.postgres_url.clone() {
+        match PgObjectStorage::open(&config.object_root, url) {
+            Ok(storage) => {
+                tracing::info!(
+                    blobs_root = %storage.blobs_root().display(),
+                    objects_root = %storage.objects_root().display(),
+                    "PostgreSQL object storage initialized"
+                );
+                Some(Arc::new(storage))
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "PostgreSQL object storage initialization failed; continuing without object API"
+                );
+                None
+            }
+        }
+    } else {
+        match SqliteObjectStorage::open(&config.object_root) {
+            Ok(storage) => {
+                tracing::info!(
+                    blobs_root = %storage.blobs_root().display(),
+                    objects_root = %storage.objects_root().display(),
+                    "SQLite object storage initialized"
+                );
+                Some(Arc::new(storage))
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    object_root = %config.object_root.display(),
+                    "SQLite object storage initialization failed; continuing without object API"
+                );
+                None
+            }
         }
     }
 }

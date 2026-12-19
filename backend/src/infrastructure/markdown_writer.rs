@@ -360,14 +360,14 @@ fn temporary_path(target: &Path) -> Result<std::path::PathBuf, MarkdownUpdateErr
 
 /// 생성된 교체용 임시 파일을 안전하게 물리 디스크상에서 삭제 소거합니다.
 fn remove_temporary_file(temporary: &Path, path: &MarkdownPath) {
-    if let Err(cleanup_error) = fs::remove_file(temporary) {
-        if cleanup_error.kind() != io::ErrorKind::NotFound {
-            tracing::error!(
-                relative_path = %path,
-                %cleanup_error,
-                "failed to remove temporary Markdown file"
-            );
-        }
+    if let Err(cleanup_error) = fs::remove_file(temporary)
+        && cleanup_error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::error!(
+            relative_path = %path,
+            %cleanup_error,
+            "failed to remove temporary Markdown file"
+        );
     }
 }
 
