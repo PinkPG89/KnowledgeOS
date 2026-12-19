@@ -24,6 +24,12 @@ pub mod blob_store;
 /// 검증된 manifest를 staging directory에서 완성한 뒤 atomic publish하는 어댑터입니다.
 pub mod object_store;
 
+/// `PostgreSQL`·`SQLite`가 공유하는 Knowledge Object 저장소 인터페이스와 공통 계약 구현입니다.
+pub mod object_storage;
+
+/// 로컬 `SQLite` 카탈로그와 `BlobStore`·`ObjectStore`를 결합하는 어댑터입니다.
+pub mod object_sqlite;
+
 /// `PostgreSQL` 메타데이터·멱등성 테이블과 `BlobStore`·`ObjectStore`를 조율하는 어댑터입니다.
 pub mod object_pg;
 

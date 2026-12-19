@@ -19,8 +19,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("boolean", "ALLOW_CLEARTEXT_HTTP", "true")
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://10.0.2.2:3000\"")
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("boolean", "ALLOW_CLEARTEXT_HTTP", "false")
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://\"")
         }
     }
 
@@ -30,6 +36,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

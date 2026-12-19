@@ -810,7 +810,10 @@ fn read_status(
 ) -> Result<SearchIndexStatus, SearchIndexError> {
     verify_schema(connection, database_path)?;
     let document_count = connection
-        .query_row("SELECT count(*) FROM documents", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM documents", [], |row| {
+            let count: i64 = row.get(0)?;
+            u64::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count))
+        })
         .map_err(|source| SearchIndexError::Database {
             path: database_path.to_path_buf(),
             source,

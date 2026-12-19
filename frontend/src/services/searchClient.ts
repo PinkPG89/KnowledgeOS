@@ -1,6 +1,6 @@
 /**
  * [Search API HTTP Client Service]
- * 
+ *
  * 백엔드의 SQLite FTS5 검색 API(`/api/search`)를 호출하고
  * 응답 데이터 구조(JSON schema)를 엄격히 검증하는 검색 클라이언트 모듈입니다.
  */
@@ -146,4 +146,3 @@ function invalidResponse(): SearchClientError {
     null,
   )
 }
-

@@ -1,6 +1,6 @@
 /**
  * [Tree View Presentation Model & Projection Utilities]
- * 
+ *
  * 가상화/계층형 UI 렌더링을 위해 트리 상태를 평탄화된(flattened)
  * 가시 항목 목록(`VisibleTreeItem`)으로 투영하는 유틸리티 모듈입니다.
  */
@@ -86,4 +86,3 @@ function appendVisibleChildren(
     }
   })
 }
-

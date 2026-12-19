@@ -1,9 +1,10 @@
 use std::{
+    collections::HashMap,
     fmt, fs,
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use fs4::FileExt;
@@ -23,6 +24,15 @@ use crate::{
 const SERVICE_NAME: &str = "io.knowledgeos.secure-vault";
 const LOCK_FILE_NAME: &str = "keyring-write.lock";
 const KEY_BYTES: usize = 32;
+
+/// 현재 실행 플랫폼이 공식 OS credential store(Linux Secret Service, Windows Credential Manager)를
+/// 지원하는지 반환합니다.
+///
+/// macOS를 포함한 미지원 OS에서는 보호 기능을 fail-closed로 비활성화합니다.
+#[must_use]
+pub const fn is_native_keyring_supported() -> bool {
+    cfg!(any(target_os = "linux", target_os = "windows"))
+}
 
 /// `KnowledgeOS` 프로세스가 수행하는 OS credential write를 하나로 직렬화하는 내부 core입니다.
 ///
@@ -44,18 +54,15 @@ impl GuardedOsSecretStore {
         state_root: impl AsRef<Path>,
         service_name: &'static str,
     ) -> Result<Self, GuardedOsKeyringStoreError> {
-        if !cfg!(any(target_os = "linux", target_os = "windows")) {
+        if !is_native_keyring_supported() {
             return Err(GuardedOsKeyringStoreError::UnsupportedPlatform);
         }
-        let state_root = prepare_state_root(state_root.as_ref())?;
-        let lock_path = state_root.join(LOCK_FILE_NAME);
-        prepare_lock_file(&lock_path)?;
-        Ok(Self {
+        Self::with_service_and_backend(
             vault_id,
+            state_root,
             service_name,
-            lock_path,
-            backend: Arc::new(NativeCredentialBackend),
-        })
+            Arc::new(NativeCredentialBackend),
+        )
     }
 
     pub(super) const fn vault_id(&self) -> VaultId {
@@ -93,7 +100,6 @@ impl GuardedOsSecretStore {
         Ok(key)
     }
 
-    #[cfg(test)]
     pub(super) fn with_service_and_backend(
         vault_id: VaultId,
         state_root: impl AsRef<Path>,
@@ -228,8 +234,15 @@ impl GuardedOsKeyringStore {
         self.inner.lock_path()
     }
 
-    #[cfg(test)]
-    fn with_backend(
+    /// 지정된 [`CredentialBackend`]를 주입해 guarded store를 구성합니다.
+    ///
+    /// 운영 코드는 OS 지원 정책을 강제하는 [`Self::new`]를 사용해야 하며, 이 생성자는
+    /// 플랫폼 독립 계약 테스트에서 대역 저장소를 주입할 때 사용합니다.
+    ///
+    /// # Errors
+    ///
+    /// state root 또는 lock file을 안전하게 준비할 수 없으면 거부합니다.
+    pub fn with_backend(
         vault_id: VaultId,
         state_root: impl AsRef<Path>,
         backend: Arc<dyn CredentialBackend>,
@@ -308,13 +321,24 @@ impl ExactSecureKeyDelete for GuardedOsKeyringStore {
     }
 }
 
-pub(super) trait CredentialBackend: Send + Sync {
+/// OS credential store 호출을 추상화하는 하위 백엔드 포트입니다.
+pub trait CredentialBackend: Send + Sync {
+    /// 지정된 `(service, account)`의 secret 바이트를 읽습니다.
+    ///
+    /// # Errors
+    ///
+    /// 항목이 없거나 저장소에 접근할 수 없으면 [`GuardedOsKeyringStoreError`]를 반환합니다.
     fn read_secret(
         &self,
         service: &str,
         account: &str,
     ) -> Result<Zeroizing<Vec<u8>>, GuardedOsKeyringStoreError>;
 
+    /// 지정된 `(service, account)`에 secret 바이트를 기록합니다.
+    ///
+    /// # Errors
+    ///
+    /// 저장소 쓰기 또는 플랫폼 호출이 실패하면 [`GuardedOsKeyringStoreError`]를 반환합니다.
     fn write_secret(
         &self,
         service: &str,
@@ -322,8 +346,77 @@ pub(super) trait CredentialBackend: Send + Sync {
         material: &[u8],
     ) -> Result<(), GuardedOsKeyringStoreError>;
 
+    /// 지정된 `(service, account)`의 secret을 삭제합니다.
+    ///
+    /// # Errors
+    ///
+    /// 항목이 없거나 삭제에 실패하면 [`GuardedOsKeyringStoreError`]를 반환합니다.
     fn delete_secret(&self, service: &str, account: &str)
     -> Result<(), GuardedOsKeyringStoreError>;
+}
+
+/// 플랫폼 독립 계약 테스트에서 OS keyring 대신 주입하는 메모리 기반 대역 백엔드입니다.
+#[derive(Default)]
+pub struct InMemoryCredentialBackend {
+    secrets: Mutex<HashMap<(String, String), Zeroizing<Vec<u8>>>>,
+}
+
+impl fmt::Debug for InMemoryCredentialBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("InMemoryCredentialBackend")
+            .field("secrets", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl CredentialBackend for InMemoryCredentialBackend {
+    fn read_secret(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, GuardedOsKeyringStoreError> {
+        let guard = self
+            .secrets
+            .lock()
+            .map_err(|_| GuardedOsKeyringStoreError::PlatformFailure)?;
+        guard
+            .get(&(service.to_owned(), account.to_owned()))
+            .cloned()
+            .ok_or(GuardedOsKeyringStoreError::MissingKey)
+    }
+
+    fn write_secret(
+        &self,
+        service: &str,
+        account: &str,
+        material: &[u8],
+    ) -> Result<(), GuardedOsKeyringStoreError> {
+        let mut guard = self
+            .secrets
+            .lock()
+            .map_err(|_| GuardedOsKeyringStoreError::PlatformFailure)?;
+        guard.insert(
+            (service.to_owned(), account.to_owned()),
+            Zeroizing::new(material.to_vec()),
+        );
+        Ok(())
+    }
+
+    fn delete_secret(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<(), GuardedOsKeyringStoreError> {
+        let mut guard = self
+            .secrets
+            .lock()
+            .map_err(|_| GuardedOsKeyringStoreError::PlatformFailure)?;
+        guard
+            .remove(&(service.to_owned(), account.to_owned()))
+            .map(|_| ())
+            .ok_or(GuardedOsKeyringStoreError::MissingKey)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -566,7 +659,7 @@ pub type GuardedOsSecretStoreError = GuardedOsKeyringStoreError;
 mod tests {
     use std::{
         collections::HashMap,
-        fs, io,
+        fs,
         sync::{Arc, Barrier, Mutex},
         thread,
         time::Duration,
@@ -868,6 +961,19 @@ mod tests {
             ),
             Err(GuardedOsKeyringStoreError::SymlinkNotAllowed(_))
         ));
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[test]
+    fn unsupported_platform_fails_closed_without_creating_lock_file() {
+        let root = TempDir::new().expect("tempdir");
+        let error = GuardedOsKeyringStore::new(VaultId::generate(), root.path())
+            .expect_err("unsupported platform must fail closed");
+        assert!(matches!(
+            error,
+            GuardedOsKeyringStoreError::UnsupportedPlatform
+        ));
+        assert!(!root.path().join("keyring-write.lock").exists());
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

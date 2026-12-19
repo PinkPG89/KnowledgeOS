@@ -1,6 +1,6 @@
 /**
  * [File Tree Domain Models]
- * 
+ *
  * 파일 시스템 노드(디렉토리/파일), 트리 리스팅 응답 및
  * 디렉토리별 지연 로딩(Lazy Loading) 상태 모델 정의입니다.
  */
@@ -42,4 +42,3 @@ export interface TreeDirectoryState {
 }
 
 export type TreeLoadResult = { ok: true } | { ok: false; error: TreeLoadError }
-

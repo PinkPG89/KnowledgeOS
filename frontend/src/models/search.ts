@@ -1,6 +1,6 @@
 /**
  * [Search API Models]
- * 
+ *
  * FTS5 검색 결과 및 API 응답 인터페이스 모델 정의입니다.
  */
 
@@ -19,4 +19,3 @@ export interface SearchResponse {
   limit: number
   results: SearchResult[]
 }
-

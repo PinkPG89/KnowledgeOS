@@ -1,6 +1,6 @@
 /**
  * [Markdown Safe HTML Renderer Service]
- * 
+ *
  * markdown-it 파서를 활용하여 마크다운 텍스트를 HTML로 렌더링하고,
  * DOMPurify를 사용해 XSS 공격을 안전하게 차단(Sanitize)하며,
  * 코드 블록 툴바(복사 버튼, 언어 라벨) 및 링크 속성(rel="noopener noreferrer")을 자동 주입합니다.
@@ -80,4 +80,3 @@ function renderCodeBlockContainer(renderedCode: string, language: string): strin
     '</div>\n',
   ].join('')
 }
-

@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.pinkpg.knowledgeos.galaxy.BuildConfig
 import dev.pinkpg.knowledgeos.galaxy.capture.ActiveEditorTool
 import dev.pinkpg.knowledgeos.galaxy.capture.InkAuthoringHost
 import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
@@ -57,7 +58,9 @@ fun NoteScreen(
     onNoteSaved: (LocalNoteState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val syncClient = remember { KnowledgeOsSyncClient() }
+    val syncClient = remember {
+        KnowledgeOsSyncClient(allowCleartextHttp = BuildConfig.ALLOW_CLEARTEXT_HTTP)
+    }
 
     var noteTitle by remember { mutableStateOf(initialState?.title ?: "Galaxy 필기 노트") }
     var activeTool by remember { mutableStateOf(controller.activeTool) }
@@ -67,7 +70,7 @@ fun NoteScreen(
     var hostRef by remember { mutableStateOf<InkAuthoringHost?>(null) }
 
     var showSyncDialog by remember { mutableStateOf(false) }
-    var serverUrl by remember { mutableStateOf("http://10.0.2.2:3000") }
+    var serverUrl by remember { mutableStateOf(BuildConfig.DEFAULT_SERVER_URL) }
     var accountId by remember { mutableStateOf("owner") }
     var loginToken by remember { mutableStateOf("") }
     var isSyncing by remember { mutableStateOf(false) }

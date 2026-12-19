@@ -4,6 +4,7 @@ import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.ink.InkSample
 import dev.pinkpg.knowledgeos.ink.decodeInkDocumentV1
 import java.io.BufferedInputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -110,7 +111,7 @@ class KnowledgeOsSyncClientTest {
                 ),
             )
             val doc = controller.toDocument()
-            val client = KnowledgeOsSyncClient()
+            val client = KnowledgeOsSyncClient(allowCleartextHttp = true)
             val config = SyncEndpointConfig(
                 baseUrl = "http://127.0.0.1:${serverSocket.localPort}",
                 accountId = "owner",
@@ -148,6 +149,49 @@ class KnowledgeOsSyncClientTest {
             runCatching { serverSocket.close() }
             serverThread.join(2_000L)
         }
+    }
+
+    @Test
+    fun releasePolicyRejectsCleartextHttpAndAllowsHttpsOrigin() {
+        val controller = InkCanvasController()
+        controller.addStroke(
+            listOf(
+                InkSample(5_000, 6_000, 0L, 500, 100, 200),
+                InkSample(15_000, 16_000, 10_000L, 550, 110, 210),
+            ),
+        )
+        val doc = controller.toDocument()
+        val releaseClient = KnowledgeOsSyncClient(allowCleartextHttp = false)
+        val httpError = runCatching {
+            releaseClient.publishInkIdempotent(
+                config = SyncEndpointConfig(
+                    baseUrl = "http://10.0.2.2:3000",
+                    accountId = "owner",
+                    loginToken = "secret-token",
+                ),
+                title = "릴리스 HTTP 차단 확인",
+                tags = listOf("galaxy"),
+                idempotencyKey = "idem-http-blocked",
+                document = doc,
+            )
+        }.exceptionOrNull()
+        assertTrue(httpError is IOException)
+        assertTrue(httpError?.message?.contains("https://") == true)
+
+        assertEquals(
+            "https://notes.example.com",
+            KnowledgeOsSyncClient.validateOrigin(" https://notes.example.com/ ", allowCleartextHttp = false),
+        )
+        assertTrue(
+            runCatching {
+                KnowledgeOsSyncClient.validateOrigin("https://", allowCleartextHttp = false)
+            }.exceptionOrNull() is IOException,
+        )
+        assertTrue(
+            runCatching {
+                KnowledgeOsSyncClient.validateOrigin("ftp://notes.example.com", allowCleartextHttp = true)
+            }.exceptionOrNull() is IOException,
+        )
     }
 
     private data class SimpleHttpRequest(

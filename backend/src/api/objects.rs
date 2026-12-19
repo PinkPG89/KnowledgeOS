@@ -14,7 +14,7 @@ use crate::{
         identity::{BlobId, ObjectId},
         manifest::{KnowledgeObjectType, Timestamp},
     },
-    infrastructure::object_pg::{
+    infrastructure::object_storage::{
         ObjectDetail, ObjectReconcileReport, ObjectSummary, PublishInkRequest,
     },
     state::AppState,
@@ -192,7 +192,7 @@ async fn publish_ink(
     let result = tokio::task::spawn_blocking(move || storage.publish_ink(&req))
         .await
         .map_err(|error| ApiError::task_failure(&error))?
-        .map_err(ApiError::from_pg_object)?;
+        .map_err(ApiError::from_object_storage)?;
     let status = if result.replayed {
         StatusCode::OK
     } else {
@@ -219,7 +219,7 @@ async fn list_objects(
     let objects = tokio::task::spawn_blocking(move || storage.list_objects(scope.as_ref()))
         .await
         .map_err(|error| ApiError::task_failure(&error))?
-        .map_err(ApiError::from_pg_object)?;
+        .map_err(ApiError::from_object_storage)?;
     Ok(Json(ObjectListResponse {
         objects: objects.into_iter().map(Into::into).collect(),
     }))
@@ -240,7 +240,7 @@ async fn get_object(
         tokio::task::spawn_blocking(move || storage.get_object(object_id, scope.as_ref()))
             .await
             .map_err(|error| ApiError::task_failure(&error))?
-            .map_err(ApiError::from_pg_object)?;
+            .map_err(ApiError::from_object_storage)?;
 
     let manifest = serde_json::to_value(&detail.manifest).map_err(|_| ApiError::internal())?;
     let ink_document = detail
@@ -274,7 +274,7 @@ async fn get_object_blob(
     })
     .await
     .map_err(|error| ApiError::task_failure(&error))?
-    .map_err(ApiError::from_pg_object)?;
+    .map_err(ApiError::from_object_storage)?;
 
     let content_type =
         HeaderValue::from_str(&payload.media_type).map_err(|_| ApiError::internal())?;
@@ -306,6 +306,6 @@ async fn reconcile_objects(
     let report = tokio::task::spawn_blocking(move || storage.reconcile())
         .await
         .map_err(|error| ApiError::task_failure(&error))?
-        .map_err(ApiError::from_pg_object)?;
+        .map_err(ApiError::from_object_storage)?;
     Ok(Json(ReconcileResponse::from(report)))
 }

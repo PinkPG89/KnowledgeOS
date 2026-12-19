@@ -539,7 +539,8 @@ fn read_status(
     verify_schema(connection, database_path)?;
     let evidence_count = connection
         .query_row("SELECT count(*) FROM object_evidence", [], |row| {
-            row.get::<_, u64>(0)
+            let count: i64 = row.get(0)?;
+            u64::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count))
         })
         .map_err(|source| ObjectIndexError::Database {
             path: database_path.to_path_buf(),
@@ -549,7 +550,10 @@ fn read_status(
         .query_row(
             "SELECT count(DISTINCT object_id) FROM object_evidence",
             [],
-            |row| row.get::<_, u64>(0),
+            |row| {
+                let count: i64 = row.get(0)?;
+                u64::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count))
+            },
         )
         .map_err(|source| ObjectIndexError::Database {
             path: database_path.to_path_buf(),

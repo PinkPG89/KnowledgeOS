@@ -94,8 +94,14 @@ impl LocalProvisioningTokenStore {
         }
     }
 
-    #[cfg(test)]
-    fn with_backend(
+    /// 지정된 [`super::guarded_os_keyring_store::CredentialBackend`]를 주입해 token store를 생성합니다.
+    ///
+    /// 운영 코드는 [`Self::new`]를 사용하며, 이 생성자는 플랫폼 독립 계약 테스트에서 사용합니다.
+    ///
+    /// # Errors
+    ///
+    /// state root나 lock file을 안전하게 준비할 수 없으면 실패합니다.
+    pub fn with_backend(
         vault_id: VaultId,
         token_id: KeyId,
         state_root: impl AsRef<Path>,

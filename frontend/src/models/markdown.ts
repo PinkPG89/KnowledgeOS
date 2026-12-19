@@ -1,7 +1,7 @@
 /**
  * [Markdown Document & State Models]
- * 
- * 마크다운 문서 메타데이터, 저장/로딩 상태 타입, 
+ *
+ * 마크다운 문서 메타데이터, 저장/로딩 상태 타입,
  * 낙관적 락(Optimistic Concurrency) 및 IndexedDB Draft 모델 정의입니다.
  */
 
@@ -48,4 +48,3 @@ export interface BrowserDraft {
   content: string
   updatedAt: string
 }
-

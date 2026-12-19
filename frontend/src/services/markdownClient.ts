@@ -1,7 +1,7 @@
 /**
  * [Markdown File CRUD API HTTP Client Service]
- * 
- * 백엔드의 파일 REST API (`/api/files/*`)를 통해 마크다운 문서를 
+ *
+ * 백엔드의 파일 REST API (`/api/files/*`)를 통해 마크다운 문서를
  * 읽기(GET), 생성(POST), 수정(PUT - optimistic concurrency baseHash 지원)하는 서비스 모듈입니다.
  */
 
@@ -222,4 +222,3 @@ function invalidResponse(): MarkdownClientError {
     null,
   )
 }
-

@@ -1,6 +1,6 @@
 /**
  * [Lazy Tree API HTTP Client Service]
- * 
+ *
  * 백엔드의 디렉토리 트리 탐색 API(`/api/tree?path=...`)를 호출하여
  * 파일 시스템 목록(Lazy Tree Listing)을 수집하고 데이터를 검증하는 모듈입니다.
  */
@@ -169,4 +169,3 @@ function invalidResponse(): TreeClientError {
     null,
   )
 }
-

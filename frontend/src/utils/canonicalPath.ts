@@ -1,6 +1,6 @@
 /**
  * [Canonical Path & Date Utilities]
- * 
+ *
  * 시스템 표준 상대 경로 규칙(정규화 상대 경로, 마크다운 확장자 검증, 부모 경로 추출, RFC3339 날짜 검증 등)을
  * 처리하는 공통 유틸리티 모듈입니다.
  */
@@ -47,4 +47,3 @@ export function isRfc3339Milliseconds(value: string): boolean {
   const timestamp = Date.parse(value)
   return !Number.isNaN(timestamp) && new Date(timestamp).toISOString() === value
 }
-

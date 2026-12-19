@@ -1,0 +1,889 @@
+mod audit;
+mod journal;
+mod reconciliation;
+mod schema;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use thiserror::Error;
+
+use crate::{
+    application::{
+        key_lifecycle_service::KeyLifecycleRepository,
+        key_lifecycle_status::{
+            KeyLifecycleStatus, KeyLifecycleStatusRepository, SUPPORTED_KEY_PURPOSES,
+        },
+        key_operation_journal::KeyOperationJournalInvariantError,
+    },
+    domain::{
+        key_lifecycle::{ActiveKeyPointer, KeyLifecycleError, KeyMetadata, KeyPurpose, KeyState},
+        knowledge_object::{
+            identity::{IdentityError, KeyId, VaultId},
+            manifest::{ManifestError, Timestamp},
+        },
+    },
+};
+
+use self::{
+    journal::{
+        RECENT_TERMINAL_OPERATION_LIMIT, load_incomplete_operations,
+        load_recent_terminal_operations,
+    },
+    schema::{count_rows, schema_version, verify_schema},
+};
+
+const DATABASE_FILE_NAME: &str = "key-metadata.sqlite";
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// key material을 포함하지 않는 lifecycle metadata의 저장 상태입니다.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyMetadataStoreStatus {
+    pub schema_version: i32,
+    pub key_count: u64,
+    pub active_pointer_count: u64,
+    pub incomplete_operation_count: u64,
+}
+
+/// durable key metadata와 `(Vault, purpose)`별 active pointer를 관리합니다.
+///
+/// 이 DB는 재생성 가능한 검색 index가 아니므로 schema 손상이나 version 불일치 시 자동으로
+/// 삭제하지 않습니다. key bytes, wrapped key 또는 recovery secret은 이 adapter의 입력과
+/// schema에 존재하지 않습니다.
+#[derive(Clone, Debug)]
+pub struct KeyMetadataStore {
+    database_path: PathBuf,
+    lifecycle_lock: Arc<Mutex<()>>,
+}
+
+impl KeyMetadataStore {
+    /// state root 아래 durable metadata DB를 새로 만들거나 기존 schema를 검증합니다.
+    ///
+    /// # Errors
+    ///
+    /// 경로가 안전하지 않거나 기존 DB의 version/schema가 다르면 fail-closed합니다.
+    pub fn open(state_root: impl AsRef<Path>) -> Result<Self, KeyMetadataStoreError> {
+        let state_root = prepare_state_root(state_root.as_ref())?;
+        let database_path = state_root.join(DATABASE_FILE_NAME);
+        reject_symlink_if_present(&database_path)?;
+        let existed = database_path.exists();
+        let store = Self {
+            database_path,
+            lifecycle_lock: Arc::new(Mutex::new(())),
+        };
+        store.initialize(existed)?;
+        Ok(store)
+    }
+
+    #[must_use]
+    pub fn database_path(&self) -> &Path {
+        &self.database_path
+    }
+
+    /// schema와 non-secret row 개수를 조회합니다.
+    ///
+    /// # Errors
+    ///
+    /// DB를 열 수 없거나 schema가 손상되었으면 오류를 반환합니다.
+    pub fn status(&self) -> Result<KeyMetadataStoreStatus, KeyMetadataStoreError> {
+        let _guard = self.lock_lifecycle()?;
+        let connection = self.open_connection()?;
+        verify_schema(&connection, &self.database_path)?;
+        let key_count = count_rows(&connection, "key_metadata", &self.database_path)?;
+        let active_pointer_count =
+            count_rows(&connection, "active_key_pointer", &self.database_path)?;
+        let incomplete_operation_count = connection
+            .query_row(
+                "SELECT count(*) FROM key_operation_journal WHERE outcome IS NULL",
+                [],
+                |row| {
+                    let count: i64 = row.get(0)?;
+                    u64::try_from(count)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count))
+                },
+            )
+            .map_err(|source| self.database_error(source))?;
+        Ok(KeyMetadataStoreStatus {
+            schema_version: schema_version(&connection, &self.database_path)?,
+            key_count,
+            active_pointer_count,
+            incomplete_operation_count,
+        })
+    }
+
+    /// 새 provisioning metadata를 create-only로 저장합니다.
+    ///
+    /// # Errors
+    ///
+    /// 같은 key ID가 이미 있거나 최초 `Provisioning` 상태가 아니면 거부합니다.
+    pub fn insert_provisioning(&self, metadata: &KeyMetadata) -> Result<(), KeyMetadataStoreError> {
+        if metadata.state() != KeyState::Provisioning {
+            return Err(KeyMetadataStoreError::ProvisioningStateRequired);
+        }
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        if load_metadata(&transaction, metadata.key_id(), &self.database_path)?.is_some() {
+            return Err(KeyMetadataStoreError::KeyAlreadyExists(metadata.key_id()));
+        }
+        insert_metadata(&transaction, metadata, &self.database_path)?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))
+    }
+
+    /// key ID로 검증된 metadata를 조회합니다.
+    ///
+    /// # Errors
+    ///
+    /// DB row의 identity, timestamp 또는 lifecycle 불변식이 손상되었으면 거부합니다.
+    pub fn get(&self, key_id: KeyId) -> Result<Option<KeyMetadata>, KeyMetadataStoreError> {
+        let _guard = self.lock_lifecycle()?;
+        let connection = self.open_connection()?;
+        load_metadata(&connection, key_id, &self.database_path)
+    }
+
+    /// active publish 이외의 lifecycle 상태를 metadata revision CAS로 변경합니다.
+    ///
+    /// `Active` 전환은 metadata와 pointer가 원자적으로 publish되어야 하므로
+    /// [`Self::activate_and_compare_swap_pointer`]만 허용합니다.
+    ///
+    /// # Errors
+    ///
+    /// key가 없거나 revision이 다르거나 domain lifecycle 전이가 유효하지 않으면 거부합니다.
+    pub fn compare_and_swap_state(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        expected_revision: u64,
+        next_state: KeyState,
+        changed_at: Timestamp,
+    ) -> Result<KeyMetadata, KeyMetadataStoreError> {
+        if next_state == KeyState::Active {
+            return Err(KeyMetadataStoreError::ActivationRequiresPointerCas);
+        }
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        let current = required_metadata(&transaction, key_id, &self.database_path)?;
+        ensure_vault(&current, vault_id)?;
+        ensure_revision(&current, expected_revision)?;
+        if current.state() == KeyState::Active
+            && load_pointer(
+                &transaction,
+                vault_id,
+                current.purpose(),
+                &self.database_path,
+            )?
+            .is_some_and(|pointer| pointer.key_id() == key_id)
+        {
+            return Err(KeyMetadataStoreError::ActivePointerStillReferencesKey(
+                key_id,
+            ));
+        }
+        let updated = current
+            .transitioned(next_state, changed_at)
+            .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+        update_metadata(
+            &transaction,
+            &updated,
+            expected_revision,
+            &self.database_path,
+        )?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))?;
+        Ok(updated)
+    }
+
+    /// provisioning key를 `Active`로 바꾸고 active pointer를 한 transaction에서 CAS합니다.
+    ///
+    /// `expected_generation=None`은 최초 publish만, `Some(n)`은 현재 pointer generation이
+    /// 정확히 `n`인 rotation만 허용합니다. 반환 pointer generation은 각각 1 또는 `n + 1`입니다.
+    ///
+    /// # Errors
+    ///
+    /// metadata revision 또는 pointer generation이 다르거나 key가 유효한 다음 active key가
+    /// 아니면 전체 transaction을 rollback합니다.
+    pub fn activate_and_compare_swap_pointer(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        expected_metadata_revision: u64,
+        expected_generation: Option<u64>,
+        changed_at: Timestamp,
+    ) -> Result<ActiveKeyPointer, KeyMetadataStoreError> {
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        let transaction = immediate_transaction(&mut connection, &self.database_path)?;
+        let current = required_metadata(&transaction, key_id, &self.database_path)?;
+        let pointer = activate_pointer_in_transaction(
+            &transaction,
+            vault_id,
+            current,
+            expected_metadata_revision,
+            expected_generation,
+            changed_at,
+            &self.database_path,
+        )?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))?;
+        Ok(pointer)
+    }
+
+    /// 현재 active write key pointer를 조회합니다.
+    ///
+    /// # Errors
+    ///
+    /// pointer가 active metadata와 일치하지 않거나 DB row가 손상되었으면 거부합니다.
+    pub fn active_pointer(
+        &self,
+        vault_id: VaultId,
+        purpose: KeyPurpose,
+    ) -> Result<Option<ActiveKeyPointer>, KeyMetadataStoreError> {
+        let _guard = self.lock_lifecycle()?;
+        let connection = self.open_connection()?;
+        load_pointer(&connection, vault_id, purpose, &self.database_path)
+    }
+
+    /// Vault의 metadata와 active pointer를 하나의 `SQLite` read snapshot에서 읽습니다.
+    ///
+    /// Secure store를 열거하지 않으므로 key material이나 credential prompt를 발생시키지 않습니다.
+    ///
+    /// # Errors
+    ///
+    /// schema, row 또는 pointer binding이 손상됐으면 partial status를 반환하지 않습니다.
+    pub fn lifecycle_status(
+        &self,
+        vault_id: VaultId,
+    ) -> Result<KeyLifecycleStatus, KeyMetadataStoreError> {
+        let _guard = self.lock_lifecycle()?;
+        let mut connection = self.open_connection()?;
+        verify_schema(&connection, &self.database_path)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|source| self.database_error(source))?;
+        let metadata = load_vault_metadata(&transaction, vault_id, &self.database_path)?;
+        let active_pointers = SUPPORTED_KEY_PURPOSES
+            .into_iter()
+            .map(|purpose| load_pointer(&transaction, vault_id, purpose, &self.database_path))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let operations = load_incomplete_operations(&transaction, vault_id, &self.database_path)?;
+        let recent_terminal_operations = load_recent_terminal_operations(
+            &transaction,
+            vault_id,
+            RECENT_TERMINAL_OPERATION_LIMIT,
+            &self.database_path,
+        )?;
+        let secure_cleanup_required = transaction
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM key_operation_journal
+                    WHERE vault_id = ?1 AND outcome = 'abandoned_present'
+                 )",
+                [vault_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|source| self.database_error(source))?;
+        transaction
+            .commit()
+            .map_err(|source| self.database_error(source))?;
+        Ok(KeyLifecycleStatus::from_records(
+            vault_id,
+            &metadata,
+            &active_pointers,
+            &operations,
+            &recent_terminal_operations,
+            secure_cleanup_required,
+        ))
+    }
+
+    fn open_connection(&self) -> Result<Connection, KeyMetadataStoreError> {
+        open_connection(&self.database_path)
+    }
+
+    fn lock_lifecycle(&self) -> Result<std::sync::MutexGuard<'_, ()>, KeyMetadataStoreError> {
+        self.lifecycle_lock
+            .lock()
+            .map_err(|_| KeyMetadataStoreError::LifecycleLockPoisoned)
+    }
+
+    fn database_error(&self, source: rusqlite::Error) -> KeyMetadataStoreError {
+        KeyMetadataStoreError::Database {
+            path: self.database_path.clone(),
+            source,
+        }
+    }
+}
+
+impl KeyLifecycleRepository for KeyMetadataStore {
+    type Error = KeyMetadataStoreError;
+
+    fn insert_provisioning(&self, metadata: &KeyMetadata) -> Result<(), Self::Error> {
+        Self::insert_provisioning(self, metadata)
+    }
+
+    fn get(&self, key_id: KeyId) -> Result<Option<KeyMetadata>, Self::Error> {
+        Self::get(self, key_id)
+    }
+
+    fn active_pointer(
+        &self,
+        vault_id: VaultId,
+        purpose: KeyPurpose,
+    ) -> Result<Option<ActiveKeyPointer>, Self::Error> {
+        Self::active_pointer(self, vault_id, purpose)
+    }
+
+    fn activate_and_compare_swap_pointer(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        expected_metadata_revision: u64,
+        expected_generation: Option<u64>,
+        changed_at: Timestamp,
+    ) -> Result<ActiveKeyPointer, Self::Error> {
+        Self::activate_and_compare_swap_pointer(
+            self,
+            vault_id,
+            key_id,
+            expected_metadata_revision,
+            expected_generation,
+            changed_at,
+        )
+    }
+
+    fn compare_and_swap_state(
+        &self,
+        vault_id: VaultId,
+        key_id: KeyId,
+        expected_revision: u64,
+        next_state: KeyState,
+        changed_at: Timestamp,
+    ) -> Result<KeyMetadata, Self::Error> {
+        Self::compare_and_swap_state(
+            self,
+            vault_id,
+            key_id,
+            expected_revision,
+            next_state,
+            changed_at,
+        )
+    }
+}
+
+impl KeyLifecycleStatusRepository for KeyMetadataStore {
+    fn lifecycle_status(&self, vault_id: VaultId) -> Result<KeyLifecycleStatus, Self::Error> {
+        Self::lifecycle_status(self, vault_id)
+    }
+}
+
+fn insert_metadata(
+    transaction: &Transaction<'_>,
+    metadata: &KeyMetadata,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    let revision = sql_counter(metadata.revision(), "metadata revision")?;
+    transaction
+        .execute(
+            "INSERT INTO key_metadata (
+                key_id, vault_id, purpose, state, created_at, state_changed_at, revision
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                metadata.key_id().to_string(),
+                metadata.vault_id().to_string(),
+                metadata.purpose().as_str(),
+                metadata.state().as_str(),
+                metadata.created_at().to_string(),
+                metadata.state_changed_at().to_string(),
+                revision,
+            ],
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    Ok(())
+}
+
+fn update_metadata(
+    transaction: &Transaction<'_>,
+    metadata: &KeyMetadata,
+    expected_revision: u64,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    let expected = sql_counter(expected_revision, "metadata revision")?;
+    let revision = sql_counter(metadata.revision(), "metadata revision")?;
+    let changed = transaction
+        .execute(
+            "UPDATE key_metadata
+             SET state = ?1, state_changed_at = ?2, revision = ?3
+             WHERE key_id = ?4 AND vault_id = ?5 AND purpose = ?6 AND revision = ?7",
+            rusqlite::params![
+                metadata.state().as_str(),
+                metadata.state_changed_at().to_string(),
+                revision,
+                metadata.key_id().to_string(),
+                metadata.vault_id().to_string(),
+                metadata.purpose().as_str(),
+                expected,
+            ],
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    if changed != 1 {
+        return Err(KeyMetadataStoreError::MetadataRevisionConflict {
+            expected: expected_revision,
+            actual: metadata.revision().saturating_sub(1),
+        });
+    }
+    Ok(())
+}
+
+fn activate_pointer_in_transaction(
+    transaction: &Transaction<'_>,
+    vault_id: VaultId,
+    current: KeyMetadata,
+    expected_metadata_revision: u64,
+    expected_generation: Option<u64>,
+    changed_at: Timestamp,
+    database_path: &Path,
+) -> Result<ActiveKeyPointer, KeyMetadataStoreError> {
+    ensure_vault(&current, vault_id)?;
+    ensure_revision(&current, expected_metadata_revision)?;
+    let active = current
+        .transitioned(KeyState::Active, changed_at)
+        .map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+    let actual_pointer = load_pointer(transaction, vault_id, active.purpose(), database_path)?;
+    let actual_generation = actual_pointer.as_ref().map(ActiveKeyPointer::generation);
+    if actual_generation != expected_generation {
+        return Err(KeyMetadataStoreError::PointerGenerationConflict {
+            expected: expected_generation,
+            actual: actual_generation,
+        });
+    }
+    let generation = match expected_generation {
+        None => 1,
+        Some(value) => value
+            .checked_add(1)
+            .ok_or(KeyMetadataStoreError::CounterTooLarge("pointer generation"))?,
+    };
+    update_metadata(
+        transaction,
+        &active,
+        expected_metadata_revision,
+        database_path,
+    )?;
+    write_pointer(
+        transaction,
+        &active,
+        expected_generation,
+        sql_counter(generation, "pointer generation")?,
+        database_path,
+    )?;
+    ActiveKeyPointer::try_bind(&active, generation).map_err(KeyMetadataStoreError::InvalidLifecycle)
+}
+
+fn write_pointer(
+    transaction: &Transaction<'_>,
+    active: &KeyMetadata,
+    expected_generation: Option<u64>,
+    generation: i64,
+    database_path: &Path,
+) -> Result<(), KeyMetadataStoreError> {
+    let changed = if let Some(expected) = expected_generation {
+        let expected = sql_counter(expected, "pointer generation")?;
+        transaction.execute(
+            "UPDATE active_key_pointer
+             SET key_id = ?1, generation = ?2
+             WHERE vault_id = ?3 AND purpose = ?4 AND generation = ?5",
+            rusqlite::params![
+                active.key_id().to_string(),
+                generation,
+                active.vault_id().to_string(),
+                active.purpose().as_str(),
+                expected,
+            ],
+        )
+    } else {
+        transaction.execute(
+            "INSERT INTO active_key_pointer (vault_id, purpose, key_id, generation)
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                active.vault_id().to_string(),
+                active.purpose().as_str(),
+                active.key_id().to_string(),
+                generation,
+            ],
+        )
+    }
+    .map_err(|source| database_error(database_path, source))?;
+    if changed != 1 {
+        return Err(KeyMetadataStoreError::PointerGenerationConflict {
+            expected: expected_generation,
+            actual: None,
+        });
+    }
+    Ok(())
+}
+
+fn required_metadata(
+    connection: &Connection,
+    key_id: KeyId,
+    database_path: &Path,
+) -> Result<KeyMetadata, KeyMetadataStoreError> {
+    load_metadata(connection, key_id, database_path)?
+        .ok_or(KeyMetadataStoreError::KeyNotFound(key_id))
+}
+
+fn load_metadata(
+    connection: &Connection,
+    key_id: KeyId,
+    database_path: &Path,
+) -> Result<Option<KeyMetadata>, KeyMetadataStoreError> {
+    let row = connection
+        .query_row(
+            "SELECT vault_id, key_id, purpose, state, created_at, state_changed_at, revision
+             FROM key_metadata WHERE key_id = ?1",
+            [key_id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|source| database_error(database_path, source))?;
+    row.map(|row| metadata_from_row(row, database_path))
+        .transpose()
+}
+
+fn load_vault_metadata(
+    connection: &Connection,
+    vault_id: VaultId,
+    database_path: &Path,
+) -> Result<Vec<KeyMetadata>, KeyMetadataStoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT vault_id, key_id, purpose, state, created_at, state_changed_at, revision
+             FROM key_metadata
+             WHERE vault_id = ?1
+             ORDER BY purpose ASC, created_at ASC, key_id ASC",
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    let rows = statement
+        .query_map([vault_id.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })
+        .map_err(|source| database_error(database_path, source))?;
+    rows.map(|row| {
+        row.map_err(|source| database_error(database_path, source))
+            .and_then(|raw| metadata_from_row(raw, database_path))
+    })
+    .collect()
+}
+
+#[allow(clippy::type_complexity)]
+fn metadata_from_row(
+    row: (String, String, String, String, String, String, i64),
+    _database_path: &Path,
+) -> Result<KeyMetadata, KeyMetadataStoreError> {
+    let (vault_id, key_id, purpose, state, created_at, state_changed_at, revision) = row;
+    let vault_id =
+        VaultId::parse(&vault_id).map_err(|source| invalid_identity("vault_id", source))?;
+    let key_id = KeyId::parse(&key_id).map_err(|source| invalid_identity("key_id", source))?;
+    let purpose =
+        KeyPurpose::parse_stored(&purpose).map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+    let state = KeyState::parse_stored(&state).map_err(KeyMetadataStoreError::InvalidLifecycle)?;
+    let created_at = Timestamp::parse(&created_at).map_err(|source| {
+        KeyMetadataStoreError::InvalidTimestamp {
+            field: "created_at",
+            source,
+        }
+    })?;
+    let state_changed_at = Timestamp::parse(&state_changed_at).map_err(|source| {
+        KeyMetadataStoreError::InvalidTimestamp {
+            field: "state_changed_at",
+            source,
+        }
+    })?;
+    let revision = u64::try_from(revision)
+        .map_err(|_| KeyMetadataStoreError::InvalidStoredCounter("metadata revision"))?;
+    KeyMetadata::try_from_stored(
+        vault_id,
+        key_id,
+        purpose,
+        state,
+        created_at,
+        state_changed_at,
+        revision,
+    )
+    .map_err(KeyMetadataStoreError::InvalidLifecycle)
+}
+
+fn load_pointer(
+    connection: &Connection,
+    vault_id: VaultId,
+    purpose: KeyPurpose,
+    database_path: &Path,
+) -> Result<Option<ActiveKeyPointer>, KeyMetadataStoreError> {
+    let row = connection
+        .query_row(
+            "SELECT key_id, generation FROM active_key_pointer
+             WHERE vault_id = ?1 AND purpose = ?2",
+            rusqlite::params![vault_id.to_string(), purpose.as_str()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(|source| database_error(database_path, source))?;
+    let Some((key_id, generation)) = row else {
+        return Ok(None);
+    };
+    let key_id = KeyId::parse(&key_id).map_err(|source| invalid_identity("key_id", source))?;
+    let metadata = required_metadata(connection, key_id, database_path)?;
+    if metadata.vault_id() != vault_id || metadata.purpose() != purpose {
+        return Err(KeyMetadataStoreError::InvalidActivePointer);
+    }
+    let generation = u64::try_from(generation)
+        .map_err(|_| KeyMetadataStoreError::InvalidStoredCounter("pointer generation"))?;
+    ActiveKeyPointer::try_bind(&metadata, generation)
+        .map(Some)
+        .map_err(|_| KeyMetadataStoreError::InvalidActivePointer)
+}
+
+fn ensure_vault(metadata: &KeyMetadata, vault_id: VaultId) -> Result<(), KeyMetadataStoreError> {
+    if metadata.vault_id() != vault_id {
+        return Err(KeyMetadataStoreError::VaultMismatch {
+            expected: vault_id,
+            actual: metadata.vault_id(),
+        });
+    }
+    Ok(())
+}
+
+fn ensure_revision(metadata: &KeyMetadata, expected: u64) -> Result<(), KeyMetadataStoreError> {
+    if metadata.revision() != expected {
+        return Err(KeyMetadataStoreError::MetadataRevisionConflict {
+            expected,
+            actual: metadata.revision(),
+        });
+    }
+    Ok(())
+}
+
+fn immediate_transaction<'connection>(
+    connection: &'connection mut Connection,
+    database_path: &Path,
+) -> Result<Transaction<'connection>, KeyMetadataStoreError> {
+    connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|source| database_error(database_path, source))
+}
+
+fn open_connection(database_path: &Path) -> Result<Connection, KeyMetadataStoreError> {
+    reject_symlink_if_present(database_path)?;
+    reject_symlink_if_present(&sidecar_path(database_path, "-wal"))?;
+    reject_symlink_if_present(&sidecar_path(database_path, "-shm"))?;
+    let connection =
+        Connection::open(database_path).map_err(|source| database_error(database_path, source))?;
+    connection
+        .busy_timeout(SQLITE_BUSY_TIMEOUT)
+        .map_err(|source| database_error(database_path, source))?;
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA secure_delete = ON;",
+        )
+        .map_err(|source| database_error(database_path, source))?;
+    set_private_permissions(database_path)?;
+    Ok(connection)
+}
+
+fn prepare_state_root(configured: &Path) -> Result<PathBuf, KeyMetadataStoreError> {
+    match fs::metadata(configured) {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(KeyMetadataStoreError::StateRootNotDirectory(
+                configured.to_path_buf(),
+            ));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(configured).map_err(|source| KeyMetadataStoreError::Io {
+                path: configured.to_path_buf(),
+                source,
+            })?;
+        }
+        Err(source) => {
+            return Err(KeyMetadataStoreError::Io {
+                path: configured.to_path_buf(),
+                source,
+            });
+        }
+    }
+    let canonical = fs::canonicalize(configured).map_err(|source| KeyMetadataStoreError::Io {
+        path: configured.to_path_buf(),
+        source,
+    })?;
+    fs::read_dir(&canonical).map_err(|source| KeyMetadataStoreError::Io {
+        path: canonical.clone(),
+        source,
+    })?;
+    Ok(canonical)
+}
+
+fn reject_symlink_if_present(path: &Path) -> Result<(), KeyMetadataStoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(KeyMetadataStoreError::SymlinkNotAllowed(path.to_path_buf()))
+        }
+        Ok(_) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(KeyMetadataStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn sidecar_path(database_path: &Path, suffix: &str) -> PathBuf {
+    let mut value = database_path.as_os_str().to_owned();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+fn set_private_permissions(path: &Path) -> Result<(), KeyMetadataStoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut permissions = fs::metadata(path)
+            .map_err(|source| KeyMetadataStoreError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .permissions();
+        permissions.set_mode(0o600);
+        fs::set_permissions(path, permissions).map_err(|source| KeyMetadataStoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn sql_counter(value: u64, name: &'static str) -> Result<i64, KeyMetadataStoreError> {
+    i64::try_from(value).map_err(|_| KeyMetadataStoreError::CounterTooLarge(name))
+}
+
+fn database_error(path: &Path, source: rusqlite::Error) -> KeyMetadataStoreError {
+    KeyMetadataStoreError::Database {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn invalid_identity(field: &'static str, source: IdentityError) -> KeyMetadataStoreError {
+    KeyMetadataStoreError::InvalidIdentity { field, source }
+}
+
+#[derive(Debug, Error)]
+pub enum KeyMetadataStoreError {
+    #[error("key metadata state root is not a directory: {0}")]
+    StateRootNotDirectory(PathBuf),
+    #[error("key metadata paths must not be symbolic links: {0}")]
+    SymlinkNotAllowed(PathBuf),
+    #[error("key metadata filesystem operation failed for {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("key metadata database operation failed for {path}: {source}")]
+    Database {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("key metadata schema version is unsupported: {0}")]
+    UnsupportedSchemaVersion(i32),
+    #[error("key metadata schema is incomplete or invalid")]
+    InvalidSchema,
+    #[error("key metadata lifecycle lock is poisoned")]
+    LifecycleLockPoisoned,
+    #[error("key operation journal compare-and-swap conflict")]
+    OperationJournalConflict,
+    #[error("key operation journal stage transition is invalid")]
+    InvalidOperationStageTransition,
+    #[error("stored key operation journal is invalid")]
+    InvalidOperationJournal,
+    #[error("stored key operation journal invariant is invalid")]
+    InvalidOperationJournalInvariant(#[source] KeyOperationJournalInvariantError),
+    #[error("key operation cannot be reconciled from the observed metadata and pointer")]
+    InvalidOperationReconciliation,
+    #[error("provisioning insert requires Provisioning state")]
+    ProvisioningStateRequired,
+    #[error("key metadata already exists: {0}")]
+    KeyAlreadyExists(KeyId),
+    #[error("key metadata was not found: {0}")]
+    KeyNotFound(KeyId),
+    #[error("key belongs to Vault {actual}, not {expected}")]
+    VaultMismatch { expected: VaultId, actual: VaultId },
+    #[error("key metadata revision conflict: expected {expected}, actual {actual}")]
+    MetadataRevisionConflict { expected: u64, actual: u64 },
+    #[error("active pointer generation conflict: expected {expected:?}, actual {actual:?}")]
+    PointerGenerationConflict {
+        expected: Option<u64>,
+        actual: Option<u64>,
+    },
+    #[error("Active transition requires atomic active pointer compare-and-swap")]
+    ActivationRequiresPointerCas,
+    #[error("active pointer must move away before key state can change: {0}")]
+    ActivePointerStillReferencesKey(KeyId),
+    #[error("stored key identity field is invalid: {field}: {source}")]
+    InvalidIdentity {
+        field: &'static str,
+        #[source]
+        source: IdentityError,
+    },
+    #[error("stored key timestamp field is invalid: {field}: {source}")]
+    InvalidTimestamp {
+        field: &'static str,
+        #[source]
+        source: ManifestError,
+    },
+    #[error("stored key lifecycle metadata is invalid: {0}")]
+    InvalidLifecycle(#[source] KeyLifecycleError),
+    #[error("stored active pointer does not reference matching Active metadata")]
+    InvalidActivePointer,
+    #[error("stored {0} is outside the supported range")]
+    InvalidStoredCounter(&'static str),
+    #[error("{0} exceeds SQLite's signed integer range")]
+    CounterTooLarge(&'static str),
+}

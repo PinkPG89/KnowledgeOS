@@ -1,5 +1,6 @@
 package dev.pinkpg.knowledgeos.galaxy.sync
 
+import dev.pinkpg.knowledgeos.galaxy.BuildConfig
 import dev.pinkpg.knowledgeos.ink.InkDocumentV1
 import dev.pinkpg.knowledgeos.ink.encode
 import java.io.IOException
@@ -38,6 +39,7 @@ data class PublishedInkReceipt(
 class KnowledgeOsSyncClient(
     private val connectTimeoutMs: Int = 5_000,
     private val readTimeoutMs: Int = 10_000,
+    private val allowCleartextHttp: Boolean = BuildConfig.ALLOW_CLEARTEXT_HTTP,
 ) {
     fun publishInkIdempotent(
         config: SyncEndpointConfig,
@@ -47,7 +49,7 @@ class KnowledgeOsSyncClient(
         document: InkDocumentV1,
         objectId: String? = null,
     ): PublishedInkReceipt {
-        val origin = normalizeOrigin(config.baseUrl)
+        val origin = validateOrigin(config.baseUrl, allowCleartextHttp)
         val sessionCookie = login(origin, config.accountId, config.loginToken)
 
         val inkJsonElement: JsonElement =
@@ -116,7 +118,12 @@ class KnowledgeOsSyncClient(
     }
 
     private fun openConnection(url: String, method: String): HttpURLConnection {
-        val conn = URI(url).toURL().openConnection() as HttpURLConnection
+        val uri = URI(url)
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && !(allowCleartextHttp && scheme == "http")) {
+            throw IOException("Cleartext HTTP is disabled; use an https:// server URL.")
+        }
+        val conn = uri.toURL().openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
@@ -131,5 +138,22 @@ class KnowledgeOsSyncClient(
 
     companion object {
         fun normalizeOrigin(rawUrl: String): String = rawUrl.trim().trimEnd('/')
+
+        fun validateOrigin(rawUrl: String, allowCleartextHttp: Boolean): String {
+            val normalized = normalizeOrigin(rawUrl)
+            val uri = try {
+                URI(normalized)
+            } catch (err: Exception) {
+                throw IOException("Invalid server URL: $rawUrl", err)
+            }
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "https" && !(allowCleartextHttp && scheme == "http")) {
+                throw IOException("Cleartext HTTP is disabled; use an https:// server URL.")
+            }
+            if (uri.host.isNullOrBlank()) {
+                throw IOException("Server URL must include a host name.")
+            }
+            return normalized
+        }
     }
 }

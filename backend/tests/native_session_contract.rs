@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use std::fs;
+use std::{fs, sync::Arc};
 
 use axum::{
     body::Body,
@@ -18,6 +18,7 @@ use knowledgeos_backend::{
     config::AppConfig,
     domain::knowledge_object::manifest::Timestamp,
     infrastructure::{
+        guarded_os_keyring_store::InMemoryCredentialBackend,
         local_session_handoff_ipc::UnixLocalSessionHandoffServer,
         os_random_challenge_generator::OsRandomChallengeGenerator,
     },
@@ -39,16 +40,23 @@ impl Fixture {
     }
 
     fn with_origin(trusted_origin: Option<&str>) -> Self {
-        let directory = TempDir::new().expect("root");
-        let vault = directory.path().join("vault");
+        let directory = tempfile::Builder::new()
+            .prefix("kos-")
+            .tempdir_in("/tmp")
+            .unwrap_or_else(|_| TempDir::new().expect("root"));
+        let vault = directory.path().join("v");
         fs::create_dir(&vault).expect("Vault");
         let mut config = AppConfig::for_test(&vault);
-        config.state_root = directory.path().join("state");
+        config.state_root = directory.path().join("s");
         if let Some(trusted_origin) = trusted_origin {
             trusted_origin.clone_into(&mut config.trusted_origin);
         }
         let origin = config.trusted_origin.clone();
-        let state = AppState::initialize(config).expect("state");
+        let state = AppState::initialize_with_credential_backend(
+            config,
+            Arc::new(InMemoryCredentialBackend::default()),
+        )
+        .expect("state");
         let ipc = state
             .native_provisioning
             .as_ref()
@@ -583,4 +591,51 @@ async fn reconciliation_requires_session_origin_and_exact_confirmation() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[tokio::test]
+async fn unsupported_os_returns_service_unavailable_for_native_routes() {
+    let directory = TempDir::new().expect("root");
+    let vault = directory.path().join("vault");
+    fs::create_dir(&vault).expect("Vault");
+    let mut config = AppConfig::for_test(&vault);
+    config.state_root = directory.path().join("state");
+    let origin = config.trusted_origin.clone();
+    let state = AppState::initialize(config).expect("state on unsupported OS");
+    assert!(state.native_provisioning.is_none());
+    let application = build_router_from_state(state);
+
+    let exchange = application
+        .clone()
+        .oneshot(Fixture::exchange_request(&origin, &[0_u8; 32]))
+        .await
+        .expect("exchange response");
+    assert_eq!(exchange.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let status = application
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/native/provisioning/status")
+                .header(header::ORIGIN, &origin)
+                .body(Body::empty())
+                .expect("status request"),
+        )
+        .await
+        .expect("status response");
+    assert_eq!(status.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let health = application
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/health")
+                .body(Body::empty())
+                .expect("health request"),
+        )
+        .await
+        .expect("health response");
+    assert_eq!(health.status(), StatusCode::OK);
 }

@@ -1,19 +1,23 @@
+use std::sync::Arc;
+
 use crate::{
     application::{indexed_markdown_writer::IndexedMarkdownWriter, web_access::WebSessions},
     config::AppConfig,
     infrastructure::{
         attachment::AttachmentReader,
+        guarded_os_keyring_store::{CredentialBackend, GuardedOsSecretStoreError},
         index_sync::SearchIndexSynchronizer,
         links::VaultLinkResolver,
         markdown::MarkdownReader,
         markdown_writer::MarkdownWriter,
         object_pg::PgObjectStorage,
+        object_storage::KnowledgeObjectStorage,
         search_index::SearchIndex,
         tree::TreeReader,
         vault::{VaultError, VaultRoot},
         vault_ops::VaultOrganizer,
     },
-    native_provisioning::NativeProvisioningResources,
+    native_provisioning::{NativeProvisioningResources, NativeProvisioningResourcesError},
 };
 
 /// 모든 HTTP API 라우터 핸들러가 안전하게 공유하여 접근하는 검증 완료된 전역 애플리케이션 상태(AppState) 구조체입니다.
@@ -46,8 +50,8 @@ pub struct AppState {
     pub search_index: Option<SearchIndex>,
     /// 준비 실패가 Markdown 핵심 기능을 중단시키지 않는 native provisioning resource
     pub native_provisioning: Option<NativeProvisioningResources>,
-    /// `PostgreSQL`과 `BlobStore`·`ObjectStore`를 연결하는 Knowledge Object 저장소 (선택)
-    pub object_storage: Option<PgObjectStorage>,
+    /// `PostgreSQL` 또는 `SQLite` 카탈로그와 `BlobStore`·`ObjectStore`를 연결하는 Knowledge Object 저장소 (선택)
+    pub object_storage: Option<Arc<dyn KnowledgeObjectStorage>>,
 }
 
 impl AppState {
@@ -63,25 +67,69 @@ impl AppState {
     /// 만약 설정에 적힌 경로를 사용할 수 없거나(부재, 파일 속성 불일치 등) 검증에 실패하면,
     /// 하위 계층에서 발생한 구체적인 에러인 [`VaultError`]를 호출자에게 상향 반환합니다.
     pub fn initialize(config: AppConfig) -> Result<Self, VaultError> {
+        Self::initialize_internal(config, None)
+    }
+
+    /// 명시적 [`CredentialBackend`]를 주입해 애플리케이션 상태를 초기화합니다.
+    ///
+    /// 운영 서버는 OS 지원 정책을 적용하는 [`Self::initialize`]를 사용합니다. 이 생성자는
+    /// 플랫폼 독립 통합 계약 테스트에서 대역 키 저장소를 주입할 때 사용합니다.
+    ///
+    /// # Errors
+    ///
+    /// Vault 경로를 열거나 검증할 수 없으면 [`VaultError`]를 반환합니다.
+    pub fn initialize_with_credential_backend(
+        config: AppConfig,
+        credential_backend: Arc<dyn CredentialBackend>,
+    ) -> Result<Self, VaultError> {
+        Self::initialize_internal(config, Some(credential_backend))
+    }
+
+    /// 명시적 [`KnowledgeObjectStorage`] 구현(`SQLite` 로컬 어댑터, 테스트 대역 등)을 주입합니다.
+    #[must_use]
+    pub fn with_object_storage(mut self, storage: Arc<dyn KnowledgeObjectStorage>) -> Self {
+        self.object_storage = Some(storage);
+        self
+    }
+
+    fn initialize_internal(
+        config: AppConfig,
+        credential_backend: Option<Arc<dyn CredentialBackend>>,
+    ) -> Result<Self, VaultError> {
         // VaultRoot를 개방하여 물리 경로를 획득하고 내부 검증을 진행합니다.
         let vault = VaultRoot::open(&config.knowledge_root)?;
-        let native_provisioning =
-            match NativeProvisioningResources::prepare(&config.state_root, &vault) {
-                Ok(resources) => {
-                    tracing::info!(
-                        vault_id = %resources.vault_id(),
-                        "native provisioning resources prepared without credential access"
-                    );
-                    Some(resources)
-                }
-                Err(error) => {
-                    tracing::error!(
-                        %error,
-                        "native provisioning unavailable; continuing without native key operations"
-                    );
-                    None
-                }
-            };
+        let native_result = match credential_backend {
+            Some(backend) => NativeProvisioningResources::prepare_with_credential_backend(
+                &config.state_root,
+                &vault,
+                backend,
+            ),
+            None => NativeProvisioningResources::prepare(&config.state_root, &vault),
+        };
+        let native_provisioning = match native_result {
+            Ok(resources) => {
+                tracing::info!(
+                    vault_id = %resources.vault_id(),
+                    "native provisioning resources prepared without credential access"
+                );
+                Some(resources)
+            }
+            Err(NativeProvisioningResourcesError::Credential(
+                GuardedOsSecretStoreError::UnsupportedPlatform,
+            )) => {
+                tracing::info!(
+                    "native OS keyring is unsupported on this platform; protected native key operations remain disabled"
+                );
+                None
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "native provisioning unavailable; continuing without native key operations"
+                );
+                None
+            }
+        };
         let markdown_reader = MarkdownReader::new(vault.clone(), config.max_markdown_bytes);
         let attachment_reader = AttachmentReader::new(vault.clone(), config.max_attachment_bytes);
         let link_resolver = VaultLinkResolver::new(vault.clone(), config.max_markdown_bytes);
@@ -164,7 +212,7 @@ impl AppState {
     }
 }
 
-fn initialize_object_storage(config: &AppConfig) -> Option<PgObjectStorage> {
+fn initialize_object_storage(config: &AppConfig) -> Option<Arc<dyn KnowledgeObjectStorage>> {
     let url = config.postgres_url.clone()?;
     match PgObjectStorage::open(&config.object_root, url) {
         Ok(storage) => {
@@ -173,7 +221,7 @@ fn initialize_object_storage(config: &AppConfig) -> Option<PgObjectStorage> {
                 objects_root = %storage.objects_root().display(),
                 "PostgreSQL object storage initialized"
             );
-            Some(storage)
+            Some(Arc::new(storage))
         }
         Err(error) => {
             tracing::error!(

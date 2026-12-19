@@ -1,4 +1,4 @@
-use std::{fmt, path::Path};
+use std::{fmt, path::Path, sync::Arc};
 
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -17,7 +17,10 @@ use crate::{
     },
     domain::knowledge_object::identity::{KeyId, VaultId},
     infrastructure::{
-        guarded_os_keyring_store::{GuardedOsKeyringStore, GuardedOsSecretStoreError},
+        guarded_os_keyring_store::{
+            CredentialBackend, GuardedOsKeyringStore, GuardedOsSecretStoreError,
+            is_native_keyring_supported,
+        },
         key_metadata_store::{KeyMetadataStore, KeyMetadataStoreError},
         local_provisioning_token_store::LocalProvisioningTokenStore,
         os_random_challenge_generator::OsRandomChallengeGenerator,
@@ -71,6 +74,11 @@ impl NativeProvisioningResources {
         state_root: impl AsRef<Path>,
         vault: &VaultRoot,
     ) -> Result<Self, NativeProvisioningResourcesError> {
+        if !is_native_keyring_supported() {
+            return Err(NativeProvisioningResourcesError::Credential(
+                GuardedOsSecretStoreError::UnsupportedPlatform,
+            ));
+        }
         let identity_store = VaultIdentityStore::open(state_root.as_ref(), vault.canonical_path())?;
         let identity = identity_store.load_or_create()?;
         let token_store = LocalProvisioningTokenStore::new(
@@ -78,6 +86,56 @@ impl NativeProvisioningResources {
             identity.provisioning_token_id(),
             identity_store.state_root(),
         )?;
+        let key_store =
+            GuardedOsKeyringStore::new(identity.vault_id(), identity_store.state_root())?;
+        Self::compose(
+            identity_store.state_root(),
+            identity,
+            token_store,
+            key_store,
+        )
+    }
+
+    /// 명시적 [`CredentialBackend`]를 주입해 native provisioning resource를 조립합니다.
+    ///
+    /// 운영 기동 경로는 OS 지원 정책을 강제하는 [`Self::prepare`]를 사용합니다. 이 생성자는
+    /// 플랫폼 독립 계약 테스트에서 OS 실저장소 대신 대역 백엔드를 주입할 때 사용합니다.
+    ///
+    /// # Errors
+    ///
+    /// Vault identity, metadata store, 또는 lock file을 안전하게 준비할 수 없으면 fail-closed합니다.
+    pub fn prepare_with_credential_backend(
+        state_root: impl AsRef<Path>,
+        vault: &VaultRoot,
+        backend: Arc<dyn CredentialBackend>,
+    ) -> Result<Self, NativeProvisioningResourcesError> {
+        let identity_store = VaultIdentityStore::open(state_root.as_ref(), vault.canonical_path())?;
+        let identity = identity_store.load_or_create()?;
+        let token_store = LocalProvisioningTokenStore::with_backend(
+            identity.vault_id(),
+            identity.provisioning_token_id(),
+            identity_store.state_root(),
+            backend.clone(),
+        )?;
+        let key_store = GuardedOsKeyringStore::with_backend(
+            identity.vault_id(),
+            identity_store.state_root(),
+            backend,
+        )?;
+        Self::compose(
+            identity_store.state_root(),
+            identity,
+            token_store,
+            key_store,
+        )
+    }
+
+    fn compose(
+        state_root: &Path,
+        identity: ActiveVaultIdentity,
+        token_store: LocalProvisioningTokenStore,
+        key_store: GuardedOsKeyringStore,
+    ) -> Result<Self, NativeProvisioningResourcesError> {
         let runtime = OsNativeProvisioningRuntime::new(
             identity.vault_id(),
             token_store.clone(),
@@ -86,9 +144,7 @@ impl NativeProvisioningResources {
             DEFAULT_CHALLENGE_TTL,
             DEFAULT_MAX_OUTSTANDING_CHALLENGES,
         )?;
-        let key_metadata = KeyMetadataStore::open(identity_store.state_root())?;
-        let key_store =
-            GuardedOsKeyringStore::new(identity.vault_id(), identity_store.state_root())?;
+        let key_metadata = KeyMetadataStore::open(state_root)?;
         let key_lifecycle_runtime = NativeKeyLifecycleRuntime::new(
             KeyLifecycleService::new(key_metadata, key_store, OsRandomKeyGenerator),
             DEFAULT_BLOCKING_LIMIT,
@@ -109,7 +165,7 @@ impl NativeProvisioningResources {
         )?;
         Ok(Self {
             #[cfg(unix)]
-            state_root: identity_store.state_root().to_path_buf(),
+            state_root: state_root.to_path_buf(),
             identity,
             token_store,
             trusted_bootstrap,
@@ -219,13 +275,17 @@ pub enum NativeProvisioningResourcesError {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, sync::Arc};
 
     use tempfile::TempDir;
     use time::Duration;
 
     use super::{NativeProvisioningResources, NativeProvisioningResourcesError};
-    use crate::infrastructure::{vault::VaultRoot, vault_identity_store::VaultIdentityStoreError};
+    use crate::infrastructure::{
+        guarded_os_keyring_store::{GuardedOsSecretStoreError, InMemoryCredentialBackend},
+        vault::VaultRoot,
+        vault_identity_store::VaultIdentityStoreError,
+    };
 
     #[test]
     fn prepares_stable_identity_and_lazy_token_locator_without_secret_output() {
@@ -234,11 +294,20 @@ mod tests {
         let state_root = root.path().join("state");
         fs::create_dir(&vault_path).expect("Vault");
         let vault = VaultRoot::open(&vault_path).expect("Vault root");
+        let backend = Arc::new(InMemoryCredentialBackend::default());
 
-        let first =
-            NativeProvisioningResources::prepare(&state_root, &vault).expect("first resources");
-        let second =
-            NativeProvisioningResources::prepare(&state_root, &vault).expect("second resources");
+        let first = NativeProvisioningResources::prepare_with_credential_backend(
+            &state_root,
+            &vault,
+            backend.clone(),
+        )
+        .expect("first resources");
+        let second = NativeProvisioningResources::prepare_with_credential_backend(
+            &state_root,
+            &vault,
+            backend,
+        )
+        .expect("second resources");
         assert_eq!(first.vault_id(), second.vault_id());
         assert_eq!(
             first.provisioning_token_id(),
@@ -282,11 +351,21 @@ mod tests {
         fs::create_dir(&second_path).expect("second");
         let first = VaultRoot::open(&first_path).expect("first Vault");
         let second = VaultRoot::open(&second_path).expect("second Vault");
-        NativeProvisioningResources::prepare(&state_root, &first).expect("first resources");
+        let backend = Arc::new(InMemoryCredentialBackend::default());
+        NativeProvisioningResources::prepare_with_credential_backend(
+            &state_root,
+            &first,
+            backend.clone(),
+        )
+        .expect("first resources");
         let record = fs::read(state_root.join("vault-identity.json")).expect("record");
 
         assert!(matches!(
-            NativeProvisioningResources::prepare(&state_root, &second),
+            NativeProvisioningResources::prepare_with_credential_backend(
+                &state_root,
+                &second,
+                backend,
+            ),
             Err(NativeProvisioningResourcesError::Identity(
                 VaultIdentityStoreError::VaultBindingMismatch
             ))
@@ -295,5 +374,42 @@ mod tests {
             fs::read(state_root.join("vault-identity.json")).expect("unchanged"),
             record
         );
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[test]
+    fn unsupported_platform_disables_native_provisioning_without_creating_state() {
+        let root = TempDir::new().expect("root");
+        let vault_path = root.path().join("vault");
+        let state_root = root.path().join("state");
+        fs::create_dir(&vault_path).expect("Vault");
+        let vault = VaultRoot::open(&vault_path).expect("Vault root");
+
+        assert!(matches!(
+            NativeProvisioningResources::prepare(&state_root, &vault),
+            Err(NativeProvisioningResourcesError::Credential(
+                GuardedOsSecretStoreError::UnsupportedPlatform
+            ))
+        ));
+        assert!(!state_root.join("vault-identity.json").exists());
+        assert!(!state_root.join("keyring-write.lock").exists());
+        assert!(!state_root.join("key-metadata.sqlite").exists());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn native_os_prepare_initializes_real_keyring_adapter_lazily() {
+        let root = TempDir::new().expect("root");
+        let vault_path = root.path().join("vault");
+        let state_root = root.path().join("state");
+        fs::create_dir(&vault_path).expect("Vault");
+        let vault = VaultRoot::open(&vault_path).expect("Vault root");
+
+        let prepared =
+            NativeProvisioningResources::prepare(&state_root, &vault).expect("native resources");
+        assert!(state_root.join("vault-identity.json").is_file());
+        assert!(state_root.join("keyring-write.lock").is_file());
+        assert!(state_root.join("key-metadata.sqlite").is_file());
+        assert_eq!(prepared.token_store().vault_id(), prepared.vault_id());
     }
 }

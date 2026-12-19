@@ -11,7 +11,7 @@ use crate::{
     infrastructure::{
         attachment::AttachmentReadError, markdown::MarkdownReadError,
         markdown_writer::MarkdownUpdateError, markdown_writer::MarkdownWriteError,
-        object_pg::PgObjectError, search_index::SearchIndexError, tree::TreeReadError,
+        object_storage::ObjectStorageError, search_index::SearchIndexError, tree::TreeReadError,
         vault::VaultError, vault_ops::VaultOpError,
     },
 };
@@ -607,7 +607,7 @@ impl ApiError {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "object_store_unavailable",
-            "PostgreSQL Object storage is not configured or unavailable",
+            "Object storage is not configured or unavailable",
             None,
         )
     }
@@ -622,47 +622,47 @@ impl ApiError {
         )
     }
 
-    pub fn from_pg_object(error: PgObjectError) -> Self {
+    pub fn from_object_storage(error: ObjectStorageError) -> Self {
         match error {
-            PgObjectError::InvalidIdempotencyKey => Self::new(
+            ObjectStorageError::InvalidIdempotencyKey => Self::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_idempotency_key",
                 "Idempotency-Key must be 1 to 128 visible ASCII characters",
                 None,
             ),
-            PgObjectError::IdempotencyConflict => Self::new(
+            ObjectStorageError::IdempotencyConflict => Self::new(
                 StatusCode::CONFLICT,
                 "idempotency_conflict",
                 "Idempotency-Key was already used with a different payload",
                 None,
             ),
-            PgObjectError::NotFound(id) => Self::new(
+            ObjectStorageError::NotFound(id) => Self::new(
                 StatusCode::NOT_FOUND,
                 "object_not_found",
                 "Knowledge object was not found",
                 Some(json!({ "object_id": id.to_string() })),
             ),
-            PgObjectError::BlobNotFound(id) => Self::new(
+            ObjectStorageError::BlobNotFound(id) => Self::new(
                 StatusCode::NOT_FOUND,
                 "blob_not_found",
                 "Referenced object blob was not found",
                 Some(json!({ "blob_id": id.to_string() })),
             ),
-            PgObjectError::Forbidden => Self::web_access_denied(),
-            PgObjectError::InvalidInk(err) => Self::new(
+            ObjectStorageError::Forbidden => Self::web_access_denied(),
+            ObjectStorageError::InvalidInk(err) => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_ink_document",
                 "Ink document payload failed strict contract validation",
                 Some(json!({ "reason": err.to_string() })),
             ),
-            PgObjectError::InvalidManifest(err) => Self::new(
+            ObjectStorageError::InvalidManifest(err) => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_object_manifest",
                 "Object metadata failed manifest validation",
                 Some(json!({ "reason": err.to_string() })),
             ),
             other => {
-                tracing::error!(error = %other, "PostgreSQL object storage failure");
+                tracing::error!(error = %other, "object storage failure");
                 Self::internal()
             }
         }
