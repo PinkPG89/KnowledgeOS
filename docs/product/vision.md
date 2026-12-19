@@ -1,9 +1,9 @@
 # KnowledgeOS 제품 설계
 
-- 갱신: 2026-12-18
-- Local-first와 Windows 확장 요구는 설계 상태이며 구현 현황은 [TODO](../TODO.md)를 따른다.
+- 갱신: 2026-12-19
+- Local-first와 Windows 확장 요구는 설계 상태이며 구현 현황은 [TODO](../../TODO.md)를 따른다.
 
-**목표는 Obsidian에서 하던 Markdown 작업과 삼성 노트에서 하던 S펜 필기를 한 지식창고에서 이어가는 것이다.** Mac·Windows·Linux에서 Markdown을 작성하고, Galaxy에서 오프라인으로 필기한 노트를 웹과 함께 같은 작업공간에서 다시 연다. 서버 연결 없이도 내려받은 자료를 열고 수정·검색하며, 중앙 서버와 연결되면 변경을 동기화한다. 여기에 원본을 인용하는 AI 검색과 정리, 결과를 다시 지식으로 축적하는 흐름을 연결한다. [Obsidian 대체 완료 기준](obsidian-vault-migration-plan.md#obsidian-대체-완료-기준) · [삼성 노트 대체 완료 기준](#삼성-노트-대체-완료-기준)
+**목표는 Obsidian에서 하던 Markdown 작업과 삼성 노트에서 하던 S펜 필기를 한 지식창고에서 이어가는 것이다.** Mac·Windows·Linux에서 Markdown을 작성하고, Galaxy에서 오프라인으로 필기한 노트를 웹과 함께 같은 작업공간에서 다시 연다. 서버 연결 없이도 내려받은 자료를 열고 수정·검색하며, 중앙 서버와 연결되면 변경을 동기화한다. 여기에 원본을 인용하는 AI 검색과 정리, 결과를 다시 지식으로 축적하는 흐름을 연결한다. [Obsidian 대체 완료 기준](../guides/obsidian-migration.md#obsidian-대체-완료-기준) · [삼성 노트 대체 완료 기준](#삼성-노트-대체-완료-기준)
 
 ## 첫 사용 흐름
 
@@ -18,12 +18,12 @@
 
 | 영역 | 담당 | 품질과 데이터 경계 |
 | --- | --- | --- |
-| **Galaxy 네이티브 앱** | Kotlin·Compose·Jetpack Ink로 필기, 지우기, 선택, 실행 취소, 로컬 저장을 처리한다. | 원본 스트로크와 선택적 음성을 네트워크 없이 저장한다. 재실행·재전송 중에도 마지막으로 저장된 원본을 다시 열 수 있어야 한다. [Ink 계약](ink-knowledge-object-prototype-plan.md) |
-| **React/TypeScript 웹** | 파일·객체 탐색, 검색, Markdown 편집, 필기 미리보기, AI 근거 확인과 변경 검토를 제공한다. | 기존 PWA shell·초안을 유지하고 승인된 오프라인 보관 자료의 열람·편집·검색과 동기화를 확장한다. [웹 화면](frontend-components.md) |
-| **공통 데스크톱 (macOS·Windows·Linux)** | Rust·egui로 사용자가 지정한 Vault에서 문서 작업, 첨부, 검색을 제공한다. | 서버 없이 앱을 시작하고 로컬에 원본을 저장할 수 있어야 한다. 플랫폼별 파일 및 입력 차이에도 원본과 미전송 작업을 보존한다. [아키텍처](architecture.md#데스크톱-공통-구조) |
-| **Rust/Axum 코어** | 로컬 및 중앙 실행에서 Markdown·Object 저장, 검색, 권한·동기화 정책을 공유한다. | 기존 Markdown, Object manifest와 원본 blob을 보존한다. OCR·전사·미리보기·인덱스는 원본에서 다시 생성할 수 있어야 한다. [데이터 모델](data-model.md) |
-| **PostgreSQL / SQLite** | 중앙 서버는 PostgreSQL로 확정 revision·권한·동기화 상태를 관리한다. 각 데스크톱은 SQLite로 로컬 검색과 영속 동기화 상태를 관리한다. | 원본과 영속 상태를 같은 복구 지점에서 보존한다. [복구 계약](data-model.md#복구-계약) |
-| **AI Agent** | 허용된 기록을 검색·인용하고 요약, 연결, 태그와 문서 초안을 작성한다. | 근거와 생성물이 연결돼야 한다. 허용 범위의 가역적인 정리는 정책으로 처리하고, 원본 수정·이동·삭제와 승인 대상 외부 전송에는 기존 정책을 적용한다. Secure Vault와 원격 AI는 governed retrieval을 사용한다. [Secure RAG 정책](secure-rag-architecture-decision.md) |
+| **Galaxy 네이티브 앱** | Kotlin·Compose·Jetpack Ink로 필기, 지우기, 선택, 실행 취소, 로컬 저장을 처리한다. | 원본 스트로크와 선택적 음성을 네트워크 없이 저장한다. 재실행·재전송 중에도 마지막으로 저장된 원본을 다시 열 수 있어야 한다. [Object 저장 계약](../specs/object-storage.md#ink-knowledge-object-계약) |
+| **React/TypeScript 웹** | 파일·객체 탐색, 검색, Markdown 편집, 필기 미리보기, AI 근거 확인과 변경 검토를 제공한다. | 기존 PWA shell·초안을 유지하고 승인된 오프라인 보관 자료의 열람·편집·검색과 동기화를 확장한다. [웹 아키텍처](../architecture/overview.md#frontend-모듈과-pwa-확장) |
+| **공통 데스크톱 (macOS·Windows·Linux)** | Rust·egui로 사용자가 지정한 Vault에서 문서 작업, 첨부, 검색을 제공한다. | 서버 없이 앱을 시작하고 로컬에 원본을 저장할 수 있어야 한다. 플랫폼별 파일 및 입력 차이에도 원본과 미전송 작업을 보존한다. [데스크톱 공통 구조](../architecture/overview.md#데스크톱-공통-구조) |
+| **Rust/Axum 코어** | 로컬 및 중앙 실행에서 Markdown·Object 저장, 검색, 권한·동기화 정책을 공유한다. | 기존 Markdown, Object manifest와 원본 blob을 보존한다. OCR·전사·미리보기·인덱스는 원본에서 다시 생성할 수 있어야 한다. [데이터 모델](../architecture/data-and-sync.md) |
+| **PostgreSQL / SQLite** | 중앙 서버는 PostgreSQL로 확정 revision·권한·동기화 상태를 관리한다. 각 데스크톱은 SQLite로 로컬 검색과 영속 동기화·Object 상태를 관리한다. | 원본과 영속 상태를 같은 복구 지점에서 보존한다. [복구 계약](../architecture/data-and-sync.md#복구-계약) |
+| **AI Agent** | 허용된 기록을 검색·인용하고 요약, 연결, 태그와 문서 초안을 작성한다. | 근거와 생성물이 연결돼야 한다. 허용 범위의 가역적인 정리는 정책으로 처리하고, 원본 수정·이동·삭제와 승인 대상 외부 전송에는 기존 정책을 적용한다. Secure Vault와 원격 AI는 governed retrieval을 사용한다. [Secure RAG 정책](../specs/secure-rag.md) |
 
 ## 오프라인 사용 요구
 
@@ -31,7 +31,7 @@
 - Galaxy에서 필기한 내용은 연결을 끊고 강제 종료해도 복구할 수 있어야 한다. 서버에서 내려받은 노트의 열람·검색과 양방향 변경 교환을 추가한다.
 - 웹에서 오프라인으로 보관하도록 선택한 자료는 로컬 저장 공간이 허용하는 범위 내에서 사용할 수 있어야 한다. 현재 구현된 PWA shell·초안 보존에서 확장한다.
 - 모든 클라이언트는 로컬 저장 완료와 중앙 동기화 완료를 구분해서 표시한다. 연결 복구 후 재시도, 충돌 검토 및 권한 오류에서도 아직 제출되지 않은 내용을 보존한다.
-- 원격 AI 호출과 아직 내려받지 않은 자료에는 연결이 필요할 수 있다. 이 상태에서 로컬 노트 작업은 계속한다. [동기화 계약](data-model.md)
+- 원격 AI 호출과 아직 내려받지 않은 자료에는 연결이 필요할 수 있다. 이 상태에서 로컬 노트 작업은 계속한다. [동기화 계약](../architecture/data-and-sync.md)
 
 ## 품질 검증
 
@@ -59,4 +59,4 @@ Samsung Notes의 S펜 편집·텍스트 변환, PDF 주석·내보내기와 파�
 
 ## 구현 순서
 
-[로드맵](roadmap.md)의 단계와 교차 검증 기준을 적용한다. 기존 Markdown 및 Object 구현의 회귀와 실기기 검증에서 시작해 공통 데스크톱 독립 실행, Portable Vault 동기화, Galaxy·웹 확장, 운영 전환 순서로 완성한다. 실제 진행 상황은 [TODO](../TODO.md)에 기록한다.
+[로드맵](roadmap.md)의 단계와 교차 검증 기준을 적용한다. 기존 Markdown 및 Object 구현의 회귀와 실기기 검증에서 시작해 공통 데스크톱 독립 실행, Portable Vault 동기화, Galaxy·웹 확장, 운영 전환 순서로 완성한다. 실제 진행 상황은 [TODO](../../TODO.md)에 기록한다.

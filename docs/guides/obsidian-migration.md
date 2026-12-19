@@ -1,0 +1,88 @@
+# Obsidian Vault 전환 가이드
+
+- 상태: Initial Copy Completed · Production Cutover Pending
+- 갱신: 2026-12-19
+- Source: `/data/AppData/obsidian` · Target: `/data/AppData/knowledgeos/vault`
+
+## 원칙
+
+KnowledgeOS application source repository에 사용자 문서를 복사하지 않는다. 운영 Vault는 `/data/AppData/knowledgeos/vault`로 분리하고 container에서 `/data/knowledge`로 mount한다.
+
+- application source와 사용자 데이터의 backup·release 주기를 분리한다.
+- hidden application metadata를 KnowledgeOS filesystem API 경계 밖으로 분리한다.
+- 원본 Vault를 수정하지 않고 보존해 전환 실패 시 즉시 rollback할 수 있게 한다.
+- 1차 import에서 상대 경로를 유지해 Markdown link와 embed 손상을 최소화한다.
+
+## Target Layout 및 분류
+
+```text
+/data/AppData/knowledgeos/
+├── import-archive/       # rollback용 hidden app state archive (0700/0600, API 미노출)
+├── state/
+│   └── index.sqlite
+└── vault/
+    ├── _attachments/
+    ├── _templates/
+    ├── _trash/obsidian/  # Obsidian .trash/ 분리 (자동 복원 금지)
+    ├── ai/
+    ├── daily/
+    ├── imports/obsidian/ # 모든 non-hidden 활성 콘텐츠 상대 경로 그대로 복제
+    ├── inbox/
+    ├── projects/
+    └── references/
+```
+
+- **활성 Vault 제외 대상**: `.obsidian/`, `.smart-env/`, `.stfolder*`, `.DS_Store`, `.silverbullet.auth.json` (필요한 rollback metadata는 `import-archive/`에 timestamp snapshot으로 보관).
+- 1차 migration에서는 디렉터리명을 임의로 바꾸지 않는다.
+
+## 전환 단계
+
+### Phase 1: Initial Copy (완료)
+
+```bash
+./scripts/migrate-obsidian-vault.sh --dry-run
+./scripts/migrate-obsidian-vault.sh --execute
+./scripts/migrate-obsidian-vault.sh --verify
+```
+
+- 초기 복제 결과: 활성 콘텐츠 43개(`imports/obsidian/`), 기존 휴지통 7개(`_trash/obsidian/`), hidden entry 0개, source·target checksum 일치 확인. source `/data/AppData/obsidian`은 무손실 유지.
+- 2026-12-13 Mac mini(arm64) 합성 Vault 검증: 한글·공백 경로, 동명 노트, YAML, 링크, PNG, PDF, Canvas·Bases·Excalidraw 파일 8개 SHA-256 일치 확인.
+
+### Phase 2: Content Review
+
+#### Obsidian 대체 완료 기준
+
+Mac에서 기존 Vault 사본을 열고 일상적인 노트 작업을 이어갈 수 있어야 한다.
+
+| 작업 | 사본에서 확인할 결과 |
+| --- | --- |
+| 노트 작성과 저장 | 한글·공백 경로에서 생성, 편집, `⌘S` 저장과 재열람이 동작한다. YAML 속성과 본문의 링크 구문을 유지한다. 외부 수정과 충돌하면 최신 원본과 Mac 초안을 모두 보존하며 앱 재실행 후 초안을 복구한다. |
+| 탐색과 연결 | 한글 검색으로 노트를 찾고, 상대 Markdown 링크와 `[[wikilink]]`에서 대상 노트·제목으로 이동한다. 동명 노트를 구분하고 백링크에서 참조한 노트로 이동한다. |
+| 첨부파일 | 상대 링크와 `![[첨부]]`로 연결된 이미지·PDF를 열고 원본 바이트를 보존한다. |
+| 파일 정리 | 폴더를 만들고 노트나 폴더를 이동·이름 변경한 뒤 기존 링크가 유효한지 확인한다. 휴지통으로 보낸 노트를 복원할 수 있다. |
+| 전환과 복구 | 사본의 대표 문서를 Mac과 기존 Obsidian에서 각각 열고 저장 결과를 비교한다. Canvas·Bases·Excalidraw와 플러그인 의존 문서는 사용 여부를 확인하고 필요한 열람·편집 기능이 준비될 때 전환한다. Ubuntu 호스팅 사본의 HTTPS 연결과 원본 복귀 절차를 확인한다. |
+
+참고: [Obsidian 내부 링크](https://obsidian.md/help/links) · [첨부 삽입](https://obsidian.md/help/embeds) · [속성](https://obsidian.md/help/properties) · [백링크](https://obsidian.md/help/plugins/backlinks)
+
+### Phase 3: Write Freeze 및 Final Sync
+
+1. Obsidian, Syncthing과 AI writer를 일시 중지한다(SilverBullet은 2026-08-15 퇴역 완료).
+2. source Vault snapshot 생성 → migration script 재실행 및 checksum 검증 → application state archive 생성.
+3. 운영 Compose bind mount를 `/data/AppData/knowledgeos/vault`로 전환한다.
+
+### Phase 4: Cutover Validation
+
+- root Tree API와 nested Unicode path 조회, Markdown read/hash 확인
+- create, update, move(링크 갱신), trash와 restore
+- search rebuild와 결과 검증, external change notification과 conflict flow
+- mobile deep link와 editor 동작
+
+## Local-first 전환 추가 조건 (설계)
+
+중앙/로컬 사본을 등록하기 전 [이식 가능한 경로 정책](../specs/vault-and-backup-policy.md#windowsmacos-동기화-경로-확장-설계)으로 원본의 case 충돌, Windows 예약명·파일 길이·Unicode 이름을 확인한다. 문제 파일의 hash·경로를 보존하고 사용자 확인 후 이식 가능한 이름과 링크로 반영한다. 운영 Vault 전환은 [로드맵 교차 검증 표](../product/roadmap.md#교차-검증-표) 통과 및 별도 승인 후 수행한다.
+
+## Rollback 및 데이터 안전 규칙
+
+- KnowledgeOS write를 중지하고 Compose mount를 `/data/AppData/obsidian`으로 되돌리면 즉시 원복된다.
+- migration script는 source를 수정하거나 target 파일을 삭제하지 않는다(copy → checksum → cutover).
+- archive에 인증 파일이 포함될 수 있으므로 권한을 `0700/0600`으로 제한한다.

@@ -1,0 +1,164 @@
+# KnowledgeOS 개발 및 운영 가이드
+
+- 갱신: 2026-12-19
+- 작업 우선순위와 체크 상태: [TODO](../../TODO.md) · [로드맵](../product/roadmap.md)
+- 설계 기준: [아키텍처](../architecture/overview.md) · [데이터 모델과 동기화 계약](../architecture/data-and-sync.md) · [API 명세](../specs/api.md)
+
+새 작업을 시작할 때 `git status --short --branch`와 `git log -1 --oneline`으로 현재 상태를 확인한다. 개발과 리허설에는 합성 Vault 또는 승인된 사본을 사용한다.
+
+## 로컬 실행
+
+Rust 1.89+ (`backend/Cargo.toml` MSRV, macOS 앱은 1.97+ 권장)와 `frontend/package.json`의 `engines` 조건을 충족하는 Node.js를 사용한다. 저장소 루트에서 아래 명령으로 합성 Vault와 읽기·편집 계정을 만든다. 실제 계정 파일을 설정할 때도 로그인 키는 무작위 32바이트를 소문자 16진수 64자리로 인코딩해 사용하며 Axum은 SHA-256 digest로 검증한다.
+
+```bash
+export KNOWLEDGEOS_WEB_TEST_DIR="$(mktemp -d)"
+umask 077
+python3 - <<'PY'
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import secrets
+
+test_dir = Path(os.environ["KNOWLEDGEOS_WEB_TEST_DIR"])
+vault = test_dir / "vault"
+for directory, title in (("team/notes", "공유 문서"), ("team/private", "비공개 문서")):
+    folder = vault / directory
+    folder.mkdir(parents=True)
+    (folder / "sample.md").write_text(f"# {title}\n합성검색\n", encoding="utf-8")
+
+accounts = []
+for role in ("reader", "editor"):
+    key = secrets.token_hex(32)
+    (test_dir / f"{role}.key").write_text(key, encoding="ascii")
+    accounts.append({
+        "id": role,
+        "role": role,
+        "root": "team/notes",
+        "login_token_sha256": sha256(key.encode("ascii")).hexdigest(),
+    })
+(test_dir / "accounts.json").write_text(json.dumps(accounts), encoding="utf-8")
+PY
+
+export KNOWLEDGEOS_KNOWLEDGE_ROOT="$KNOWLEDGEOS_WEB_TEST_DIR/vault"
+export KNOWLEDGEOS_STATE_ROOT="$KNOWLEDGEOS_WEB_TEST_DIR/state"
+export KNOWLEDGEOS_WEB_ACCOUNTS_FILE="$KNOWLEDGEOS_WEB_TEST_DIR/accounts.json"
+export KNOWLEDGEOS_TRUSTED_ORIGIN=http://127.0.0.1:5173
+cargo run --locked --manifest-path backend/Cargo.toml
+```
+
+다른 터미널에서 React 개발 서버를 시작하고 `http://127.0.0.1:5173`을 연다. Backend 기본 주소는 `127.0.0.1:3000`이며 변경 시 Vite의 `VITE_BACKEND_ORIGIN`을 맞춘다.
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+- 계정 이름 `reader` 또는 `editor`와 해당 `.key` 파일 값으로 로그인한다.
+- 계정 파일은 Vault 밖에 두며 `root`를 빈 문자열로 지정하면 Vault 전체 권한을 부여한다. 계정 파일 변경은 Axum 재시작 시 적용되고 기존 웹 세션은 만료된다.
+- 운영 구성에서 `KNOWLEDGEOS_TRUSTED_ORIGIN`에는 브라우저가 접근하는 HTTPS origin을 지정한다. [웹 세션 계약](../specs/api.md#웹-세션과-markdown-권한)
+- React 초안은 origin과 계정 ID별 IndexedDB에 저장된다.
+
+## macOS 데스크톱 앱
+
+저장소 루트에서 서버 없이 합성 Vault를 열 수 있다.
+
+```sh
+cargo run --locked --manifest-path apps/macos/Cargo.toml -- --demo
+```
+
+로컬 Axum에 연결하려면 [로컬 실행](#로컬-실행)의 환경 변수를 사용하고 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다. 미저장 초안은 `~/Library/Application Support/KnowledgeOS/drafts`(`KNOWLEDGEOS_MACOS_DRAFT_DIR`), 첨부 시스템 뷰어 캐시는 `~/Library/Application Support/KnowledgeOS/attachments`(`KNOWLEDGEOS_MACOS_ATTACHMENT_DIR`)에 저장된다.
+
+```sh
+cargo fmt --manifest-path apps/macos/Cargo.toml -- --check
+cargo clippy --locked --manifest-path apps/macos/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path apps/macos/Cargo.toml
+cargo build --locked --manifest-path backend/Cargo.toml
+KNOWLEDGEOS_BACKEND_BIN="$(pwd)/backend/target/debug/knowledgeos-backend" \
+  cargo test --locked --manifest-path apps/macos/Cargo.toml -- --include-ignored
+scripts/package-macos.sh
+```
+
+`scripts/package-macos.sh`는 `aarch64-apple-darwin` 릴리스 빌드와 로컬 서명을 검증한 뒤 `.app` 경로를 출력한다. [macOS UI 디자인 기준](../../apps/macos/DESIGN.md)
+
+공통 데스크톱(Windows x86_64 · Linux x86_64)의 로컬 코어 자동 기동 및 패키징은 [로드맵](../product/roadmap.md#2-공통-데스크톱과-독립형-vault)의 다음 구현 대상이다.
+
+## Galaxy Android 앱 (로컬 · Docker 빌드)
+
+`apps/galaxy/`는 `debug` 빌드에서만 로컬 개발용 HTTP(`ALLOW_CLEARTEXT_HTTP=true`, 기본 `http://10.0.2.2:3000`)를 허용하고, `release` 빌드에서는 cleartext HTTP를 전면 차단(`usesCleartextTraffic="false"`, 기본 `https://`)한다.
+
+로컬 JDK 17+ / Gradle / Android SDK 35 환경:
+
+```bash
+ANDROID_HOME="$HOME/Library/Android/sdk" gradle --no-daemon -p apps/galaxy/ink-contract verifyInkFixture
+ANDROID_HOME="$HOME/Library/Android/sdk" gradle --no-daemon -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
+```
+
+Linux 서버 등 Android Studio 없는 환경에서는 [`docker/android-builder.Dockerfile`](../../docker/android-builder.Dockerfile)로 빌드한다.
+
+```bash
+docker build -t knowledgeos-android-builder:local -f docker/android-builder.Dockerfile .
+docker run --rm \
+  -v "$(pwd):/workspace" \
+  -v knowledgeos-gradle-cache:/root/.gradle \
+  -e GRADLE_USER_HOME=/root/.gradle \
+  knowledgeos-android-builder:local \
+  bash -lc "set -euo pipefail
+    gradle --no-daemon -p /workspace/apps/galaxy/ink-contract verifyInkFixture
+    gradle --no-daemon -p /workspace/apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
+    chown -R $(id -u):$(id -g) /workspace/apps/galaxy"
+```
+
+생성된 Debug APK(`apps/galaxy/app/build/outputs/apk/debug/app-debug.apk`)는 `adb install -r`로 Galaxy Tab에 설치해 실기기 검증을 수행한다.
+
+## Docker 실행 및 운영 고려사항
+
+저장소 루트의 `compose.yaml`은 Rust backend 개발용이며, Markdown Vault는 이미지에 복사하지 않고 호스트 디렉터리를 `/data/knowledge`로 bind mount해 Source of Truth 원칙을 유지한다. 데스크톱 독립형은 Docker를 설치 조건으로 두지 않는다.
+
+- **보안 경계**: runtime image는 non-root 사용자로 실행하고 Linux capability를 모두 제거한다. root filesystem은 read-only이며 Vault bind mount와 제한된 `/tmp`만 쓰기를 허용한다.
+- **네트워크**: Rust backend는 internal network에만 두고 host port를 노출하지 않는다. 외부 노출 origin은 HTTPS(`KNOWLEDGEOS_TRUSTED_ORIGIN`)만 허용하며 개발용 평문 HTTP는 `127.0.0.1`에만 publish한다.
+- **개인 서버 운영 참고** (2026-07-23 운영 기준): 운영 Compose(`/data/docker-stacks/apps/knowledgeos/compose.yaml`)는 frontend와 backend를 분리 실행하고 TLS·외부 인증은 Nginx Proxy Manager에서 구성한다.
+  ```bash
+  docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml up --build --detach
+  curl --fail http://127.0.0.1:3030/healthz
+  curl --fail http://127.0.0.1:3030/api/health
+  docker compose -f /data/docker-stacks/apps/knowledgeos/compose.yaml down
+  ```
+
+## 코드 진입점과 검증 명령
+
+| 영역 | 주요 파일 / 경로 | 검증 내용 |
+| --- | --- | --- |
+| 백엔드 진입·상태 | [`backend/src/main.rs`](../../backend/src/main.rs), [`config.rs`](../../backend/src/config.rs), [`state.rs`](../../backend/src/state.rs), [`api/mod.rs`](../../backend/src/api/mod.rs) | Axum 라우터, 웹·Native 세션, `Arc<dyn KnowledgeObjectStorage>` 조립 |
+| Markdown · Vault | [`backend/src/infrastructure/vault.rs`](../../backend/src/infrastructure/vault.rs), [`markdown_writer.rs`](../../backend/src/infrastructure/markdown_writer.rs), [`vault_ops/`](../../backend/src/infrastructure/vault_ops/) | 경로 격리, atomic write, `links_and_attachments_contract`, `vault_ops_contract` |
+| 웹 세션 · AI | [`backend/tests/web_access_contract.rs`](../../backend/tests/web_access_contract.rs), [`ai_drafts_contract.rs`](../../backend/tests/ai_drafts_contract.rs) | 폴더 경계, 역할, origin, `409` 충돌, AI 근거 초안·채택 |
+| Object 저장 | [`backend/src/infrastructure/object_storage.rs`](../../backend/src/infrastructure/object_storage.rs), [`object_sqlite.rs`](../../backend/src/infrastructure/object_sqlite.rs), [`object_pg.rs`](../../backend/src/infrastructure/object_pg.rs), [`object_storage_contract.rs`](../../backend/tests/object_storage_contract.rs) | `SqliteObjectStorage`·`PgObjectStorage` 공통 계약, Ink 게시·멱등성·reconcile |
+| Key 수명주기 | [`backend/src/infrastructure/key_metadata_store/`](../../backend/src/infrastructure/key_metadata_store/), [`guarded_os_keyring_store.rs`](../../backend/src/infrastructure/guarded_os_keyring_store.rs) | SQLite v5 journal/audit, `CredentialBackend` 주입, macOS fail-closed, Native IPC |
+| Ink 계약 | [`backend/tests/ink_document_contract.rs`](../../backend/tests/ink_document_contract.rs), [`apps/galaxy/ink-contract/`](../../apps/galaxy/ink-contract/) | Kotlin/Rust cross-runtime Ink v1 fixture |
+| 데스크톱 앱 | [`apps/macos/src/main.rs`](../../apps/macos/src/main.rs), [`apps/macos/src/app/`](../../apps/macos/src/app/), [`api.rs`](../../apps/macos/src/api.rs), [`drafts.rs`](../../apps/macos/src/drafts.rs), [`attachments.rs`](../../apps/macos/src/attachments.rs) | egui UI, 로컬 초안·첨부 캐시, 라이브 Axum 통합 테스트 |
+| Galaxy 앱 | [`apps/galaxy/app/`](../../apps/galaxy/app/) | Jetpack Ink 1.0.0 캡처, 원자 저장, 멱등 게시, debug/release cleartext 정책 |
+| React PWA | [`frontend/src/react/`](../../frontend/src/react/), [`frontend/src/services/`](../../frontend/src/services/) | 순수 React/TS 작업공간, IndexedDB 초안, Ink/AI 패널, PWA 빌드 |
+
+### 전체 검증 명령
+
+```bash
+# Backend
+cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+cargo clippy --locked --manifest-path backend/Cargo.toml --lib --bins -- -D warnings
+cargo test --locked --manifest-path backend/Cargo.toml
+cargo audit --file backend/Cargo.lock
+
+# macOS Desktop
+cargo fmt --manifest-path apps/macos/Cargo.toml -- --check
+cargo clippy --locked --manifest-path apps/macos/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path apps/macos/Cargo.toml
+cargo audit --file apps/macos/Cargo.lock
+
+# Frontend (React PWA)
+npm --prefix frontend run validate
+npm --prefix frontend audit
+```
+
+## 작업 인계 기록 규칙
+
+작업을 마칠 때는 완료 범위, 기준 커밋, 변경 파일, 합성 fixture 또는 실기기 환경, 실행 명령과 결과, 남은 확인 사항을 기록한다. [TODO](../../TODO.md)의 항목은 해당 완료 기준을 실제로 검증한 뒤 체크한다. 내장 MCP 작업 범위와 완료 기준은 [API 명세](../specs/api.md#내장-mcp-계획)를 따른다.

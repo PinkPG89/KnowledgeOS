@@ -1,17 +1,17 @@
 # KnowledgeOS TODO
 
-제품은 **Local-first 및 공통 macOS·Windows·Linux 데스크톱** 방향으로 확장한다. 현재 실행 기준과 작업 진입점은 [개발 인수인계](docs/development-handoff.md), 설계는 [아키텍처](docs/architecture.md)와 [동기화 계약](docs/data-model.md), 단계별 완료 조건은 [로드맵](docs/roadmap.md)을 따른다. 체크는 소스 구현 및 해당 검증을 실제 확인한 항목에만 적용한다.
+제품은 **Local-first 및 공통 macOS·Windows·Linux 데스크톱** 방향으로 확장한다. 현재 실행 기준과 작업 진입점은 [개발 가이드](docs/guides/development.md), 설계는 [아키텍처](docs/architecture/overview.md)와 [데이터·동기화 계약](docs/architecture/data-and-sync.md), 단계별 완료 조건은 [로드맵](docs/product/roadmap.md)을 따른다. 체크는 소스 구현 및 해당 검증을 실제 확인한 항목에만 적용한다.
 
 ## 1. 기존 구현·검증
 
-- [x] **서버 후보와 스택 결정.** Librarium 동시 저장 부적합, SilverBullet 3.0.1 격리 검증 및 로컬 HTTPS 검증 후 단일 Rust/Axum·PostgreSQL·React를 제품으로 결정했다. 구체 실행 기록은 [호스팅 조사 이력](docs/hosting-redesign.md)에 보존했다.
-- [x] **웹 Markdown.** 합성 Vault Chromium에서 한글 파일 생성·편집·저장·재열람·검색, 외부 수정의 `409` 충돌, 권한 차단·계정별 IndexedDB 복구와 Vue→React PWA 업데이트를 확인했다. [개발 안내](docs/development.md#로컬-실행)
-- [x] **Mac Markdown 앱.** Mac mini arm64에서 폴더 탐색·한글 검색·편집·저장·재열람·권한·`409`·재실행 초안 복구, 1160pt/700pt UI 및 릴리스 `.app` 패키징을 검증했다. 합성 Obsidian Vault의 노트·PNG·PDF·Canvas·Bases 등 파일 8개 복제 원문도 대조했다. [Mac 검증](docs/development.md#macos-데스크톱-앱) · [전환 리허설](docs/obsidian-vault-migration-plan.md)
-- [x] **Mac 링크·첨부·Vault 정리 구현.** 상대 링크·wikilink·앵커·동명 선택·백링크·PNG/PDF, 폴더 생성·이동 및 링크 갱신·휴지통 복원의 서버 API와 앱 연결을 Linux에서 구현·자동 검증했다.
+- [x] **서버 후보와 스택 결정.** Librarium 동시 저장 부적합, SilverBullet 3.0.1 격리 검증 및 로컬 HTTPS 검증 후 단일 Rust/Axum·PostgreSQL·React를 제품으로 결정했다. 결정 근거는 [ADR-011](docs/architecture/decisions.md#adr-011-단일-axum-백엔드와-postgresql을-사용한다)에 보존했다.
+- [x] **웹 Markdown.** 합성 Vault Chromium에서 한글 파일 생성·편집·저장·재열람·검색, 외부 수정의 `409` 충돌, 권한 차단·계정별 IndexedDB 복구와 순수 React PWA 전환(Vue 제거)을 확인했다. [개발 가이드](docs/guides/development.md#로컬-실행)
+- [x] **Mac Markdown 앱.** Mac mini arm64에서 폴더 탐색·한글 검색·편집·저장·재열람·권한·`409`·재실행 초안 복구, 1160pt/700pt UI 및 릴리스 `.app` 패키징을 검증했다. 합성 Obsidian Vault의 노트·PNG·PDF·Canvas·Bases 등 파일 8개 복제 원문도 대조했다. [Mac 검증](docs/guides/development.md#macos-데스크톱-앱) · [전환 리허설](docs/guides/obsidian-migration.md)
+- [x] **Mac 링크·첨부·Vault 정리 구현.** 상대 링크·wikilink·앵커·동명 선택·백링크·PNG/PDF, 폴더 생성·이동 및 링크 갱신·휴지통 복원의 서버 API와 앱 연결을 구현·자동 검증했다.
 - [ ] **Mac 실기기 회귀.** 링크·동명 선택·첨부·폴더 정리·휴지통 복원을 Mac mini에서 실행하고 arm64 `.app`을 패키징한다.
-- [x] **PostgreSQL Object API와 AI.** 격리 `postgres:18.7-alpine` 및 Axum에서 Ink 최초 게시·멱등 재전송·권한·원본과 DB 격리 복구 및 React 열람, 권한 기반 AI 근거 초안·채택·재검색을 검증했다. [Object 계약](docs/object-storage-contract.md)
-- [x] **Galaxy 필기 구현.** Kotlin/Rust I00 fixture, Jetpack Ink 1.0.0 단일 페이지 필기·지우개·Undo/Redo·오프라인 원자 저장·복원과 사용자 실행형 Ink 게시·동일 키 재전송을 Linux Docker 단위 테스트 및 Debug APK로 검증했다. [Galaxy 빌드](docs/development.md#galaxy-android-앱-docker-빌드)
-- [ ] **Galaxy 실기기.** S펜 반응·팜 리젝션, 비행기 모드 및 강제 종료 뒤 획 복원, 현재 게시 API와 서버/React 원본 재열람을 확인한다. [품질 기준](docs/product-redesign.md#삼성-노트-대체-완료-기준)
+- [x] **PostgreSQL Object API와 AI.** 격리 `postgres:18.7-alpine` 및 Axum에서 Ink 최초 게시·멱등 재전송·권한·원본과 DB 격리 복구 및 React 열람, 권한 기반 AI 근거 초안·채택·재검색을 검증했다. [Object 저장 계약](docs/specs/object-storage.md)
+- [x] **Galaxy 필기 구현.** Kotlin/Rust I00 fixture, Jetpack Ink 1.0.0 단일 페이지 필기·지우개·Undo/Redo·오프라인 원자 저장·복원, debug/release cleartext 분리와 사용자 실행형 Ink 게시·동일 키 재전송을 단위 테스트 및 APK로 검증했다. [Galaxy 빌드](docs/guides/development.md#galaxy-android-앱-로컬--docker-빌드)
+- [ ] **Galaxy 실기기.** S펜 반응·팜 리젝션, 비행기 모드 및 강제 종료 뒤 획 복원, 현재 게시 API와 서버/React 원본 재열람을 확인한다. [품질 기준](docs/product/vision.md#삼성-노트-대체-완료-기준)
 
 ## 2. Local-first 공통 데스크톱
 
@@ -19,7 +19,7 @@
 - [ ] **공통 데스크톱 이식.** 기존 `apps/macos`의 UI/API/저장 로직을 공통 구성으로 정리하고 OS별 사용자 경로, 파일명·viewer·ACL·IPC 및 단축키·한글 입력을 검증한다.
 - [ ] **독립형 앱 실행.** 같은 Rust/Axum 실행 파일을 패키지에 포함하고 중앙 서버 계정 없이 로컬 Vault 생성/선택·인증·재시작·검색·노트/첨부 저장을 검증한다. local-only 모드와 동기화 등록을 구분한다.
 - [ ] **Windows·Linux·macOS 패키징.** Windows x86_64, Linux x86_64, macOS arm64에서 실제 GUI·독립형 동작·패키지 설치 및 회귀를 검증한다.
-- [ ] **로컬 Object 어댑터.** `PgObjectStorage` 결합을 필요한 만큼 분리해 SQLite 영속 state와 기존 BlobStore/ObjectStore로 네트워크/원격 DB 없이 Object 열람·저장·수정을 검증한다.
+- [ ] **로컬 Object 어댑터.** `KnowledgeObjectStorage` trait 및 `SqliteObjectStorage` 어댑터를 로컬 독립형 실행 경로에 연결해 네트워크/원격 DB 없이 Object 열람·저장·수정을 검증한다.
 
 ## 3. Portable Vault 동기화
 
@@ -27,7 +27,7 @@
 - [ ] **Snapshot·operation 계약.** 기기 등록·권한, 원본 전송, snapshot/cursor, base 조건 기반의 멱등 변경 교환을 합성 Vault에서 구현·검증한다. 현재 REST·AI·외부 변경의 journal 수집과 복구를 연결한다.
 - [ ] **두 데스크톱 오프라인 동기화.** 서로 다른 기기로 Vault를 내려받고 단절 상태에서 생성·편집·재실행 후 연결을 복구한다. 충돌·디스크/응답 장애에서 pending 편집 및 서버 revision이 보존되는지 확인한다.
 - [ ] **이동·삭제·첨부와 복원.** 링크 묶음, 경로 충돌, stale delete/update, tombstone, 권한 철회, 서버/기기 격리 복원 및 오래된 cursor 재처리를 검증한다.
-- [ ] **Object 양방향 변경.** 기존 Ink 최초 게시와 별도로 revision 기반 수정·다운로드·충돌 처리 및 immutable blob 무결성을 검증한다. [교차 검증 기준](docs/roadmap.md#교차-검증-표)
+- [ ] **Object 양방향 변경.** 기존 Ink 최초 게시와 별도로 revision 기반 수정·다운로드·충돌 처리 및 immutable blob 무결성을 검증한다. [교차 검증 기준](docs/product/roadmap.md#교차-검증-표)
 
 ## 4. Galaxy 및 PWA 오프라인 확장
 
@@ -35,10 +35,10 @@
 - [ ] **PWA 오프라인 자료.** 계정·Vault별 선택 자료 저장, 로컬 편집·검색, IndexedDB 보존/공간 부족/로그아웃 격리를 검증하고 공통 동기화 계약에 연결한다.
 - [ ] **교차 기기 검증.** Galaxy·Mac·Windows·웹에서 같은 노트 ID, 확정 revision과 원본 hash를 확인한다.
 - [ ] **일상 필기와 PDF 주석.** 여러 페이지, 지우개·올가미·실행 취소, PDF 원본과 주석 보존 및 공유용 PDF 내보내기를 검증한다.
-- [ ] **기존 노트 이전과 검색.** 삼성 노트에서 내보낸 PDF 및 SDOCX 샘플의 복원 범위를 확인하고 한국어 필기 검색·텍스트 변환을 검증한다. [삼성 노트 대체 기준](docs/product-redesign.md#삼성-노트-대체-완료-기준)
+- [ ] **기존 노트 이전과 검색.** 삼성 노트에서 내보낸 PDF 및 SDOCX 샘플의 복원 범위를 확인하고 한국어 필기 검색·텍스트 변환을 검증한다. [삼성 노트 대체 기준](docs/product/vision.md#삼성-노트-대체-완료-기준)
 
 ## 5. 운영 전환 및 AI 후속
 
-- [ ] **Vault 사본 전환 리허설.** Ubuntu에 호스팅한 사본을 Mac에서 HTTPS로 열어 대표 작업 및 원본 복귀를 확인한다. Windows 파일명 호환성·기기 동기화 및 중앙/로컬 백업 복원을 확인한 뒤 운영 전환을 별도 결정한다. [Obsidian 대체 기준](docs/obsidian-vault-migration-plan.md#obsidian-대체-완료-기준)
-- [ ] **내장 MCP 읽기 연동.** 대상 클라이언트의 연결 방식과 인증을 확정하고 합성 Portable Vault에서 권한이 제한된 검색·문서 조회를 검증한다. [내장 MCP 인수인계](docs/development-handoff.md#내장-mcp)
-- [ ] **Secure Vault 기기 복제.** 로컬 key lifecycle, 키 공유·회수·분실 복구 및 보호된 원본 접근 계약을 확보한 후 확장한다. [Secure RAG](docs/secure-rag-architecture-decision.md)
+- [ ] **Vault 사본 전환 리허설.** Ubuntu에 호스팅한 사본을 Mac에서 HTTPS로 열어 대표 작업 및 원본 복귀를 확인한다. Windows 파일명 호환성·기기 동기화 및 중앙/로컬 백업 복원을 확인한 뒤 운영 전환을 별도 결정한다. [Obsidian 대체 기준](docs/guides/obsidian-migration.md#obsidian-대체-완료-기준)
+- [ ] **내장 MCP 읽기 연동.** 대상 클라이언트의 연결 방식과 인증을 확정하고 합성 Portable Vault에서 권한이 제한된 검색·문서 조회를 검증한다. [내장 MCP 계획](docs/specs/api.md#내장-mcp-계획)
+- [ ] **Secure Vault 기기 복제.** 로컬 key lifecycle, 키 공유·회수·분실 복구 및 보호된 원본 접근 계약을 확보한 후 확장한다. [Secure RAG](docs/specs/secure-rag.md)

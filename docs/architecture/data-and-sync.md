@@ -1,8 +1,8 @@
 # 데이터 모델과 Local-first 동기화 계약
 
 - 상태: Markdown·Object 기존 계약 + Local-first 확장 설계 (미구현)
-- 갱신: 2026-12-18
-- 기준: [아키텍처](architecture.md), [Object 저장 계약](object-storage-contract.md), [API](api.md)
+- 갱신: 2026-12-19
+- 기준: [아키텍처](overview.md), [Object 저장 계약](../specs/object-storage.md), [API 명세](../specs/api.md)
 
 ## 원본과 영속 상태
 
@@ -31,7 +31,7 @@ tags:
 본문과 [[연결된 노트]], [상대 링크](./다른 노트.md)를 보존한다.
 ```
 
-문서 제목·태그는 원문에서 읽고, 이동 시 원문의 상대 링크와 wiki link는 기존 Vault 정리 기능으로 갱신한다. 동명 wiki link는 후보를 보여주고 선택한다. [경로 정책](path-policy.md)과 [Vault 정책](vault-policy.md)을 모든 복제·가져오기·이동 작업에 적용한다.
+문서 제목·태그는 원문에서 읽고, 이동 시 원문의 상대 링크와 wiki link는 기존 Vault 정리 기능으로 갱신한다. 동명 wiki link는 후보를 보여주고 선택한다. [Vault·경로·백업 정책](../specs/vault-and-backup-policy.md)을 모든 복제·가져오기·이동 작업에 적용한다.
 
 ## 기기와 동기화 식별자
 
@@ -86,7 +86,7 @@ sequenceDiagram
 
 ## HTTPS 동기화 프로토콜
 
-아래는 설계할 API의 역할이며 현재 제공되는 endpoint는 [API 문서](api.md)에서 확인한다. JSON envelope는 버전, 인증 scope, operation ID 및 revision을 포함하고 원본 바이트는 크기 제한과 SHA-256 검증을 적용한다. 작은 Markdown은 원문 UTF-8을 전달하고, blob·첨부는 별도의 제한된 전송과 참조를 사용한다.
+아래는 설계할 API의 역할이며 현재 제공되는 endpoint는 [API 명세](../specs/api.md)에서 확인한다. JSON envelope는 버전, 인증 scope, operation ID 및 revision을 포함하고 원본 바이트는 크기 제한과 SHA-256 검증을 적용한다. 작은 Markdown은 원문 UTF-8을 전달하고, blob·첨부는 별도의 제한된 전송과 참조를 사용한다.
 
 | 경로 후보 | 역할 및 제한 |
 | --- | --- |
@@ -145,6 +145,6 @@ sequenceDiagram
 
 원본 파일의 백업과 기기 간 변경 복제는 서로 다른 목적을 가진다. 중앙 백업은 같은 복구 지점의 Vault/첨부/Object 원본과 PostgreSQL의 권한·identity·revision·receipt·변경 로그·tombstone을 포함한다. 로컬 백업은 아직 서버가 확인하지 않은 원본·outbox·journal·conflict 및 SQLite 상태를 추가로 보존한다. 검색 DB는 재생성할 수 있다.
 
-서버 복원 이후 기존 기기가 stale cursor나 이미 송신한 operation을 가져올 수 있으므로, 서버 변경 로그의 세대 또는 복구 지점을 확인하고 필요 시 재스냅샷 및 pending 검토를 요구한다. 로컬만 존재하는 작업을 덮어써서는 안 된다. [백업 정책](git-backup.md) · [Object 복구 계약](object-storage-contract.md)
+서버 복원 이후 기존 기기가 stale cursor나 이미 송신한 operation을 가져올 수 있으므로, 서버 변경 로그의 세대 또는 복구 지점을 확인하고 필요 시 재스냅샷 및 pending 검토를 요구한다. 로컬만 존재하는 작업을 덮어써서는 안 된다. [백업 정책](../specs/vault-and-backup-policy.md#git-버전-관리와-백업-정책) · [Object 복구 계약](../specs/object-storage.md#공통-백업--복구-지점)
 
-검증할 장애 시나리오와 플랫폼별 구현 순서는 [로드맵](roadmap.md) 및 [TODO](../TODO.md)에 둔다.
+검증할 장애 시나리오와 플랫폼별 구현 순서는 [로드맵](../product/roadmap.md) 및 [TODO](../../TODO.md)에 둔다.
