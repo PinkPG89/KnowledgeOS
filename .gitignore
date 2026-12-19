@@ -2,7 +2,7 @@
 .cargo-home/
 .rustup-home/
 backend/target/
-apps/macos/target/
+apps/desktop/target/
 apps/galaxy/.gradle/
 apps/galaxy/.kotlin/
 apps/galaxy/build/

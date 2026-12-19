@@ -16,7 +16,7 @@
 
 ## 2. 공통 데스크톱과 독립형 Vault
 
-- 현 Rust·egui 데스크톱을 공통 구조로 정리한다. 기존 `apps/macos`에 있는 UI와 API, draft, attachment 로직을 재사용한다.
+- 공통 Rust·egui 데스크톱(`apps/desktop`)을 기반으로 macOS·Windows·Linux 패키징과 실기기 회귀를 확장한다.
 - macOS·Windows·Linux의 데이터 경로, viewer, 사용자 범위 IPC, 자격증명과 파일 접근을 검증한다. 로컬 Axum 프로세스 시작·종료·복구와 single writer를 앱에 연결한다.
 - 사용자가 로컬 Vault를 선택하고 중앙 서버 계정 없이 초기화·로그인·Markdown 생성/편집/검색/링크/첨부/이동/삭제/복원을 수행한다. 독립형 상태와 동기화 등록 상태를 구분한다.
 - Windows x86_64와 Linux x86_64 패키징, macOS arm64 회귀, 한글 IME·한글/공백 경로·단축키·화면 배율을 실기기에서 확인한다.

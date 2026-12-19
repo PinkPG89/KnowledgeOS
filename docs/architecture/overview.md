@@ -46,8 +46,7 @@ Rust backend는 하나의 코드베이스에서 동일한 domain·application �
 | 영역 | 구현 상태 | Local-first 확장 |
 | --- | --- | --- |
 | Rust/Axum | Markdown CRUD·Tree·Search·링크·첨부·Vault 정리, SQLite FTS5 및 웹 계정 권한 | 같은 API·파일 규칙을 로컬 Vault와 서버 연동 Vault에서 사용 |
-| macOS | `apps/macos`의 모듈화된 egui UI(`app/`), API 클라이언트, 로컬 초안·첨부 캐시. 루프백 HTTP Axum 연결 | 앱이 로컬 코어를 관리하고 실제 로컬 Vault를 연다. 공통 데스크톱으로 확장 |
-| Windows·Linux | egui 사용으로 이식 가능한 구성. Linux x86_64 자동화 테스트 검증 | Windows x86_64 및 Linux x86_64 앱 빌드·패키징·실기기 검증 |
+| 데스크톱 (macOS·Windows·Linux) | `apps/desktop`의 공통 Rust·egui UI(`app/`), `platform.rs`(OS별 데이터 경로·첨부 뷰어·파일명 안전화·한글 폴백 글꼴·단축키), 로컬 초안·첨부 캐시, 루프백 HTTP Axum 연결 | 앱이 로컬 코어를 내장 기동하고 실제 로컬 Vault를 여는 독립형 실행 확장 |
 | Galaxy | 한 장 Ink 필기, 원자 저장·복원, 사용자 실행형 멱등 게시, debug/release cleartext 분리 및 APK 빌드 | 여러 노트와 오프라인 변경 기록, 양방향 동기화 및 재시도 |
 | React | 순수 React/TypeScript PWA(Vue 제거 완료), 파일·Object·AI API, 계정별 IndexedDB 초안 | 사용자가 오프라인 보관한 자료의 로컬 열람·편집·검색 및 동기화 |
 | Object | `KnowledgeObjectStorage` trait 아래 `CatalogObjectStorage`로 `PgObjectStorage`와 `SqliteObjectStorage` 구현, Ink 최초 게시·조회·재전송·reconcile | 로컬 데스크톱 연결 및 기존 Object의 revision 기반 갱신 |
@@ -68,7 +67,7 @@ Rust backend는 하나의 코드베이스에서 동일한 domain·application �
 
 ## 데스크톱 공통 구조
 
-현재 `apps/macos`의 egui UI와 API·문서 편집·초안 로직을 공통 데스크톱 앱으로 발전시킨다. eframe은 Windows, macOS, Linux의 native 실행을 지원한다. [eframe 공식 문서](https://github.com/emilk/egui/blob/main/crates/eframe/README.md)
+공통 데스크톱 앱(`apps/desktop`)은 eframe/egui 기반으로 macOS, Windows, Linux의 native 실행을 지원한다. [eframe 공식 문서](https://github.com/emilk/egui/blob/main/crates/eframe/README.md)
 
 - 앱이 동일 backend 실행 파일을 자식 프로세스로 시작하고 readiness, 단일 Vault writer, 종료·재시작 및 버전 호환을 관리한다. 설치 패키지에 코어를 포함해 별도 수동 서버 설치 없이 로컬 기능을 쓸 수 있게 한다.
 - 로컬 Axum은 loopback에만 바인딩하고 시작 시 OS가 할당한 포트를 사용할 수 있게 한다. OS 사용자에게 한정한 IPC 또는 보호된 부모-자식 핸드오프로 임시 로컬 인증을 전달하고 모든 파일 API에서 기존 경로·권한 검사와 저장 충돌 정책을 적용한다. 실제 bound port와 trusted Origin을 일치시키고 인증이 없는 로컬 HTTP 요청이나 다른 OS 사용자의 인증 교환을 거부한다.
@@ -90,7 +89,7 @@ KnowledgeOS는 앱 코드, Portable Markdown 원본, 서버 상태를 분리한�
 ```text
 KnowledgeOS/
 ├── apps/
-│   ├── macos/       # Rust/egui 데스크톱 (공통 데스크톱 기반, src/app/ 모듈 분리)
+│   ├── desktop/     # 공통 Rust/egui 데스크톱 (macOS · Windows · Linux, src/app/ · platform.rs)
 │   └── galaxy/      # Kotlin/Compose/Jetpack Ink Android 앱 및 ink-contract
 ├── backend/         # Rust/Axum 코어, 도메인 정책, 저장소 어댑터
 ├── compose.yaml     # 로컬 backend 개발 컨테이너
@@ -101,7 +100,7 @@ KnowledgeOS/
 └── scripts/         # 패키징·마이그레이션 등 운영 스크립트
 ```
 
-운영 환경에서는 `knowledge/`를 별도 volume으로 마운트해 앱 배포와 사용자 데이터 백업 주기를 분리한다. `apps/macos/`는 검증된 플랫폼 중립 코드와 OS별 패키징으로 정리한 뒤 필요 시 `apps/desktop/`으로 이동한다.
+운영 환경에서는 `knowledge/`를 별도 volume으로 마운트해 앱 배포와 사용자 데이터 백업 주기를 분리한다.
 
 ### Backend 모듈
 

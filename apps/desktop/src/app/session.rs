@@ -130,7 +130,7 @@ impl DocumentSession {
         if conflict {
             self.save_state = SaveState::Conflict;
             self.save_error = Some(
-                "Mac 초안의 기준 hash와 서버 문서가 다릅니다. 자동으로 덮어쓰지 않습니다.".into(),
+                "로컬 초안의 기준 hash와 서버 문서가 다릅니다. 자동으로 덮어쓰지 않습니다.".into(),
             );
         } else if self.is_dirty() {
             self.save_state = SaveState::Dirty;

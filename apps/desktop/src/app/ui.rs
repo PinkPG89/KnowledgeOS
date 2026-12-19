@@ -304,7 +304,10 @@ impl Workspace {
                         && self.search.is_none()
                         && ui
                             .add_enabled(!busy, Button::new("+ 새 노트"))
-                            .on_hover_text("새 Markdown 문서 만들기 (⌘N)")
+                            .on_hover_text(format!(
+                                "새 Markdown 문서 만들기 ({})",
+                                crate::platform::shortcut_label("N")
+                            ))
                             .clicked()
                     {
                         self.creating_note = !self.creating_note;
@@ -599,7 +602,7 @@ impl Workspace {
         banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
             ui.label(
                 RichText::new(format!(
-                    "보관된 Mac 초안 · {}건",
+                    "보관된 로컬 초안 · {}건",
                     self.saved_draft_paths.len()
                 ))
                 .size(12.0)
@@ -685,9 +688,9 @@ impl Workspace {
                         if can_edit {
                             let can_save = session.can_save(can_edit, busy, ime_composing);
                             let save_label = if session.save_state == SaveState::Saving {
-                                "저장 중…"
+                                "저장 중…".to_owned()
                             } else {
-                                "저장 (⌘S)"
+                                format!("저장 ({})", crate::platform::shortcut_label("S"))
                             };
                             if ui.add_enabled(can_save, Button::new(save_label)).clicked() {
                                 should_save = true;
@@ -774,9 +777,9 @@ impl Workspace {
                         } else {
                             let backup_text = match session.backup_state {
                                 DraftBackupState::Idle => None,
-                                DraftBackupState::Pending => Some("· Mac 초안 저장 대기"),
-                                DraftBackupState::Saved => Some("· Mac 초안 보관됨"),
-                                DraftBackupState::Error => Some("· Mac 초안 저장 실패"),
+                                DraftBackupState::Pending => Some("· 로컬 초안 저장 대기"),
+                                DraftBackupState::Saved => Some("· 로컬 초안 보관됨"),
+                                DraftBackupState::Error => Some("· 로컬 초안 저장 실패"),
                             };
                             if let Some(backup_text) = backup_text {
                                 ui.label(RichText::new(backup_text).size(12.5).color(MUTED));
@@ -860,9 +863,9 @@ impl Workspace {
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(if conflict {
-                                "서버 변경과 충돌하는 Mac 초안이 있습니다."
+                                "서버 변경과 충돌하는 로컬 초안이 있습니다."
                             } else {
-                                "저장하지 않은 Mac 초안이 있습니다."
+                                "저장하지 않은 로컬 초안이 있습니다."
                             })
                             .strong()
                             .color(if conflict { ERROR } else { WARNING }),
@@ -902,7 +905,7 @@ impl Workspace {
                         );
                         ui.label(
                             RichText::new(
-                                "현재 초안은 화면과 Mac 저장소에 보존됩니다. 자동으로 덮어쓰지 않습니다.",
+                                "현재 초안은 화면과 로컬 저장소에 보존됩니다. 자동으로 덮어쓰지 않습니다.",
                             )
                             .size(13.0)
                             .color(TEXT),

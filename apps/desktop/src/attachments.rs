@@ -2,16 +2,14 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-use crate::{api::AttachmentData, drafts::sha256_hex};
+use crate::{api::AttachmentData, drafts::sha256_hex, platform};
 
-const ATTACHMENT_DIR_ENV: &str = "KNOWLEDGEOS_MACOS_ATTACHMENT_DIR";
 const MAX_DECODED_IMAGE_PIXELS: u64 = 16_777_216;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -23,19 +21,7 @@ pub(crate) struct AttachmentCache {
 
 impl AttachmentCache {
     pub fn default_location() -> Option<Self> {
-        if let Some(dir) = std::env::var_os(ATTACHMENT_DIR_ENV)
-            && !dir.is_empty()
-        {
-            return Some(Self::in_dir(PathBuf::from(dir)));
-        }
-        let home = std::env::var_os("HOME")?;
-        Some(Self::in_dir(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("KnowledgeOS")
-                .join("attachments"),
-        ))
+        platform::default_attachment_dir().map(Self::in_dir)
     }
 
     pub fn in_dir(root: PathBuf) -> Self {
@@ -63,7 +49,7 @@ impl AttachmentCache {
         let bucket = self.root.join(sha256_hex(&key));
         ensure_private_dir(&bucket)?;
 
-        let file_name = safe_file_name(&attachment.path);
+        let file_name = platform::safe_attachment_file_name(&attachment.path);
         let target = bucket.join(file_name);
         if target.is_file() && fs::read(&target).is_ok_and(|existing| existing == attachment.bytes)
         {
@@ -92,22 +78,7 @@ impl AttachmentCache {
 }
 
 pub(crate) fn open_with_system_viewer(path: &Path) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(path).spawn().map(|_| ())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open").arg(path).spawn().map(|_| ())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "system viewer launch is not supported on this platform",
-        ))
-    }
+    platform::open_with_system_viewer(path)
 }
 
 pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
@@ -119,20 +90,6 @@ pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
     let rgba = image.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some((size, rgba.into_raw()))
-}
-
-fn safe_file_name(path: &str) -> &str {
-    let candidate = path.rsplit('/').next().unwrap_or("attachment");
-    if candidate.is_empty()
-        || candidate == "."
-        || candidate == ".."
-        || candidate.starts_with('.')
-        || candidate.contains(['/', '\\', '\0'])
-    {
-        "attachment"
-    } else {
-        candidate
-    }
 }
 
 fn ensure_private_dir(path: &Path) -> io::Result<()> {

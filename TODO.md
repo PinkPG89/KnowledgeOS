@@ -6,7 +6,7 @@
 
 - [x] **서버 후보와 스택 결정.** Librarium 동시 저장 부적합, SilverBullet 3.0.1 격리 검증 및 로컬 HTTPS 검증 후 단일 Rust/Axum·PostgreSQL·React를 제품으로 결정했다. 결정 근거는 [ADR-011](docs/architecture/decisions.md#adr-011-단일-axum-백엔드와-postgresql을-사용한다)에 보존했다.
 - [x] **웹 Markdown.** 합성 Vault Chromium에서 한글 파일 생성·편집·저장·재열람·검색, 외부 수정의 `409` 충돌, 권한 차단·계정별 IndexedDB 복구와 순수 React PWA 전환(Vue 제거)을 확인했다. [개발 가이드](docs/guides/development.md#로컬-실행)
-- [x] **Mac Markdown 앱.** Mac mini arm64에서 폴더 탐색·한글 검색·편집·저장·재열람·권한·`409`·재실행 초안 복구, 1160pt/700pt UI 및 릴리스 `.app` 패키징을 검증했다. 합성 Obsidian Vault의 노트·PNG·PDF·Canvas·Bases 등 파일 8개 복제 원문도 대조했다. [Mac 검증](docs/guides/development.md#macos-데스크톱-앱) · [전환 리허설](docs/guides/obsidian-migration.md)
+- [x] **Mac Markdown 앱.** Mac mini arm64에서 폴더 탐색·한글 검색·편집·저장·재열람·권한·`409`·재실행 초안 복구, 1160pt/700pt UI 및 릴리스 `.app` 패키징을 검증했다. 합성 Obsidian Vault의 노트·PNG·PDF·Canvas·Bases 등 파일 8개 복제 원문도 대조했다. [데스크톱 검증](docs/guides/development.md#데스크톱-앱-macos--windows--linux) · [전환 리허설](docs/guides/obsidian-migration.md)
 - [x] **Mac 링크·첨부·Vault 정리 구현.** 상대 링크·wikilink·앵커·동명 선택·백링크·PNG/PDF, 폴더 생성·이동 및 링크 갱신·휴지통 복원의 서버 API와 앱 연결을 구현·자동 검증했다.
 - [ ] **Mac 실기기 회귀.** 링크·동명 선택·첨부·폴더 정리·휴지통 복원을 Mac mini에서 실행하고 arm64 `.app`을 패키징한다.
 - [x] **PostgreSQL Object API와 AI.** 격리 `postgres:18.7-alpine` 및 Axum에서 Ink 최초 게시·멱등 재전송·권한·원본과 DB 격리 복구 및 React 열람, 권한 기반 AI 근거 초안·채택·재검색을 검증했다. [Object 저장 계약](docs/specs/object-storage.md)
@@ -16,7 +16,7 @@
 ## 2. Local-first 공통 데스크톱
 
 - [x] **통합 설계 문서.** Windows·Linux 지원, 로컬 Axum과 SQLite, 서버 PostgreSQL, 파일/DB journal과 동기화 계약 및 검증 순서를 정리했다.
-- [ ] **공통 데스크톱 이식.** 기존 `apps/macos`의 UI/API/저장 로직을 공통 구성으로 정리하고 OS별 사용자 경로, 파일명·viewer·ACL·IPC 및 단축키·한글 입력을 검증한다.
+- [ ] **공통 데스크톱 이식 및 실기기 검증.** `apps/desktop` 공통 크레이트(OS별 사용자 경로, Windows 안전 파일명·시스템 뷰어·한글 폴백 글꼴·단축키, `scripts/package-windows.ps1`, 백엔드 NTFS reparse point 차단)를 구현·교차 타깃 검증했다. Windows·Linux 실기기 GUI, OS ACL·named pipe IPC 및 한글 IME 입력 검증이 남아 있다.
 - [ ] **독립형 앱 실행.** 같은 Rust/Axum 실행 파일을 패키지에 포함하고 중앙 서버 계정 없이 로컬 Vault 생성/선택·인증·재시작·검색·노트/첨부 저장을 검증한다. local-only 모드와 동기화 등록을 구분한다.
 - [ ] **Windows·Linux·macOS 패키징.** Windows x86_64, Linux x86_64, macOS arm64에서 실제 GUI·독립형 동작·패키지 설치 및 회귀를 검증한다.
 - [ ] **로컬 Object 어댑터.** `KnowledgeObjectStorage` trait 및 `SqliteObjectStorage` 어댑터를 로컬 독립형 실행 경로에 연결해 네트워크/원격 DB 없이 Object 열람·저장·수정을 검증한다.

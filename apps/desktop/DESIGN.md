@@ -1,6 +1,6 @@
-# KnowledgeOS macOS UI
+# KnowledgeOS 데스크톱 UI (macOS · Windows · Linux)
 
-현재 macOS UI와 UX 기준을 기록한다. 이 화면을 공통 데스크톱으로 확장할 때의 로컬 실행·저장 및 연결 조건은 [아키텍처](../../docs/architecture/overview.md#데스크톱-공통-구조)를 따른다.
+현재 공통 데스크톱(`apps/desktop`) UI와 UX 기준을 기록한다. 로컬 실행·저장 및 연결 조건은 [아키텍처](../../docs/architecture/overview.md#데스크톱-공통-구조)를 따른다.
 
 Local-first 확장에서는 기존의 초안·저장·충돌 상태에 서버 전송 대기/동기화/권한 오류를 추가한다. 연결이 없어도 로컬 Vault의 폴더·검색·열람·저장 동작을 유지하고 미전송 내용을 재실행 후 다시 사용할 수 있어야 한다.
 

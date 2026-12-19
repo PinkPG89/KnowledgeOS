@@ -17,6 +17,26 @@ use crate::{
     workspace::{Job, Reply},
 };
 
+fn resolve_backend_bin() -> PathBuf {
+    if let Ok(path) = std::env::var("KNOWLEDGEOS_BACKEND_BIN")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    let default_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../backend/target/debug")
+        .join(format!(
+            "knowledgeos-backend{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+    assert!(
+        default_bin.is_file(),
+        "set KNOWLEDGEOS_BACKEND_BIN or build backend first (expected {})",
+        default_bin.display()
+    );
+    default_bin
+}
+
 struct BackendServer {
     child: Child,
     root: PathBuf,
@@ -28,11 +48,10 @@ struct BackendServer {
 
 impl BackendServer {
     fn start() -> Self {
-        let bin = std::env::var("KNOWLEDGEOS_BACKEND_BIN")
-            .expect("set KNOWLEDGEOS_BACKEND_BIN to the compiled knowledgeos-backend binary");
+        let bin = resolve_backend_bin();
         let seq = SERVER_SEQ.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "knowledgeos-macos-axum-live-{}-{seq}",
+            "knowledgeos-desktop-axum-live-{}-{seq}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);

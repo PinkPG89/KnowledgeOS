@@ -59,29 +59,51 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
 - 운영 구성에서 `KNOWLEDGEOS_TRUSTED_ORIGIN`에는 브라우저가 접근하는 HTTPS origin을 지정한다. [웹 세션 계약](../specs/api.md#웹-세션과-markdown-권한)
 - React 초안은 origin과 계정 ID별 IndexedDB에 저장된다.
 
-## macOS 데스크톱 앱
+## 데스크톱 앱 (macOS · Windows · Linux)
 
 저장소 루트에서 서버 없이 합성 Vault를 열 수 있다.
 
 ```sh
-cargo run --locked --manifest-path apps/macos/Cargo.toml -- --demo
+cargo run --locked --manifest-path apps/desktop/Cargo.toml -- --demo
 ```
 
-로컬 Axum에 연결하려면 [로컬 실행](#로컬-실행)의 환경 변수를 사용하고 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다. 미저장 초안은 `~/Library/Application Support/KnowledgeOS/drafts`(`KNOWLEDGEOS_MACOS_DRAFT_DIR`), 첨부 시스템 뷰어 캐시는 `~/Library/Application Support/KnowledgeOS/attachments`(`KNOWLEDGEOS_MACOS_ATTACHMENT_DIR`)에 저장된다.
+로컬 Axum에 연결하려면 [로컬 실행](#로컬-실행)의 환경 변수를 사용하고 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다.
+
+- **초안 저장 경로** (`KNOWLEDGEOS_DESKTOP_DRAFT_DIR` 또는 `KNOWLEDGEOS_MACOS_DRAFT_DIR`로 재지정 가능):
+  - macOS: `~/Library/Application Support/KnowledgeOS/drafts`
+  - Windows: `%LOCALAPPDATA%\KnowledgeOS\drafts`
+  - Linux: `$XDG_DATA_HOME/knowledgeos/drafts` (기본 `~/.local/share/knowledgeos/drafts`)
+- **첨부 뷰어 캐시** (`KNOWLEDGEOS_DESKTOP_ATTACHMENT_DIR` 또는 `KNOWLEDGEOS_MACOS_ATTACHMENT_DIR`로 재지정 가능): 위 각 데이터 경로 아래 `attachments`
+- **단축키**: macOS는 `⌘N`/`⌘S`/`⌘F`, Windows·Linux는 `Ctrl+N`/`Ctrl+S`/`Ctrl+F`.
 
 ```sh
-cargo fmt --manifest-path apps/macos/Cargo.toml -- --check
-cargo clippy --locked --manifest-path apps/macos/Cargo.toml --all-targets -- -D warnings
-cargo test --locked --manifest-path apps/macos/Cargo.toml
+cargo fmt --manifest-path apps/desktop/Cargo.toml -- --check
+cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path apps/desktop/Cargo.toml
 cargo build --locked --manifest-path backend/Cargo.toml
-KNOWLEDGEOS_BACKEND_BIN="$(pwd)/backend/target/debug/knowledgeos-backend" \
-  cargo test --locked --manifest-path apps/macos/Cargo.toml -- --include-ignored
+cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+```
+
+### macOS 패키징
+
+```sh
 scripts/package-macos.sh
 ```
 
-`scripts/package-macos.sh`는 `aarch64-apple-darwin` 릴리스 빌드와 로컬 서명을 검증한 뒤 `.app` 경로를 출력한다. [macOS UI 디자인 기준](../../apps/macos/DESIGN.md)
+`scripts/package-macos.sh`는 `aarch64-apple-darwin` 릴리스 빌드와 로컬 서명을 검증한 뒤 `.app` 경로를 출력한다. [데스크톱 UI 디자인 기준](../../apps/desktop/DESIGN.md)
 
-공통 데스크톱(Windows x86_64 · Linux x86_64)의 로컬 코어 자동 기동 및 패키징은 [로드맵](../product/roadmap.md#2-공통-데스크톱과-독립형-vault)의 다음 구현 대상이다.
+### Windows 패키징 및 테스트
+
+Windows x86_64(PowerShell, Rust 1.97+ · MSVC build tools):
+
+```powershell
+cargo run --locked --manifest-path apps/desktop/Cargo.toml -- --demo
+./scripts/package-windows.ps1
+```
+
+`scripts/package-windows.ps1`은 `KnowledgeOS.exe`(`windows_subsystem = "windows"`), `knowledgeos-backend.exe`, `Start-KnowledgeOS-Demo.cmd`, `Start-Local-Backend.ps1`을 묶어 `apps/desktop/target/windows/KnowledgeOS-<version>-windows-x86_64.zip`으로 패키징한다. 압축 해제 후 `Start-Local-Backend.ps1`을 실행하면 합성 Vault와 `reader`/`editor` 계정을 자동 생성해 `127.0.0.1:3000`으로 백엔드를 시작한다.
+
+로컬 코어 자동 내장 기동과 Windows named pipe IPC는 [로드맵](../product/roadmap.md#2-공통-데스크톱과-독립형-vault)의 후속 범위다.
 
 ## Galaxy Android 앱 (로컬 · Docker 빌드)
 
@@ -135,7 +157,7 @@ docker run --rm \
 | Object 저장 | [`backend/src/infrastructure/object_storage.rs`](../../backend/src/infrastructure/object_storage.rs), [`object_sqlite.rs`](../../backend/src/infrastructure/object_sqlite.rs), [`object_pg.rs`](../../backend/src/infrastructure/object_pg.rs), [`object_storage_contract.rs`](../../backend/tests/object_storage_contract.rs) | `SqliteObjectStorage`·`PgObjectStorage` 공통 계약, Ink 게시·멱등성·reconcile |
 | Key 수명주기 | [`backend/src/infrastructure/key_metadata_store/`](../../backend/src/infrastructure/key_metadata_store/), [`guarded_os_keyring_store.rs`](../../backend/src/infrastructure/guarded_os_keyring_store.rs) | SQLite v5 journal/audit, `CredentialBackend` 주입, macOS fail-closed, Native IPC |
 | Ink 계약 | [`backend/tests/ink_document_contract.rs`](../../backend/tests/ink_document_contract.rs), [`apps/galaxy/ink-contract/`](../../apps/galaxy/ink-contract/) | Kotlin/Rust cross-runtime Ink v1 fixture |
-| 데스크톱 앱 | [`apps/macos/src/main.rs`](../../apps/macos/src/main.rs), [`apps/macos/src/app/`](../../apps/macos/src/app/), [`api.rs`](../../apps/macos/src/api.rs), [`drafts.rs`](../../apps/macos/src/drafts.rs), [`attachments.rs`](../../apps/macos/src/attachments.rs) | egui UI, 로컬 초안·첨부 캐시, 라이브 Axum 통합 테스트 |
+| 데스크톱 앱 | [`apps/desktop/src/main.rs`](../../apps/desktop/src/main.rs), [`apps/desktop/src/app/`](../../apps/desktop/src/app/), [`platform.rs`](../../apps/desktop/src/platform.rs), [`api.rs`](../../apps/desktop/src/api.rs), [`drafts.rs`](../../apps/desktop/src/drafts.rs), [`attachments.rs`](../../apps/desktop/src/attachments.rs) | 공통 egui UI(macOS/Windows/Linux), OS별 경로·뷰어·파일명 안전화, 라이브 Axum 통합 테스트 |
 | Galaxy 앱 | [`apps/galaxy/app/`](../../apps/galaxy/app/) | Jetpack Ink 1.0.0 캡처, 원자 저장, 멱등 게시, debug/release cleartext 정책 |
 | React PWA | [`frontend/src/react/`](../../frontend/src/react/), [`frontend/src/services/`](../../frontend/src/services/) | 순수 React/TS 작업공간, IndexedDB 초안, Ink/AI 패널, PWA 빌드 |
 
@@ -148,11 +170,11 @@ cargo clippy --locked --manifest-path backend/Cargo.toml --lib --bins -- -D warn
 cargo test --locked --manifest-path backend/Cargo.toml
 cargo audit --file backend/Cargo.lock
 
-# macOS Desktop
-cargo fmt --manifest-path apps/macos/Cargo.toml -- --check
-cargo clippy --locked --manifest-path apps/macos/Cargo.toml --all-targets -- -D warnings
-cargo test --locked --manifest-path apps/macos/Cargo.toml
-cargo audit --file apps/macos/Cargo.lock
+# Desktop (macOS · Windows · Linux)
+cargo fmt --manifest-path apps/desktop/Cargo.toml -- --check
+cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path apps/desktop/Cargo.toml
+cargo audit --file apps/desktop/Cargo.lock
 
 # Frontend (React PWA)
 npm --prefix frontend run validate

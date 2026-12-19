@@ -1,0 +1,63 @@
+name: Desktop CI (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/desktop/**"
+      - "backend/**"
+      - "scripts/package-macos.sh"
+      - "scripts/package-windows.ps1"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - "backend/**"
+      - "scripts/package-macos.sh"
+      - "scripts/package-windows.ps1"
+      - ".github/workflows/desktop-ci.yml"
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: |
+          cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+          cargo fmt --manifest-path apps/desktop/Cargo.toml -- --check
+
+      - name: Clippy desktop
+        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test backend
+        run: cargo test --locked --manifest-path backend/Cargo.toml
+
+      - name: Build backend & run desktop unit + live Axum integration tests
+        shell: bash
+        run: |
+          cargo build --locked --manifest-path backend/Cargo.toml
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+
+      - name: Package macOS .app
+        if: matrix.platform == 'macos'
+        run: scripts/package-macos.sh
+
+      - name: Package Windows portable zip
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1

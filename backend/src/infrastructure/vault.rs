@@ -222,10 +222,19 @@ impl VaultRoot {
     }
 }
 
-/// 경로 요소가 심볼릭 링크 형태인 경우 이를 탐지하고 에러로 반환시킵니다.
+/// 경로 요소가 심볼릭 링크(또는 Windows NTFS reparse point/junction)인 경우 탐지하고 거부합니다.
 fn reject_symlink(metadata: &fs::Metadata, relative: &str) -> Result<(), VaultError> {
     if metadata.file_type().is_symlink() {
         return Err(VaultError::SymlinkNotAllowed(relative.to_owned()));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(VaultError::SymlinkNotAllowed(relative.to_owned()));
+        }
     }
 
     Ok(())

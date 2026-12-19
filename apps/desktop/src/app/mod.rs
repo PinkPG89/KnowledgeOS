@@ -345,7 +345,7 @@ impl Workspace {
 
 fn error_message(error: &Error, logged_in: bool, pending: Option<&Pending>) -> String {
     let detail = match error {
-        Error::Address => "주소는 127.0.0.1:3000처럼 Mac의 루프백 IP와 포트로 입력하세요.".into(),
+        Error::Address => "주소는 127.0.0.1:3000처럼 로컬 루프백 IP와 포트로 입력하세요.".into(),
         Error::Connection => {
             "서버에 연결할 수 없습니다. 주소와 Axum 실행 상태를 확인하세요.".into()
         }
@@ -354,7 +354,7 @@ fn error_message(error: &Error, logged_in: bool, pending: Option<&Pending>) -> S
         Error::LoginRequired => "계정과 로그인 키를 확인하세요.".into(),
         Error::Forbidden => "계정의 접근 권한과 서버의 trusted origin 설정을 확인하세요.".into(),
         Error::Conflict { .. } => {
-            "서버의 문서가 먼저 변경되었습니다. 디스크 원본과 Mac 초안이 모두 보존됩니다.".into()
+            "서버의 문서가 먼저 변경되었습니다. 디스크 원본과 로컬 초안이 모두 보존됩니다.".into()
         }
         Error::AlreadyExists => "같은 이름의 문서나 폴더가 이미 있습니다.".into(),
         Error::InvalidPath => {

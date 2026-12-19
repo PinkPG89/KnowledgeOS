@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>knowledgeos-macos</string>
+    <string>knowledgeos-desktop</string>
     <key>CFBundleIdentifier</key>
     <string>dev.pinkpg.knowledgeos</string>
     <key>CFBundleName</key>

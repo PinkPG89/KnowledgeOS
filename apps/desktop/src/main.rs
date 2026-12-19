@@ -1,9 +1,12 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod app;
 mod attachments;
 #[cfg(test)]
 mod axum_integration;
 mod drafts;
+mod platform;
 mod workspace;
 
 use eframe::egui;

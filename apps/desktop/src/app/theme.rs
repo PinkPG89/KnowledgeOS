@@ -59,6 +59,7 @@ pub(super) fn banner_frame(fill: Color32, stroke: Color32) -> egui::Frame {
 }
 
 pub(super) fn apply_theme(ctx: &egui::Context) {
+    crate::platform::install_korean_fallback_font(ctx);
     let mut visuals = egui::Visuals::dark();
     visuals.override_text_color = Some(TEXT);
     visuals.weak_text_color = Some(MUTED);

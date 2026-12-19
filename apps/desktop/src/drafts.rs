@@ -10,10 +10,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::is_valid_sha256_hash;
+use crate::{api::is_valid_sha256_hash, platform};
 
 pub(crate) const DRAFT_SCHEMA_VERSION: u32 = 1;
-const DRAFT_DIR_ENV: &str = "KNOWLEDGEOS_MACOS_DRAFT_DIR";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -47,19 +46,7 @@ pub(crate) struct DraftStore {
 
 impl DraftStore {
     pub fn default_location() -> Option<Self> {
-        if let Some(dir) = std::env::var_os(DRAFT_DIR_ENV)
-            && !dir.is_empty()
-        {
-            return Some(Self::in_dir(PathBuf::from(dir)));
-        }
-        let home = std::env::var_os("HOME")?;
-        Some(Self::in_dir(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("KnowledgeOS")
-                .join("drafts"),
-        ))
+        platform::default_draft_dir().map(Self::in_dir)
     }
 
     pub fn in_dir(root: PathBuf) -> Self {
