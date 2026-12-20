@@ -131,6 +131,7 @@ export default function Workspace({
           <Navigation
             access={access}
             activePath={activePath}
+            online={online}
             onOpen={openDocument}
             mode={mode}
             onModeChange={setMode}

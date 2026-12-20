@@ -32,7 +32,7 @@
 ## 4. Galaxy 및 PWA 오프라인 확장
 
 - [ ] **Galaxy 다중 노트·동기화.** 기기 필기 및 기존 게시 계약을 다중 노트, Markdown/Ink 로컬 열람·검색, 영속 변경 작업·양방향 동기화와 재연결 처리로 확장한다.
-- [ ] **PWA 오프라인 자료.** 계정·Vault별 선택 자료 저장, 로컬 편집·검색, IndexedDB 보존/공간 부족/로그아웃 격리를 검증하고 공통 동기화 계약에 연결한다.
+- [x] **PWA 오프라인 자료.** `frontend/src/services/offlineSyncStore.ts`(계정·origin·Vault별 격리 IndexedDB, `QuotaExceededError` 시 기존 자료 보존, 로컬 한글 검색, 로그아웃 시 기기 폐기·캐시 정리)와 `syncClient.ts`(공통 `/api/sync/v1/*` 동기화·충돌 보존·`resnapshot_required` 복구), `OfflineSyncPanel.tsx` UI를 구현하고 Vitest·`npm run validate`(14개 파일 55건, PWA 검증)로 확인했다.
 - [ ] **교차 기기 검증.** Galaxy·Mac·Windows·웹에서 같은 노트 ID, 확정 revision과 원본 hash를 확인한다.
 - [ ] **일상 필기와 PDF 주석.** 여러 페이지, 지우개·올가미·실행 취소, PDF 원본과 주석 보존 및 공유용 PDF 내보내기를 검증한다.
 - [ ] **기존 노트 이전과 검색.** 삼성 노트에서 내보낸 PDF 및 SDOCX 샘플의 복원 범위를 확인하고 한국어 필기 검색·텍스트 변환을 검증한다. [삼성 노트 대체 기준](docs/product/vision.md#삼성-노트-대체-완료-기준)

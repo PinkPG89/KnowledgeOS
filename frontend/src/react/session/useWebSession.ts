@@ -3,7 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HttpAiDraftClient } from '@/services/aiDraftClient'
 import { HttpMarkdownClient } from '@/services/markdownClient'
 import { HttpObjectClient } from '@/services/objectClient'
+import {
+  getBrowserOfflineSyncStore,
+  purgeBrowserOfflineSyncStore,
+} from '@/services/offlineSyncStore'
 import { HttpSearchClient } from '@/services/searchClient'
+import { HttpSyncApiClient } from '@/services/syncClient'
 import { HttpTreeClient } from '@/services/treeClient'
 
 import type { WebSession, WorkspaceAccess } from './webSession'
@@ -101,6 +106,8 @@ export function useWebSession() {
       searchClient: new HttpSearchClient(scopedFetch),
       objectClient: new HttpObjectClient(scopedFetch),
       aiDraftClient: new HttpAiDraftClient(scopedFetch),
+      syncClient: new HttpSyncApiClient(scopedFetch),
+      offlineStore: getBrowserOfflineSyncStore(session.id, session.root),
     }
   }, [session])
 
@@ -140,6 +147,17 @@ export function useWebSession() {
     setPending(true)
     setError('')
     try {
+      const offlineStore = getBrowserOfflineSyncStore(session.id, session.root)
+      if (offlineStore) {
+        const meta = await offlineStore.getMeta().catch(() => null)
+        if (meta?.deviceId) {
+          await fetch(`/api/sync/v1/devices/${encodeURIComponent(meta.deviceId)}`, {
+            method: 'DELETE',
+            headers: { [ACCOUNT_HEADER]: session.id },
+          }).catch(() => undefined)
+        }
+        await purgeBrowserOfflineSyncStore(session.id, session.root).catch(() => undefined)
+      }
       const response = await fetch(SESSION_URL, {
         method: 'DELETE',
         headers: { [ACCOUNT_HEADER]: session.id },
