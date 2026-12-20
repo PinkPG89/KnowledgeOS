@@ -78,9 +78,8 @@ async fn main() -> Result<(), AppError> {
     // 데스크톱 독립 실행 부모 프로세스는 이 JSON 이벤트의 `address`로 실제 바인딩 포트를 읽습니다.
     info!(address = %local_address, "KnowledgeOS backend started");
 
-    let exit_on_stdin_eof = env::var("KNOWLEDGEOS_EXIT_ON_STDIN_EOF")
-        .ok()
-        .is_some_and(|value| value == "1");
+    let exit_on_stdin_eof =
+        env::var("KNOWLEDGEOS_EXIT_ON_STDIN_EOF").is_ok_and(|value| value == "1");
     let (shutdown_sender, shutdown_receiver) = tokio::sync::watch::channel(false);
     let signal_sender = shutdown_sender.clone();
     let signal_task = tokio::spawn(async move {

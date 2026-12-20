@@ -862,7 +862,7 @@ mod tests {
             .find(|link| link.target == "../private/비밀.md")
             .expect("private link");
         assert_eq!(private_link.status, LinkResolutionStatus::Unresolved);
-        assert!(private_link.candidates.is_empty());
+        assert_eq!(private_link.candidates, Vec::<String>::new());
 
         let backlink_paths: Vec<&str> = meta.backlinks.iter().map(|b| b.path.as_str()).collect();
         assert_eq!(

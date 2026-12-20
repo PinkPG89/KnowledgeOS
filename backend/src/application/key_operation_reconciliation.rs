@@ -728,11 +728,9 @@ mod tests {
                 previous_key_moved_to_retiring: false,
             }
         );
-        assert!(
-            store
-                .incomplete_operations(vault_id)
-                .expect("completed")
-                .is_empty()
+        assert_eq!(
+            store.incomplete_operations(vault_id).expect("completed"),
+            Vec::new()
         );
     }
 
@@ -820,11 +818,9 @@ mod tests {
                 .state(),
             KeyState::Retiring
         );
-        assert!(
-            store
-                .incomplete_operations(vault_id)
-                .expect("completed")
-                .is_empty()
+        assert_eq!(
+            store.incomplete_operations(vault_id).expect("completed"),
+            Vec::new()
         );
     }
 
@@ -869,11 +865,9 @@ mod tests {
             report.outcome(),
             KeyReconciliationOutcome::UnpublishedOperationResumed { generation: 1, .. }
         ));
-        assert!(
-            store
-                .incomplete_operations(vault_id)
-                .expect("completed")
-                .is_empty()
+        assert_eq!(
+            store.incomplete_operations(vault_id).expect("completed"),
+            Vec::new()
         );
         assert_eq!(
             store
@@ -929,11 +923,9 @@ mod tests {
                 }
             );
             assert!(store.get(key_id).expect("metadata").is_none());
-            assert!(
-                store
-                    .incomplete_operations(vault_id)
-                    .expect("terminal")
-                    .is_empty()
+            assert_eq!(
+                store.incomplete_operations(vault_id).expect("terminal"),
+                Vec::new()
             );
             let status = store.lifecycle_status(vault_id).expect("status");
             assert_eq!(status.recent_terminal_operations().len(), 1);

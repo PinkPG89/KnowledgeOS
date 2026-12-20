@@ -1,6 +1,6 @@
 # 데이터 모델과 Local-first 동기화 계약
 
-- 상태: Markdown·Object 구현 + Portable Markdown 동기화 엔진 구현 완료(`sync-state.sqlite`, `/api/sync/v1/*`); 첨부 바이너리 업로드·Object 동기화·PostgreSQL 동기화 어댑터·데스크톱 UI 연동은 후속
+- 상태: Markdown·Object·첨부·링크 묶음 양방향 동기화 구현 완료(`sync-state.sqlite`, `/api/sync/v1/*`, `apps/desktop` 동기화 UI·충돌 해결); 중앙 PostgreSQL 동기화 어댑터·Galaxy/PWA 오프라인 클라이언트는 후속
 - 갱신: 2026-12-20
 - 기준: [아키텍처](overview.md), [Object 저장 계약](../specs/object-storage.md), [API 명세](../specs/api.md)
 

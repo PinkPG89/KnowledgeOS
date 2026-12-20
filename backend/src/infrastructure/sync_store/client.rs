@@ -1,7 +1,18 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// 로컬 동기화 충돌을 해결하는 사용자 선택입니다.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolution {
+    /// 로컬 작업본을 유지하고 최신 서버 revision을 기준으로 새 동기화 작업을 outbox에 적재합니다.
+    KeepLocal,
+    /// 서버 최신본으로 로컬 파일을 덮어쓰고 해당 엔티티의 미전송 outbox를 정리합니다.
+    AcceptServer,
+}
 
 use crate::{
     domain::{
@@ -417,6 +428,196 @@ impl SyncStore {
         }
         Ok(out)
     }
+
+    /// 미해결 충돌을 사용자의 명시적 선택(`keep_local` 또는 `accept_server`)으로 해결합니다.
+    ///
+    /// # Errors
+    ///
+    /// 해당 엔티티의 미해결 충돌이 없거나 파일·DB 쓰기에 실패하면 [`SyncStoreError`]를 반환합니다.
+    pub fn resolve_local_conflict(
+        &self,
+        vault: &VaultRoot,
+        entity_id: EntityId,
+        resolution: ConflictResolution,
+    ) -> Result<LocalConflictRecord, SyncStoreError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        let row = tx
+            .query_row(
+                "SELECT conflict_id, entity_id, path, reason, base_revision, base_content,
+                        local_content, server_revision, server_hash, server_content, created_at, resolved
+                 FROM local_conflicts
+                 WHERE entity_id = ?1 AND resolved = 0
+                 ORDER BY rowid DESC
+                 LIMIT 1",
+                params![entity_id.to_string()],
+                extract_conflict_row,
+            )
+            .optional()
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?
+            .ok_or(SyncStoreError::EntityNotFound(entity_id))?;
+        let mut record = parse_conflict_row(row)?;
+        let now = now_rfc3339();
+        let canonical = MarkdownPath::parse(&record.path)?.as_canonical().clone();
+
+        tx.execute(
+            "DELETE FROM local_outbox WHERE entity_id = ?1",
+            params![entity_id.to_string()],
+        )
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        match resolution {
+            ConflictResolution::AcceptServer => {
+                let server_text = record.server_content.as_deref().ok_or_else(|| {
+                    SyncStoreError::Integrity("conflict has no server_content to accept".into())
+                })?;
+                let server_hash = record
+                    .server_hash
+                    .clone()
+                    .unwrap_or_else(|| sha256_prefixed(server_text.as_bytes()));
+                let server_rev = record.server_revision.unwrap_or(1);
+                write_local_markdown(vault, &canonical, server_text.as_bytes())?;
+                upsert_local_entity_tx(
+                    &tx,
+                    entity_id,
+                    EntityKind::Markdown,
+                    &record.path,
+                    server_rev,
+                    Some(&server_hash),
+                    Some(&server_hash),
+                    false,
+                    &now,
+                )?;
+            }
+            ConflictResolution::KeepLocal => {
+                let local_text = read_local_disk_text(vault, &record.path)
+                    .or_else(|| record.local_content.clone())
+                    .ok_or_else(|| {
+                        SyncStoreError::Integrity("conflict has no local content to keep".into())
+                    })?;
+                let local_hash = sha256_prefixed(local_text.as_bytes());
+                let server_rev = record.server_revision.unwrap_or(1);
+                let server_hash = record.server_hash.clone().unwrap_or_default();
+                write_local_markdown(vault, &canonical, local_text.as_bytes())?;
+                upsert_local_entity_tx(
+                    &tx,
+                    entity_id,
+                    EntityKind::Markdown,
+                    &record.path,
+                    server_rev,
+                    Some(&server_hash),
+                    Some(&local_hash),
+                    false,
+                    &now,
+                )?;
+                let entry = LocalOutboxEntry {
+                    operation_id: OperationId::generate(),
+                    entity_id,
+                    payload: SyncOperationPayload::Replace {
+                        entity_id,
+                        base_revision: server_rev,
+                        base_hash: server_hash,
+                        content_utf8: local_text.clone(),
+                    },
+                    base_content: record.server_content.clone(),
+                    submitted_content: Some(local_text),
+                    submitted: false,
+                };
+                insert_outbox_tx(&tx, &entry, &now)?;
+            }
+        }
+
+        tx.execute(
+            "UPDATE local_conflicts SET resolved = 1 WHERE entity_id = ?1 AND resolved = 0",
+            params![entity_id.to_string()],
+        )
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        tx.commit()
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        record.resolved = true;
+        Ok(record)
+    }
+
+    /// `409 resnapshot_required` 수신 시 로컬 커서를 초기화해 다음 동기화에서 재스냅샷을 받도록 합니다.
+    ///
+    /// 미전송 `local_outbox`와 `local_conflicts`는 보존합니다.
+    ///
+    /// # Errors
+    ///
+    /// DB 갱신에 실패하면 [`SyncStoreError`]를 반환합니다.
+    pub fn reset_local_cursor_for_resnapshot(&self) -> Result<(), SyncStoreError> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM local_sync_cursor", [])
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        Ok(())
+    }
+}
+
+type RawConflictRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    String,
+    i64,
+);
+
+fn extract_conflict_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawConflictRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
+    ))
+}
+
+fn parse_conflict_row(row: RawConflictRow) -> Result<LocalConflictRecord, SyncStoreError> {
+    let (
+        conflict_id,
+        raw_eid,
+        path,
+        reason,
+        base_rev,
+        base_content,
+        local_content,
+        server_rev,
+        server_hash,
+        server_content,
+        created_at,
+        resolved,
+    ) = row;
+    Ok(LocalConflictRecord {
+        conflict_id,
+        entity_id: EntityId::parse(&raw_eid)?,
+        path,
+        reason,
+        base_revision: base_rev.and_then(|v| u64::try_from(v).ok()),
+        base_content,
+        local_content,
+        server_revision: server_rev.and_then(|v| u64::try_from(v).ok()),
+        server_hash,
+        server_content,
+        created_at,
+        resolved: resolved != 0,
+    })
 }
 
 fn enqueue_disk_file_change(
@@ -465,6 +666,7 @@ fn enqueue_disk_file_change(
                     kind: EntityKind::Markdown,
                     path: path.to_owned(),
                     content_utf8: Some(content.to_owned()),
+                    blob_id: None,
                 },
                 base_content: None,
                 submitted_content: Some(content.to_owned()),

@@ -29,6 +29,7 @@ pub mod native_session;
 pub mod objects;
 pub mod search;
 pub mod sync;
+mod sync_local;
 pub mod tree;
 pub mod vault_ops;
 mod web_session;

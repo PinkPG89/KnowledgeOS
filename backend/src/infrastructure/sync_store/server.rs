@@ -2,35 +2,54 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::Cursor,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::{
     application::key_lifecycle_service::KeyMaterialGenerator,
     domain::{
         knowledge_object::identity::BlobId,
-        path::{CanonicalPath, MarkdownPath},
+        path::{AttachmentPath, CanonicalPath, MarkdownPath},
         sync::{
             DeviceId, EntityId, EntityKind, LogGenerationId, OperationId, SyncChangeEvent,
             SyncConflictDetails, SyncEntityRecord, SyncOperationPayload, SyncOperationReceipt,
             case_fold_path_key, validate_content_hash, validate_device_name,
-            validate_portable_sync_path,
         },
     },
-    infrastructure::{os_random_key_generator::OsRandomKeyGenerator, vault::VaultRoot},
+    infrastructure::{
+        object_storage::{KnowledgeObjectStorage, ObjectSummary},
+        os_random_key_generator::OsRandomKeyGenerator,
+        vault::VaultRoot,
+    },
 };
 
 use super::{
     AuthenticatedDevice, ChangesPage, RegisteredDevice, SnapshotPage, SyncStore, SyncStoreError,
-    hash_device_token, load_meta_tx, now_rfc3339, scope_allows_path, sha256_prefixed,
+    hash_device_token, load_meta_tx, now_rfc3339, scope_allows_path,
+    server_apply::{ApplyContext, dispatch_operation},
+    sha256_prefixed,
 };
 
 const MAX_PAGE_LIMIT: usize = 500;
+
+pub(super) struct EntityMutation {
+    pub entity_id: EntityId,
+    pub kind: EntityKind,
+    pub path: String,
+    pub revision: u64,
+    pub content_hash: Option<String>,
+    pub size_bytes: u64,
+    pub deleted: bool,
+    pub trashed_path: Option<String>,
+    pub operation_id: Option<OperationId>,
+    pub device_id: Option<DeviceId>,
+    pub timestamp: String,
+}
 
 impl SyncStore {
     /// 계정에 바인딩된 동기화 기기를 등록하고 1회만 반환되는 32-byte 기기 토큰을 발급합니다.
@@ -140,7 +159,34 @@ impl SyncStore {
         })
     }
 
-    /// 디스크의 현재 Markdown 파일을 스캔해 REST·AI·외부 편집기 변경을 동기화 엔티티·변경 로그에 반영합니다.
+    /// 클라이언트가 업로드한 첨부 바이너리 바이트를 SHA-256 검증 후 `BlobStore`에 영속 저장합니다.
+    ///
+    /// # Errors
+    ///
+    /// 크기 제한 초과, 기대 해시 불일치 또는 `BlobStore` 쓰기 실패 시 [`SyncStoreError`]를 반환합니다.
+    pub fn store_uploaded_blob(
+        &self,
+        expected_sha256: Option<&str>,
+        max_bytes: u64,
+        bytes: &[u8],
+    ) -> Result<(BlobId, u64), SyncStoreError> {
+        if bytes.len() as u64 > max_bytes {
+            return Err(SyncStoreError::PayloadTooLarge);
+        }
+        if let Some(expected) = expected_sha256 {
+            validate_content_hash(expected)?;
+            let actual = sha256_prefixed(bytes);
+            if actual != expected {
+                return Err(SyncStoreError::Integrity(
+                    "uploaded blob sha256 does not match X-Content-Sha256".into(),
+                ));
+            }
+        }
+        let stored = self.blobs.store(Cursor::new(bytes))?;
+        Ok((stored.blob_id, stored.size_bytes))
+    }
+
+    /// 디스크의 현재 Markdown 및 허용 첨부 파일을 스캔해 REST·AI·외부 편집기 변경을 동기화 로그에 반영합니다.
     ///
     /// 기존 Markdown 원문·frontmatter는 수정하지 않고, 새로 발견된 파일에 `UUIDv7` `EntityId`를 부여합니다.
     ///
@@ -151,12 +197,14 @@ impl SyncStore {
         &self,
         vault: &VaultRoot,
         max_markdown_bytes: u64,
+        max_attachment_bytes: u64,
     ) -> Result<usize, SyncStoreError> {
-        let mut disk_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        scan_markdown_files(
+        let mut disk_files: BTreeMap<String, (EntityKind, Vec<u8>)> = BTreeMap::new();
+        scan_vault_files(
             vault.canonical_path(),
             &mut Vec::new(),
             max_markdown_bytes,
+            max_attachment_bytes,
             &mut disk_files,
         )?;
 
@@ -168,7 +216,7 @@ impl SyncStore {
         let existing = load_all_entities_tx(&tx)?;
         let mut by_path: HashMap<String, SyncEntityRecord> = HashMap::new();
         for rec in existing {
-            if !rec.deleted && rec.kind == EntityKind::Markdown {
+            if !rec.deleted && matches!(rec.kind, EntityKind::Markdown | EntityKind::Attachment) {
                 by_path.insert(rec.path.clone(), rec);
             }
         }
@@ -176,21 +224,21 @@ impl SyncStore {
         let now = now_rfc3339();
         let mut recorded = 0usize;
 
-        for (path, bytes) in &disk_files {
+        for (path, (kind, bytes)) in &disk_files {
             let hash = sha256_prefixed(bytes);
             let size = bytes.len() as u64;
             match by_path.remove(path) {
-                Some(rec) if rec.content_hash.as_deref() == Some(hash.as_str()) => {}
+                Some(rec)
+                    if rec.kind == *kind && rec.content_hash.as_deref() == Some(hash.as_str()) => {}
                 Some(rec) => {
                     let _ = self.blobs.store(Cursor::new(bytes.as_slice()))?;
-                    let next_rev = rec.revision.saturating_add(1);
                     upsert_entity_and_change(
                         &tx,
                         &EntityMutation {
                             entity_id: rec.entity_id,
-                            kind: EntityKind::Markdown,
+                            kind: *kind,
                             path: path.clone(),
-                            revision: next_rev,
+                            revision: rec.revision.saturating_add(1),
                             content_hash: Some(hash),
                             size_bytes: size,
                             deleted: false,
@@ -208,7 +256,7 @@ impl SyncStore {
                         &tx,
                         &EntityMutation {
                             entity_id: EntityId::generate(),
-                            kind: EntityKind::Markdown,
+                            kind: *kind,
                             path: path.clone(),
                             revision: 1,
                             content_hash: Some(hash),
@@ -236,6 +284,70 @@ impl SyncStore {
                     content_hash: missing.content_hash,
                     size_bytes: missing.size_bytes,
                     deleted: true,
+                    trashed_path: None,
+                    operation_id: None,
+                    device_id: None,
+                    timestamp: now.clone(),
+                },
+            )?;
+            recorded += 1;
+        }
+
+        tx.commit()
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        Ok(recorded)
+    }
+
+    /// `KnowledgeObjectStorage`에 게시·수정된 Ink Object를 동기화 엔티티 및 변경 로그에 반영합니다.
+    ///
+    /// # Errors
+    ///
+    /// Object 목록 조회 또는 `SQLite` 커밋 실패 시 [`SyncStoreError`]를 반환합니다.
+    pub fn reconcile_objects_to_log(
+        &self,
+        storage: &dyn KnowledgeObjectStorage,
+    ) -> Result<usize, SyncStoreError> {
+        let objects = storage
+            .list_objects(None)
+            .map_err(|err| SyncStoreError::Integrity(err.to_string()))?;
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        let existing = load_all_entities_tx(&tx)?;
+        let mut by_id: HashMap<EntityId, SyncEntityRecord> = HashMap::new();
+        for rec in existing {
+            if rec.kind == EntityKind::KnowledgeObject {
+                by_id.insert(rec.entity_id, rec);
+            }
+        }
+
+        let now = now_rfc3339();
+        let mut recorded = 0usize;
+        for obj in objects {
+            let entity_id = EntityId::from_uuid(*obj.object_id.as_uuid());
+            let virtual_path = object_virtual_sync_path(&obj);
+            let unchanged = by_id.get(&entity_id).is_some_and(|rec| {
+                !rec.deleted
+                    && rec.revision == obj.revision
+                    && rec.content_hash.as_deref() == Some(obj.manifest_hash.as_str())
+                    && rec.path == virtual_path
+            });
+            if unchanged {
+                continue;
+            }
+            upsert_entity_and_change(
+                &tx,
+                &EntityMutation {
+                    entity_id,
+                    kind: EntityKind::KnowledgeObject,
+                    path: virtual_path,
+                    revision: obj.revision,
+                    content_hash: Some(obj.manifest_hash),
+                    size_bytes: obj.original_size_bytes,
+                    deleted: false,
                     trashed_path: None,
                     operation_id: None,
                     device_id: None,
@@ -371,7 +483,9 @@ impl SyncStore {
     pub fn apply_operation(
         &self,
         vault: &VaultRoot,
+        object_storage: Option<&Arc<dyn KnowledgeObjectStorage>>,
         max_markdown_bytes: u64,
+        max_attachment_bytes: u64,
         account_id: &str,
         device_id: DeviceId,
         scope: Option<&CanonicalPath>,
@@ -397,28 +511,41 @@ impl SyncStore {
             });
         }
 
-        let mutation = dispatch_operation(
-            &tx,
+        let ctx = ApplyContext {
+            tx: &tx,
             vault,
-            &self.blobs,
+            blobs: &self.blobs,
+            object_storage,
             max_markdown_bytes,
+            max_attachment_bytes,
+            account_id,
+            device_id,
             scope,
             operation_id,
-            device_id,
-            payload,
-        )?;
+        };
+        let mutations = dispatch_operation(&ctx, payload)?;
+        let Some(first_mutation) = mutations.first() else {
+            return Err(SyncStoreError::Integrity("empty mutation set".into()));
+        };
 
-        let change_seq = upsert_entity_and_change(&tx, &mutation)?;
+        let mut first_seq = 0u64;
+        for (idx, mutation) in mutations.iter().enumerate() {
+            let seq = upsert_entity_and_change(&tx, mutation)?;
+            if idx == 0 {
+                first_seq = seq;
+            }
+        }
+
         let receipt = SyncOperationReceipt {
             operation_id,
-            entity_id: mutation.entity_id,
-            kind: mutation.kind,
-            revision: mutation.revision,
-            path: mutation.path,
-            content_hash: mutation.content_hash,
-            deleted: mutation.deleted,
-            trashed_path: mutation.trashed_path,
-            change_seq,
+            entity_id: first_mutation.entity_id,
+            kind: first_mutation.kind,
+            revision: first_mutation.revision,
+            path: first_mutation.path.clone(),
+            content_hash: first_mutation.content_hash.clone(),
+            deleted: first_mutation.deleted,
+            trashed_path: first_mutation.trashed_path.clone(),
+            change_seq: first_seq,
             replayed: false,
         };
         insert_receipt_tx(&tx, account_id, device_id, &payload_sha256, &receipt)?;
@@ -465,443 +592,18 @@ impl SyncStore {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch_operation(
-    tx: &Connection,
-    vault: &VaultRoot,
-    blobs: &super::BlobStore,
-    max_markdown_bytes: u64,
-    scope: Option<&CanonicalPath>,
-    operation_id: OperationId,
-    device_id: DeviceId,
-    payload: &SyncOperationPayload,
-) -> Result<EntityMutation, SyncStoreError> {
-    match payload {
-        SyncOperationPayload::Create {
-            entity_id,
-            kind,
-            path,
-            content_utf8,
-        } => apply_create(
-            tx,
-            vault,
-            blobs,
-            max_markdown_bytes,
-            scope,
-            *entity_id,
-            *kind,
-            path,
-            content_utf8.as_deref(),
-            operation_id,
-            device_id,
-        ),
-        SyncOperationPayload::Replace {
-            entity_id,
-            base_revision,
-            base_hash,
-            content_utf8,
-        } => apply_replace(
-            tx,
-            vault,
-            blobs,
-            max_markdown_bytes,
-            scope,
-            *entity_id,
-            *base_revision,
-            base_hash,
-            content_utf8,
-            operation_id,
-            device_id,
-        ),
-        SyncOperationPayload::Move {
-            entity_id,
-            base_revision,
-            from_path,
-            to_path,
-        } => apply_move(
-            tx,
-            vault,
-            scope,
-            *entity_id,
-            *base_revision,
-            from_path,
-            to_path,
-            operation_id,
-            device_id,
-        ),
-        SyncOperationPayload::Trash {
-            entity_id,
-            base_revision,
-            expected_path,
-        } => apply_trash(
-            tx,
-            vault,
-            scope,
-            *entity_id,
-            *base_revision,
-            expected_path,
-            operation_id,
-            device_id,
-        ),
-        SyncOperationPayload::Restore {
-            entity_id,
-            base_revision,
-            target_path,
-        } => apply_restore(
-            tx,
-            vault,
-            scope,
-            *entity_id,
-            *base_revision,
-            target_path.as_deref(),
-            operation_id,
-            device_id,
-        ),
+pub(super) fn object_virtual_sync_path(summary: &ObjectSummary) -> String {
+    if summary.scope_root.is_empty() {
+        format!("_objects/{}.ink.json", summary.object_id)
+    } else {
+        format!(
+            "{}/_objects/{}.ink.json",
+            summary.scope_root, summary.object_id
+        )
     }
 }
 
-struct EntityMutation {
-    entity_id: EntityId,
-    kind: EntityKind,
-    path: String,
-    revision: u64,
-    content_hash: Option<String>,
-    size_bytes: u64,
-    deleted: bool,
-    trashed_path: Option<String>,
-    operation_id: Option<OperationId>,
-    device_id: Option<DeviceId>,
-    timestamp: String,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_create(
-    tx: &Connection,
-    vault: &VaultRoot,
-    blobs: &super::BlobStore,
-    max_markdown_bytes: u64,
-    scope: Option<&CanonicalPath>,
-    entity_id: EntityId,
-    kind: EntityKind,
-    raw_path: &str,
-    content_utf8: Option<&str>,
-    operation_id: OperationId,
-    device_id: DeviceId,
-) -> Result<EntityMutation, SyncStoreError> {
-    let canonical = validate_portable_sync_path(raw_path, kind)?;
-    if !scope_allows_path(scope, canonical.as_str()) {
-        return Err(SyncStoreError::Forbidden);
-    }
-    if let Some(existing) = load_entity_by_id_tx(tx, entity_id)? {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: "entity_id already exists".into(),
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(existing.path),
-            deleted: Some(existing.deleted),
-        })));
-    }
-    ensure_no_case_path_collision_tx(tx, canonical.as_str(), None)?;
-
-    let (content_hash, size_bytes) = match kind {
-        EntityKind::Markdown => {
-            let body = content_utf8.unwrap_or("");
-            if body.len() as u64 > max_markdown_bytes {
-                return Err(SyncStoreError::PayloadTooLarge);
-            }
-            let target = resolve_or_create_parents(vault, &canonical)?;
-            if target.exists() {
-                return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-                    reason: "target path already exists on disk".into(),
-                    entity_id: None,
-                    current_revision: None,
-                    current_hash: None,
-                    current_path: Some(canonical.as_str().to_owned()),
-                    deleted: Some(false),
-                })));
-            }
-            write_atomic_file(&target, body.as_bytes())?;
-            let stored = blobs.store(Cursor::new(body.as_bytes()))?;
-            (Some(stored.blob_id.to_string()), stored.size_bytes)
-        }
-        EntityKind::Folder => {
-            let target = resolve_or_create_parents(vault, &canonical)?;
-            fs::create_dir_all(&target)?;
-            (None, 0)
-        }
-        EntityKind::Attachment => {
-            return Err(SyncStoreError::Integrity(
-                "attachment create requires blob upload".into(),
-            ));
-        }
-    };
-
-    Ok(EntityMutation {
-        entity_id,
-        kind,
-        path: canonical.to_string(),
-        revision: 1,
-        content_hash,
-        size_bytes,
-        deleted: false,
-        trashed_path: None,
-        operation_id: Some(operation_id),
-        device_id: Some(device_id),
-        timestamp: now_rfc3339(),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_replace(
-    tx: &Connection,
-    vault: &VaultRoot,
-    blobs: &super::BlobStore,
-    max_markdown_bytes: u64,
-    scope: Option<&CanonicalPath>,
-    entity_id: EntityId,
-    base_revision: u64,
-    base_hash: &str,
-    content_utf8: &str,
-    operation_id: OperationId,
-    device_id: DeviceId,
-) -> Result<EntityMutation, SyncStoreError> {
-    validate_content_hash(base_hash)?;
-    if content_utf8.len() as u64 > max_markdown_bytes {
-        return Err(SyncStoreError::PayloadTooLarge);
-    }
-    let existing =
-        load_entity_by_id_tx(tx, entity_id)?.ok_or(SyncStoreError::EntityNotFound(entity_id))?;
-    if !scope_allows_path(scope, &existing.path) {
-        return Err(SyncStoreError::Forbidden);
-    }
-    if existing.deleted
-        || existing.revision != base_revision
-        || existing.content_hash.as_deref() != Some(base_hash)
-    {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: if existing.deleted {
-                "entity has been deleted (tombstone)".into()
-            } else {
-                "base_revision or base_hash mismatch".into()
-            },
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(existing.path),
-            deleted: Some(existing.deleted),
-        })));
-    }
-    let canonical = MarkdownPath::parse(&existing.path)?.as_canonical().clone();
-    let target = resolve_or_create_parents(vault, &canonical)?;
-    write_atomic_file(&target, content_utf8.as_bytes())?;
-    let stored = blobs.store(Cursor::new(content_utf8.as_bytes()))?;
-
-    Ok(EntityMutation {
-        entity_id,
-        kind: existing.kind,
-        path: existing.path,
-        revision: existing.revision.saturating_add(1),
-        content_hash: Some(stored.blob_id.to_string()),
-        size_bytes: stored.size_bytes,
-        deleted: false,
-        trashed_path: None,
-        operation_id: Some(operation_id),
-        device_id: Some(device_id),
-        timestamp: now_rfc3339(),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_move(
-    tx: &Connection,
-    vault: &VaultRoot,
-    scope: Option<&CanonicalPath>,
-    entity_id: EntityId,
-    base_revision: u64,
-    from_path: &str,
-    to_path: &str,
-    operation_id: OperationId,
-    device_id: DeviceId,
-) -> Result<EntityMutation, SyncStoreError> {
-    let existing =
-        load_entity_by_id_tx(tx, entity_id)?.ok_or(SyncStoreError::EntityNotFound(entity_id))?;
-    let to_canonical = validate_portable_sync_path(to_path, existing.kind)?;
-    if !scope_allows_path(scope, &existing.path) || !scope_allows_path(scope, to_canonical.as_str())
-    {
-        return Err(SyncStoreError::Forbidden);
-    }
-    if existing.deleted || existing.revision != base_revision || existing.path != from_path {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: "move base revision or source path mismatch".into(),
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(existing.path),
-            deleted: Some(existing.deleted),
-        })));
-    }
-    ensure_no_case_path_collision_tx(tx, to_canonical.as_str(), Some(entity_id))?;
-
-    let from_canonical = CanonicalPath::parse(&existing.path)?;
-    let src = vault
-        .resolve_existing(&from_canonical)
-        .map_err(|err| SyncStoreError::Integrity(err.to_string()))?;
-    let dst = resolve_or_create_parents(vault, &to_canonical)?;
-    if dst.exists() && src != dst {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: "move destination already exists".into(),
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(to_canonical.as_str().to_owned()),
-            deleted: Some(false),
-        })));
-    }
-    fs::rename(&src, &dst)?;
-
-    Ok(EntityMutation {
-        entity_id,
-        kind: existing.kind,
-        path: to_canonical.to_string(),
-        revision: existing.revision.saturating_add(1),
-        content_hash: existing.content_hash,
-        size_bytes: existing.size_bytes,
-        deleted: false,
-        trashed_path: None,
-        operation_id: Some(operation_id),
-        device_id: Some(device_id),
-        timestamp: now_rfc3339(),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_trash(
-    tx: &Connection,
-    vault: &VaultRoot,
-    scope: Option<&CanonicalPath>,
-    entity_id: EntityId,
-    base_revision: u64,
-    expected_path: &str,
-    operation_id: OperationId,
-    device_id: DeviceId,
-) -> Result<EntityMutation, SyncStoreError> {
-    let existing =
-        load_entity_by_id_tx(tx, entity_id)?.ok_or(SyncStoreError::EntityNotFound(entity_id))?;
-    if !scope_allows_path(scope, &existing.path) {
-        return Err(SyncStoreError::Forbidden);
-    }
-    if existing.deleted || existing.revision != base_revision || existing.path != expected_path {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: "trash base revision or path mismatch".into(),
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(existing.path),
-            deleted: Some(existing.deleted),
-        })));
-    }
-
-    let now = OffsetDateTime::now_utc();
-    let date_prefix = format!(
-        "{:04}-{:02}-{:02}",
-        now.year(),
-        u8::from(now.month()),
-        now.day()
-    );
-    let trashed_rel = format!("_trash/{date_prefix}/{}", existing.path);
-    let src_canonical = CanonicalPath::parse(&existing.path)?;
-    if let Ok(src) = vault.resolve_existing(&src_canonical) {
-        let trash_canonical = CanonicalPath::parse(&trashed_rel)?;
-        let dst = resolve_or_create_parents(vault, &trash_canonical)?;
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(&src, &dst)?;
-    }
-
-    Ok(EntityMutation {
-        entity_id,
-        kind: existing.kind,
-        path: existing.path,
-        revision: existing.revision.saturating_add(1),
-        content_hash: existing.content_hash,
-        size_bytes: existing.size_bytes,
-        deleted: true,
-        trashed_path: Some(trashed_rel),
-        operation_id: Some(operation_id),
-        device_id: Some(device_id),
-        timestamp: now_rfc3339(),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_restore(
-    tx: &Connection,
-    vault: &VaultRoot,
-    scope: Option<&CanonicalPath>,
-    entity_id: EntityId,
-    base_revision: u64,
-    target_path: Option<&str>,
-    operation_id: OperationId,
-    device_id: DeviceId,
-) -> Result<EntityMutation, SyncStoreError> {
-    let existing =
-        load_entity_by_id_tx(tx, entity_id)?.ok_or(SyncStoreError::EntityNotFound(entity_id))?;
-    let restore_raw = target_path.unwrap_or(&existing.path);
-    let restore_canonical = validate_portable_sync_path(restore_raw, existing.kind)?;
-    if !scope_allows_path(scope, &existing.path)
-        || !scope_allows_path(scope, restore_canonical.as_str())
-    {
-        return Err(SyncStoreError::Forbidden);
-    }
-    if !existing.deleted || existing.revision != base_revision {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: "restore requires deleted tombstone at matching base_revision".into(),
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(existing.path),
-            deleted: Some(existing.deleted),
-        })));
-    }
-    ensure_no_case_path_collision_tx(tx, restore_canonical.as_str(), Some(entity_id))?;
-
-    let dst = resolve_or_create_parents(vault, &restore_canonical)?;
-    if dst.exists() {
-        return Err(SyncStoreError::Conflict(Box::new(SyncConflictDetails {
-            reason: "restore destination already exists".into(),
-            entity_id: Some(existing.entity_id),
-            current_revision: Some(existing.revision),
-            current_hash: existing.content_hash,
-            current_path: Some(restore_canonical.as_str().to_owned()),
-            deleted: Some(existing.deleted),
-        })));
-    }
-    if let Some(trashed) = &existing.trashed_path {
-        let trash_canonical = CanonicalPath::parse(trashed)?;
-        let src = vault
-            .resolve_existing(&trash_canonical)
-            .map_err(|err| SyncStoreError::Integrity(err.to_string()))?;
-        fs::rename(&src, &dst)?;
-    }
-
-    Ok(EntityMutation {
-        entity_id,
-        kind: existing.kind,
-        path: restore_canonical.to_string(),
-        revision: existing.revision.saturating_add(1),
-        content_hash: existing.content_hash,
-        size_bytes: existing.size_bytes,
-        deleted: false,
-        trashed_path: None,
-        operation_id: Some(operation_id),
-        device_id: Some(device_id),
-        timestamp: now_rfc3339(),
-    })
-}
-
-fn ensure_no_case_path_collision_tx(
+pub(super) fn ensure_no_case_path_collision_tx(
     tx: &Connection,
     path: &str,
     ignore_entity: Option<EntityId>,
@@ -933,10 +635,10 @@ fn ensure_no_case_path_collision_tx(
     Ok(())
 }
 
-fn resolve_or_create_parents(
+pub(super) fn resolve_or_create_parents(
     vault: &VaultRoot,
     canonical: &CanonicalPath,
-) -> Result<std::path::PathBuf, SyncStoreError> {
+) -> Result<PathBuf, SyncStoreError> {
     let segments: Vec<&str> = canonical.segments().collect();
     if let Some((_, parents)) = segments.split_last() {
         let mut dir = vault.canonical_path().to_path_buf();
@@ -952,7 +654,7 @@ fn resolve_or_create_parents(
         .map_err(|err| SyncStoreError::Integrity(err.to_string()))
 }
 
-fn write_atomic_file(target: &Path, bytes: &[u8]) -> Result<(), SyncStoreError> {
+pub(super) fn write_atomic_file(target: &Path, bytes: &[u8]) -> Result<(), SyncStoreError> {
     let parent = target
         .parent()
         .ok_or_else(|| SyncStoreError::Integrity("missing parent directory".into()))?;
@@ -975,11 +677,12 @@ fn write_atomic_file(target: &Path, bytes: &[u8]) -> Result<(), SyncStoreError> 
     Ok(())
 }
 
-fn scan_markdown_files(
+fn scan_vault_files(
     dir: &Path,
     segments: &mut Vec<String>,
-    max_bytes: u64,
-    out: &mut BTreeMap<String, Vec<u8>>,
+    max_markdown_bytes: u64,
+    max_attachment_bytes: u64,
+    out: &mut BTreeMap<String, (EntityKind, Vec<u8>)>,
 ) -> Result<(), SyncStoreError> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -995,17 +698,28 @@ fn scan_markdown_files(
         }
         segments.push(name.clone());
         if meta.is_dir() {
-            scan_markdown_files(&entry.path(), segments, max_bytes, out)?;
-        } else if meta.is_file()
-            && Path::new(&name).extension().is_some_and(|ext| ext == "md")
-            && meta.len() <= max_bytes
-        {
+            scan_vault_files(
+                &entry.path(),
+                segments,
+                max_markdown_bytes,
+                max_attachment_bytes,
+                out,
+            )?;
+        } else if meta.is_file() {
             let rel = segments.join("/");
-            if MarkdownPath::parse(&rel).is_ok()
+            if Path::new(&name).extension().is_some_and(|ext| ext == "md") {
+                if meta.len() <= max_markdown_bytes
+                    && MarkdownPath::parse(&rel).is_ok()
+                    && let Ok(bytes) = fs::read(entry.path())
+                    && std::str::from_utf8(&bytes).is_ok()
+                {
+                    out.insert(rel, (EntityKind::Markdown, bytes));
+                }
+            } else if meta.len() <= max_attachment_bytes
+                && AttachmentPath::parse(&rel).is_ok()
                 && let Ok(bytes) = fs::read(entry.path())
-                && std::str::from_utf8(&bytes).is_ok()
             {
-                out.insert(rel, bytes);
+                out.insert(rel, (EntityKind::Attachment, bytes));
             }
         }
         segments.pop();
@@ -1256,7 +970,7 @@ fn load_all_entities_tx(conn: &Connection) -> Result<Vec<SyncEntityRecord>, Sync
     Ok(out)
 }
 
-fn load_entity_by_id_tx(
+pub(super) fn load_entity_by_id_tx(
     conn: &Connection,
     entity_id: EntityId,
 ) -> Result<Option<SyncEntityRecord>, SyncStoreError> {

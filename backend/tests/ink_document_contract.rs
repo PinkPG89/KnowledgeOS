@@ -163,7 +163,7 @@ fn layer_identity_is_unique_and_blank_canvas_remains_representable() {
         value["layers"][0]["strokes"] = serde_json::json!([]);
     });
     let document = InkDocument::parse_json(&blank).expect("blank authored canvas");
-    assert!(document.layers()[0].strokes().is_empty());
+    assert_eq!(document.layers()[0].strokes(), []);
 }
 
 #[test]

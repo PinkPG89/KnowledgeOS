@@ -1,6 +1,9 @@
 mod client;
 mod schema;
 mod server;
+mod server_apply;
+
+pub use client::ConflictResolution;
 
 use std::{
     fmt, fs,

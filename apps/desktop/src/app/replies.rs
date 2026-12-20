@@ -214,6 +214,30 @@ impl Workspace {
                     result.restored_path
                 ));
             }
+            Reply::SyncUpdated {
+                status,
+                directory,
+                document,
+                metadata,
+            } => {
+                if let Some(directory) = directory {
+                    self.apply_directory(directory);
+                }
+                if let Some(doc) = document
+                    && let Some(session) = &mut self.document
+                    && session.document.path == doc.path
+                    && session.save_state == SaveState::Clean
+                {
+                    session.document = doc;
+                    if metadata.is_some() {
+                        session.metadata = metadata;
+                    }
+                    session.draft = session.document.content.clone();
+                    session.draft_base_hash = session.document.hash.clone();
+                }
+                self.sync_error = None;
+                self.sync_status = status;
+            }
             _ => unreachable!("workspace receives only content updates"),
         }
     }

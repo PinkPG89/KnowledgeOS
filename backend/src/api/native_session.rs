@@ -31,23 +31,26 @@ pub struct HandoffExchangeRequest {
 impl FromRequestParts<AppState> for AuthenticatedLocalSession {
     type Rejection = ApiError;
 
-    async fn from_request_parts(
+    fn from_request_parts(
         parts: &mut Parts,
         state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        enforce_trusted_origin(state, &parts.headers)?;
-        let resources = state
-            .native_provisioning
-            .as_ref()
-            .ok_or_else(ApiError::native_session_unavailable)?;
-        let secret =
-            session_cookie_secret(&parts.headers).ok_or_else(ApiError::invalid_local_session)?;
-        let authenticated_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc())
-            .map_err(|_| ApiError::native_session_unavailable())?;
-        resources
-            .session_gateway()
-            .authenticate(secret, authenticated_at)
-            .map_err(map_session_authentication_error)
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        let result = (|| {
+            enforce_trusted_origin(state, &parts.headers)?;
+            let resources = state
+                .native_provisioning
+                .as_ref()
+                .ok_or_else(ApiError::native_session_unavailable)?;
+            let secret = session_cookie_secret(&parts.headers)
+                .ok_or_else(ApiError::invalid_local_session)?;
+            let authenticated_at = Timestamp::try_from_datetime(OffsetDateTime::now_utc())
+                .map_err(|_| ApiError::native_session_unavailable())?;
+            resources
+                .session_gateway()
+                .authenticate(secret, authenticated_at)
+                .map_err(map_session_authentication_error)
+        })();
+        std::future::ready(result)
     }
 }
 

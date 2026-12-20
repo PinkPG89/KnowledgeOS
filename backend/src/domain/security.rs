@@ -978,7 +978,7 @@ mod tests {
             .evaluate(PolicyDestination::RemoteModel, &[])
             .expect("normal decision");
         assert_eq!(normal.action(), PolicyAction::Allow);
-        assert!(normal.finding_ids().is_empty());
+        assert_eq!(normal.finding_ids(), []);
     }
 
     #[test]

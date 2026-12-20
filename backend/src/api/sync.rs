@@ -1,8 +1,8 @@
 use axum::{
     Json, Router,
-    body::Body,
-    extract::{FromRequestParts, Path, Query, State, rejection::JsonRejection},
-    http::{HeaderValue, StatusCode, header, request::Parts},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::Response,
     routing::{delete, get, post},
 };
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     application::web_access::{Role, WebAccess},
     domain::{
-        knowledge_object::identity::BlobId,
+        knowledge_object::identity::{BlobId, ObjectId},
         sync::{
             DeviceId, EntityId, LogGenerationId, OperationId, SyncOperationPayload,
             SyncOperationReceipt,
@@ -21,9 +21,10 @@ use crate::{
     state::AppState,
 };
 
-use super::{error::ApiError, web_session::AuthenticatedWebRequest};
+use super::{error::ApiError, sync_local, web_session::AuthenticatedWebRequest};
 
 const DEFAULT_PAGE_LIMIT: usize = 100;
+const BLOB_UPLOAD_BODY_LIMIT: usize = 26 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -32,7 +33,13 @@ pub fn router() -> Router<AppState> {
         .route("/sync/v1/snapshot", get(get_snapshot))
         .route("/sync/v1/changes", get(get_changes))
         .route("/sync/v1/operations", post(submit_operation))
+        .route(
+            "/sync/v1/blobs",
+            post(upload_blob).layer(DefaultBodyLimit::max(BLOB_UPLOAD_BODY_LIMIT)),
+        )
         .route("/sync/v1/blobs/{blob_id}", get(get_blob))
+        .route("/sync/v1/objects/{object_id}", get(get_sync_object))
+        .merge(sync_local::router())
 }
 
 struct AuthenticatedSyncDevice {
@@ -174,11 +181,16 @@ async fn get_snapshot(
         .map_err(|_| ApiError::invalid_sync_request())?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
     let vault = state.vault.clone();
-    let max_bytes = state.config.max_markdown_bytes;
+    let max_markdown_bytes = state.config.max_markdown_bytes;
+    let max_attachment_bytes = state.config.max_attachment_bytes;
+    let object_storage = state.object_storage.clone();
     let scope = access.root.clone();
 
     let page = tokio::task::spawn_blocking(move || {
-        store.reconcile_vault_to_log(&vault, max_bytes)?;
+        store.reconcile_vault_to_log(&vault, max_markdown_bytes, max_attachment_bytes)?;
+        if let Some(storage) = object_storage.as_deref() {
+            store.reconcile_objects_to_log(storage)?;
+        }
         store.snapshot(scope.as_ref(), after_entity_id, limit)
     })
     .await
@@ -214,11 +226,16 @@ async fn get_changes(
         .map_err(|_| ApiError::invalid_sync_request())?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
     let vault = state.vault.clone();
-    let max_bytes = state.config.max_markdown_bytes;
+    let max_markdown_bytes = state.config.max_markdown_bytes;
+    let max_attachment_bytes = state.config.max_attachment_bytes;
+    let object_storage = state.object_storage.clone();
     let scope = access.root.clone();
 
     let page = tokio::task::spawn_blocking(move || {
-        store.reconcile_vault_to_log(&vault, max_bytes)?;
+        store.reconcile_vault_to_log(&vault, max_markdown_bytes, max_attachment_bytes)?;
+        if let Some(storage) = object_storage.as_deref() {
+            store.reconcile_objects_to_log(storage)?;
+        }
         store.changes(scope.as_ref(), query.cursor, expected_generation, limit)
     })
     .await
@@ -250,16 +267,23 @@ async fn submit_operation(
     let operation_id =
         OperationId::parse(&payload.operation_id).map_err(|_| ApiError::invalid_sync_request())?;
     let vault = state.vault.clone();
-    let max_bytes = state.config.max_markdown_bytes;
+    let max_markdown_bytes = state.config.max_markdown_bytes;
+    let max_attachment_bytes = state.config.max_attachment_bytes;
+    let object_storage = state.object_storage.clone();
     let account_id = access.id.clone();
     let scope = access.root.clone();
     let search_index = state.search_index.clone();
 
     let receipt = tokio::task::spawn_blocking(move || {
-        store.reconcile_vault_to_log(&vault, max_bytes)?;
+        store.reconcile_vault_to_log(&vault, max_markdown_bytes, max_attachment_bytes)?;
+        if let Some(storage) = object_storage.as_deref() {
+            store.reconcile_objects_to_log(storage)?;
+        }
         let receipt = store.apply_operation(
             &vault,
-            max_bytes,
+            object_storage.as_ref(),
+            max_markdown_bytes,
+            max_attachment_bytes,
             &account_id,
             device_id,
             scope.as_ref(),
@@ -270,7 +294,9 @@ async fn submit_operation(
             && let Some(index) = search_index
         {
             let sync = crate::infrastructure::index_sync::SearchIndexSynchronizer::new(
-                vault, max_bytes, index,
+                vault,
+                max_markdown_bytes,
+                index,
             );
             let _ = sync.reconcile();
         }
@@ -324,4 +350,94 @@ async fn get_blob(
         .header(header::ETAG, etag)
         .body(Body::from(bytes))
         .map_err(|_| ApiError::internal())
+}
+
+#[derive(Serialize)]
+struct UploadBlobResponse {
+    blob_id: String,
+    size_bytes: u64,
+}
+
+async fn upload_blob(
+    AuthenticatedSyncDevice { access, .. }: AuthenticatedSyncDevice,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<(StatusCode, Json<UploadBlobResponse>), ApiError> {
+    if !access.can_edit() {
+        return Err(ApiError::web_access_denied());
+    }
+    let store = state
+        .sync_store
+        .clone()
+        .ok_or_else(ApiError::sync_store_unavailable)?;
+    let expected_sha256 = headers
+        .get("x-content-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let max_bytes = state.config.max_attachment_bytes;
+
+    let (blob_id, size_bytes) = tokio::task::spawn_blocking(move || {
+        store.store_uploaded_blob(expected_sha256.as_deref(), max_bytes, &bytes)
+    })
+    .await
+    .map_err(|err| ApiError::task_failure(&err))?
+    .map_err(ApiError::from_sync_store)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(UploadBlobResponse {
+            blob_id: blob_id.to_string(),
+            size_bytes,
+        }),
+    ))
+}
+
+#[derive(Serialize)]
+struct SyncObjectResponse {
+    object_id: String,
+    revision: u64,
+    title: String,
+    tags: Vec<String>,
+    scope_root: String,
+    manifest_hash: String,
+    original_blob_id: String,
+    original_size_bytes: u64,
+    ink_document: Option<serde_json::Value>,
+}
+
+async fn get_sync_object(
+    AuthenticatedSyncDevice { access, .. }: AuthenticatedSyncDevice,
+    State(state): State<AppState>,
+    Path(raw_object_id): Path<String>,
+) -> Result<Json<SyncObjectResponse>, ApiError> {
+    let storage = state
+        .object_storage
+        .clone()
+        .ok_or_else(ApiError::sync_store_unavailable)?;
+    let object_id =
+        ObjectId::parse(&raw_object_id).map_err(|_| ApiError::invalid_sync_request())?;
+    let scope = access.root.clone();
+
+    let detail = tokio::task::spawn_blocking(move || storage.get_object(object_id, scope.as_ref()))
+        .await
+        .map_err(|err| ApiError::task_failure(&err))?
+        .map_err(ApiError::from_object_storage)?;
+    let ink_document = detail
+        .ink_document
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| ApiError::internal())?;
+
+    Ok(Json(SyncObjectResponse {
+        object_id: detail.summary.object_id.to_string(),
+        revision: detail.summary.revision,
+        title: detail.summary.title,
+        tags: detail.summary.tags,
+        scope_root: detail.summary.scope_root,
+        manifest_hash: detail.summary.manifest_hash,
+        original_blob_id: detail.summary.original_blob_id,
+        original_size_bytes: detail.summary.original_size_bytes,
+        ink_document,
+    }))
 }

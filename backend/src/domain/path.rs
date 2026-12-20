@@ -59,7 +59,7 @@ impl CanonicalPath {
     ///
     /// `DoubleEndedIterator` 트레이트 타입으로 반환하므로, 앞에서부터 순회할 수도 있고
     /// 뒤에서부터 거꾸로 순회(예: 파일 확장자를 구하기 위해 뒤에서부터 첫 슬래시를 찾음)할 수도 있습니다.
-    #[must_use]
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn segments(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.0.split('/')
     }

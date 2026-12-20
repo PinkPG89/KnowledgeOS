@@ -344,7 +344,7 @@ mod tests {
                 "없는 단어",
             ))
             .expect("candidates");
-        assert!(candidates.is_empty());
+        assert_eq!(candidates, Vec::new());
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::{
     attachments::AttachmentCache,
     drafts::DraftStore,
     platform,
+    sync::SyncStatusSnapshot,
     workspace::{INTRO_PATH, Job, Reply, Worker, WorkspaceMode},
 };
 
@@ -83,6 +84,13 @@ pub(crate) struct Workspace {
     move_target_path: String,
     showing_trash: bool,
     trash_entries: Vec<TrashEntry>,
+    showing_sync: bool,
+    sync_status: SyncStatusSnapshot,
+    sync_address: String,
+    sync_account: String,
+    sync_key: Zeroizing<String>,
+    sync_device_name: String,
+    sync_error: Option<String>,
     focus_new_note: bool,
     focus_editor: bool,
 }
@@ -106,6 +114,7 @@ pub(crate) enum Pending {
     Search(String),
     Create,
     Save { path: String },
+    Sync,
     Logout,
 }
 
@@ -275,6 +284,21 @@ impl App {
             }
             Err(error) => {
                 let logged_in = self.workspace.is_some();
+                if matches!(pending, Some(Pending::Sync)) {
+                    if let Some(workspace) = &mut self.workspace {
+                        if error == Error::LoginRequired {
+                            workspace.sync_status.auth_expired = true;
+                            workspace.sync_error = Some(
+                                "동기화 인증이 만료됐거나 폐기됐습니다. 중앙 서버에 다시 연결하세요."
+                                    .into(),
+                            );
+                        } else {
+                            workspace.sync_error =
+                                Some(error_message(&error, logged_in, pending.as_ref()));
+                        }
+                    }
+                    return;
+                }
                 if error == Error::LoginRequired || matches!(pending, Some(Pending::Logout)) {
                     self.flush_draft_now();
                     self.workspace = None;
@@ -406,6 +430,13 @@ impl Workspace {
             move_target_path: String::new(),
             showing_trash: false,
             trash_entries: Vec::new(),
+            showing_sync: false,
+            sync_status: SyncStatusSnapshot::default(),
+            sync_address: "127.0.0.1:3000".into(),
+            sync_account: "editor".into(),
+            sync_key: Zeroizing::new(String::new()),
+            sync_device_name: format!("KnowledgeOS-{}", std::env::consts::OS),
+            sync_error: None,
             focus_new_note: false,
             focus_editor: false,
         }

@@ -12,6 +12,7 @@ use crate::{
     drafts::sha256_prefixed,
     local_core::LocalCore,
     platform,
+    sync::{self, SyncConnection, SyncStatusSnapshot},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +70,24 @@ pub(crate) enum Job {
         trashed_path: String,
         directory: String,
     },
+    ConnectSync {
+        address: String,
+        account: String,
+        key: Zeroizing<String>,
+        device_name: String,
+        directory: String,
+        open_document: Option<String>,
+    },
+    RunSync {
+        directory: String,
+        open_document: Option<String>,
+    },
+    ResolveSyncConflict {
+        entity_id: String,
+        keep_local: bool,
+        directory: String,
+        open_document: Option<String>,
+    },
     Logout,
 }
 
@@ -122,11 +141,21 @@ pub(crate) enum Reply {
         directory: Option<Directory>,
         trash: Vec<TrashEntry>,
     },
+    SyncUpdated {
+        status: SyncStatusSnapshot,
+        directory: Option<Directory>,
+        document: Option<Document>,
+        metadata: Option<DocumentMetadata>,
+    },
     LoggedOut,
 }
 
 enum Source {
-    Standalone { api: Api, _core: Box<LocalCore> },
+    Standalone {
+        api: Api,
+        _core: Box<LocalCore>,
+        sync: Option<SyncConnection>,
+    },
     Local(Api),
     Demo(DemoVault),
 }
@@ -162,7 +191,7 @@ impl Worker {
 async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> {
     match job {
         Job::OpenLocalVault { vault_path } => {
-            if let Some(Source::Standalone { api, _core }) = source.take() {
+            if let Some(Source::Standalone { api, _core, .. }) = source.take() {
                 let _ = api.logout().await;
                 drop(_core);
             }
@@ -184,6 +213,7 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
             *source = Some(Source::Standalone {
                 api,
                 _core: Box::new(core),
+                sync: None,
             });
             Ok(Reply::Workspace {
                 origin,
@@ -198,7 +228,7 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
             account,
             key,
         } => {
-            if let Some(Source::Standalone { api, _core }) = source.take() {
+            if let Some(Source::Standalone { api, _core, .. }) = source.take() {
                 let _ = api.logout().await;
                 drop(_core);
             }
@@ -223,7 +253,7 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
             })
         }
         Job::Demo => {
-            if let Some(Source::Standalone { api, _core }) = source.take() {
+            if let Some(Source::Standalone { api, _core, .. }) = source.take() {
                 let _ = api.logout().await;
                 drop(_core);
             }
@@ -238,12 +268,75 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
                 mode: WorkspaceMode::Demo,
             })
         }
+        Job::ConnectSync {
+            address,
+            account,
+            key,
+            device_name,
+            directory,
+            open_document,
+        } => {
+            let Some(Source::Standalone { api, sync, .. }) = source.as_mut() else {
+                return Err(Error::Forbidden);
+            };
+            let conn = sync::connect_device(&address, &account, &key, &device_name).await?;
+            let status = sync::run_sync_cycle(api, &conn).await?;
+            *sync = Some(conn);
+            let refreshed_dir = api.directory(&directory).await.ok();
+            let (doc, meta) = reload_open_doc(api, open_document.as_deref()).await;
+            Ok(Reply::SyncUpdated {
+                status,
+                directory: refreshed_dir,
+                document: doc,
+                metadata: meta,
+            })
+        }
+        Job::RunSync {
+            directory,
+            open_document,
+        } => {
+            let Some(Source::Standalone { api, sync, .. }) = source.as_mut() else {
+                return Err(Error::Forbidden);
+            };
+            let status = if let Some(conn) = sync.as_ref() {
+                sync::run_sync_cycle(api, conn).await?
+            } else {
+                sync::fetch_local_status(api, None, None, false).await?
+            };
+            let refreshed_dir = api.directory(&directory).await.ok();
+            let (doc, meta) = reload_open_doc(api, open_document.as_deref()).await;
+            Ok(Reply::SyncUpdated {
+                status,
+                directory: refreshed_dir,
+                document: doc,
+                metadata: meta,
+            })
+        }
+        Job::ResolveSyncConflict {
+            entity_id,
+            keep_local,
+            directory,
+            open_document,
+        } => {
+            let Some(Source::Standalone { api, sync, .. }) = source.as_mut() else {
+                return Err(Error::Forbidden);
+            };
+            let status = sync::resolve_conflict(api, sync.as_ref(), &entity_id, keep_local).await?;
+            let refreshed_dir = api.directory(&directory).await.ok();
+            let (doc, meta) = reload_open_doc(api, open_document.as_deref()).await;
+            Ok(Reply::SyncUpdated {
+                status,
+                directory: refreshed_dir,
+                document: doc,
+                metadata: meta,
+            })
+        }
         Job::Logout => {
             match source.take() {
                 Some(Source::Local(api)) => {
                     api.logout().await?;
                 }
-                Some(Source::Standalone { api, _core }) => {
+                Some(Source::Standalone { api, _core, .. }) => {
                     let _ = api.logout().await;
                     drop(_core);
                 }
@@ -369,6 +462,22 @@ async fn local(api: &Api, job: Job) -> Result<Reply, Error> {
         }
         _ => unreachable!("session jobs are handled by the worker"),
     }
+}
+
+async fn reload_open_doc(
+    api: &Api,
+    open_document: Option<&str>,
+) -> (Option<Document>, Option<DocumentMetadata>) {
+    let Some(path) = open_document else {
+        return (None, None);
+    };
+    let doc = api.document(path).await.ok();
+    let meta = if doc.is_some() {
+        api.metadata(path).await.ok()
+    } else {
+        None
+    };
+    (doc, meta)
 }
 
 struct DemoNote {

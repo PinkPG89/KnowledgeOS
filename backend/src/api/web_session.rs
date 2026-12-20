@@ -23,17 +23,23 @@ pub(super) struct AuthenticatedWebRequest(pub(super) WebAccess);
 impl FromRequestParts<AppState> for AuthenticatedWebRequest {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let token = session_token(&state.config, &parts.headers)
-            .ok_or_else(ApiError::web_login_required)?;
-        let access = state
-            .web_sessions
-            .resolve(token, expected_account(&parts.headers))
-            .map_err(map_session_error)?;
-        if !matches!(parts.method, Method::GET | Method::HEAD) {
-            require_origin(&state.config, &parts.headers)?;
-        }
-        Ok(Self(access))
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl std::future::Future<Output = Result<Self, ApiError>> + Send {
+        let result = (|| {
+            let token = session_token(&state.config, &parts.headers)
+                .ok_or_else(ApiError::web_login_required)?;
+            let access = state
+                .web_sessions
+                .resolve(token, expected_account(&parts.headers))
+                .map_err(map_session_error)?;
+            if !matches!(parts.method, Method::GET | Method::HEAD) {
+                require_origin(&state.config, &parts.headers)?;
+            }
+            Ok(Self(access))
+        })();
+        std::future::ready(result)
     }
 }
 

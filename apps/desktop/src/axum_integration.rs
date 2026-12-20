@@ -843,3 +843,141 @@ fn standalone_local_core_lifecycle_create_search_restart_draft_recovery_and_sing
     drop(core2);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "spawns three live knowledgeos-backend processes (central + 2 standalone desktops); run with -- --include-ignored"]
+fn standalone_desktop_two_way_sync_with_central_server_and_conflict_resolution() {
+    use crate::{local_core::LocalCore, sync};
+
+    let central = BackendServer::start();
+    let seq = SERVER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "knowledgeos-desktop-sync-live-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+
+    let mac_vault = root.join("mac/vault");
+    let mac_state = root.join("mac/state");
+    let win_vault = root.join("win/vault");
+    let win_state = root.join("win/state");
+    fs::create_dir_all(mac_vault.join("team/notes")).unwrap();
+    fs::create_dir_all(win_vault.join("team/notes")).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let mac_core = LocalCore::start_with_state_root(&mac_vault, &mac_state).expect("mac core");
+    let win_core = LocalCore::start_with_state_root(&win_vault, &win_state).expect("win core");
+    let mac_api = runtime
+        .block_on(Api::login(
+            &mac_core.address_string(),
+            mac_core.account(),
+            mac_core.ephemeral_key(),
+        ))
+        .expect("mac login");
+    let win_api = runtime
+        .block_on(Api::login(
+            &win_core.address_string(),
+            win_core.account(),
+            win_core.ephemeral_key(),
+        ))
+        .expect("win login");
+
+    let mac_conn = runtime
+        .block_on(sync::connect_device(
+            &central.address,
+            "editor",
+            &central.editor_key,
+            "Mac-Standalone",
+        ))
+        .expect("connect mac");
+    let win_conn = runtime
+        .block_on(sync::connect_device(
+            &central.address,
+            "editor",
+            &central.editor_key,
+            "Windows-Standalone",
+        ))
+        .expect("connect win");
+
+    // Initial snapshot hydrate on both standalone desktops.
+    let s_mac = runtime
+        .block_on(sync::run_sync_cycle(&mac_api, &mac_conn))
+        .expect("mac initial sync");
+    let s_win = runtime
+        .block_on(sync::run_sync_cycle(&win_api, &win_conn))
+        .expect("win initial sync");
+    assert!(s_mac.conflicts.is_empty());
+    assert!(s_win.conflicts.is_empty());
+    assert_eq!(
+        fs::read_to_string(mac_vault.join("team/notes/sample.md")).unwrap(),
+        "# 공유 문서\n합성검색\n"
+    );
+    assert_eq!(
+        fs::read_to_string(win_vault.join("team/notes/sample.md")).unwrap(),
+        "# 공유 문서\n합성검색\n"
+    );
+
+    // Offline edits on both standalone desktops: same note + distinct new notes.
+    let mac_edit = "# 공유 문서\nMac 오프라인 수정\n";
+    let win_edit = "# 공유 문서\nWindows 오프라인 수정\n";
+    fs::write(mac_vault.join("team/notes/sample.md"), mac_edit).unwrap();
+    fs::write(mac_vault.join("team/notes/mac-only.md"), "# Mac 신규\n").unwrap();
+    fs::write(win_vault.join("team/notes/sample.md"), win_edit).unwrap();
+    fs::write(win_vault.join("team/notes/win-only.md"), "# Windows 신규\n").unwrap();
+
+    // Mac syncs first -> pushes cleanly.
+    let after_mac = runtime
+        .block_on(sync::run_sync_cycle(&mac_api, &mac_conn))
+        .expect("mac push");
+    assert!(after_mac.conflicts.is_empty());
+
+    // Windows syncs -> pulls Mac's new note, pushes its own new note, preserves conflict without overwriting!
+    let after_win = runtime
+        .block_on(sync::run_sync_cycle(&win_api, &win_conn))
+        .expect("win sync with conflict");
+    assert_eq!(after_win.conflicts.len(), 1);
+    assert_eq!(after_win.conflicts[0].path, "team/notes/sample.md");
+    assert_eq!(
+        fs::read_to_string(win_vault.join("team/notes/sample.md")).unwrap(),
+        win_edit
+    );
+    assert_eq!(
+        fs::read_to_string(win_vault.join("team/notes/mac-only.md")).unwrap(),
+        "# Mac 신규\n"
+    );
+
+    // Resolve conflict on Windows by keeping local edit & re-pushing, then sync Mac to converge.
+    let entity_id = after_win.conflicts[0].entity_id.clone();
+    let resolved = runtime
+        .block_on(sync::resolve_conflict(
+            &win_api,
+            Some(&win_conn),
+            &entity_id,
+            true,
+        ))
+        .expect("resolve keep local");
+    assert!(resolved.conflicts.is_empty());
+
+    let converged_mac = runtime
+        .block_on(sync::run_sync_cycle(&mac_api, &mac_conn))
+        .expect("mac converge");
+    assert!(converged_mac.conflicts.is_empty());
+    assert_eq!(
+        fs::read_to_string(mac_vault.join("team/notes/sample.md")).unwrap(),
+        win_edit
+    );
+    assert_eq!(
+        fs::read_to_string(mac_vault.join("team/notes/win-only.md")).unwrap(),
+        "# Windows 신규\n"
+    );
+
+    let _ = runtime.block_on(mac_api.logout());
+    let _ = runtime.block_on(win_api.logout());
+    drop(mac_core);
+    drop(win_core);
+    let _ = fs::remove_dir_all(&root);
+}

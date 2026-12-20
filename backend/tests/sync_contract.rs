@@ -16,16 +16,23 @@ use tower::ServiceExt;
 use knowledgeos_backend::{
     build_router_from_state,
     config::AppConfig,
-    domain::sync::{
-        EntityId, EntityKind, LogGenerationId, OperationId, SyncChangeEvent, SyncEntityRecord,
-        SyncOperationPayload, SyncOperationReceipt, SyncVaultId,
+    domain::{
+        knowledge_object::identity::ObjectId,
+        sync::{
+            EntityId, EntityKind, LinkedMarkdownUpdate, LogGenerationId, OperationId,
+            SyncChangeEvent, SyncEntityRecord, SyncOperationPayload, SyncOperationReceipt,
+            SyncVaultId,
+        },
     },
     infrastructure::{
-        sync_store::{ChangesPage, SnapshotPage, SyncStore},
+        sync_store::{ChangesPage, ConflictResolution, SnapshotPage, SyncStore},
         vault::VaultRoot,
     },
     state::AppState,
 };
+use sha2::{Digest, Sha256};
+
+const VALID_INK_FIXTURE: &str = include_str!("fixtures/ink/v1/valid-minimal.json");
 
 const EDITOR_A_TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const READER_A_TOKEN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -227,6 +234,7 @@ async fn device_registration_scope_isolation_and_revocation() {
             kind: EntityKind::Markdown,
             path: "team-a/denied.md".into(),
             content_utf8: Some("# denied\n".into()),
+            blob_id: None,
         },
     )
     .await;
@@ -272,6 +280,7 @@ async fn idempotent_operations_portable_paths_and_case_collisions() {
         kind: EntityKind::Markdown,
         path: "team-a/Note.md".into(),
         content_utf8: Some("# 초안\n".into()),
+        blob_id: None,
     };
 
     let first = submit_op(&app, &token, op_id, &create).await;
@@ -294,6 +303,7 @@ async fn idempotent_operations_portable_paths_and_case_collisions() {
         kind: EntityKind::Markdown,
         path: "team-a/Note.md".into(),
         content_utf8: Some("# 다른 내용\n".into()),
+        blob_id: None,
     };
     let conflict = submit_op(&app, &token, op_id, &tampered).await;
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
@@ -308,6 +318,7 @@ async fn idempotent_operations_portable_paths_and_case_collisions() {
         kind: EntityKind::Markdown,
         path: "team-a/note.md".into(),
         content_utf8: Some("# 대소문자 충돌\n".into()),
+        blob_id: None,
     };
     let collision_resp = submit_op(&app, &token, OperationId::generate(), &case_collision).await;
     assert_eq!(collision_resp.status(), StatusCode::CONFLICT);
@@ -319,6 +330,7 @@ async fn idempotent_operations_portable_paths_and_case_collisions() {
             kind: EntityKind::Markdown,
             path: bad_path.into(),
             content_utf8: Some("x".into()),
+            blob_id: None,
         };
         let resp = submit_op(&app, &token, OperationId::generate(), &bad).await;
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -550,6 +562,7 @@ async fn move_trash_stale_tombstone_restore_and_server_resnapshot_required() {
             kind: EntityKind::Markdown,
             path: "team-a/원본.md".into(),
             content_utf8: Some("# 이동·삭제 테스트\n".into()),
+            blob_id: None,
         },
     )
     .await;
@@ -632,4 +645,365 @@ async fn move_trash_stale_tombstone_restore_and_server_resnapshot_required() {
         resnap_json["error"]["details"]["current_generation"],
         new_gen.to_string()
     );
+}
+
+async fn upload_sync_blob(
+    app: &axum::Router,
+    token: &str,
+    bytes: &[u8],
+    sha_header: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::post("/api/sync/v1/blobs")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-content-sha256", sha_header)
+                .body(Body::from(bytes.to_vec()))
+                .expect("request"),
+        )
+        .await
+        .expect("response")
+}
+
+fn sha256_prefixed(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+#[tokio::test]
+async fn attachment_binary_upload_replace_and_download_preserves_exact_bytes() {
+    let (_root, state, app) = setup_central();
+    let cookie = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+    let (_id, token) = register_device(&app, &cookie, "Desktop-Attach").await;
+
+    let png_v1: &[u8] = b"\x89PNG\r\n\x1a\nVERSION1_PAYLOAD_BYTES";
+    let png_v2: &[u8] = b"\x89PNG\r\n\x1a\nVERSION2_UPDATED_BYTES";
+    let hash_v1 = sha256_prefixed(png_v1);
+    let hash_v2 = sha256_prefixed(png_v2);
+
+    // Mismatched X-Content-Sha256 is rejected.
+    let bad_upload = upload_sync_blob(&app, &token, png_v1, &hash_v2).await;
+    assert_eq!(bad_upload.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let uploaded_v1 = upload_sync_blob(&app, &token, png_v1, &hash_v1).await;
+    assert_eq!(uploaded_v1.status(), StatusCode::CREATED);
+    let body_v1 = read_json(uploaded_v1).await;
+    assert_eq!(body_v1["blob_id"], hash_v1);
+
+    let entity_id = EntityId::generate();
+    // Disallowed attachment extension is rejected.
+    let bad_ext = submit_op(
+        &app,
+        &token,
+        OperationId::generate(),
+        &SyncOperationPayload::Create {
+            entity_id: EntityId::generate(),
+            kind: EntityKind::Attachment,
+            path: "team-a/virus.exe".into(),
+            content_utf8: None,
+            blob_id: Some(hash_v1.clone()),
+        },
+    )
+    .await;
+    assert_eq!(bad_ext.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Create + ReplaceAttachment materialize exact bytes and allow scoped download.
+    let created = submit_created_receipt(
+        &app,
+        &token,
+        &SyncOperationPayload::Create {
+            entity_id,
+            kind: EntityKind::Attachment,
+            path: "team-a/_attachments/diagram.png".into(),
+            content_utf8: None,
+            blob_id: Some(hash_v1.clone()),
+        },
+    )
+    .await;
+    let disk_file = state
+        .vault
+        .canonical_path()
+        .join("team-a/_attachments/diagram.png");
+    assert_eq!(fs::read(&disk_file).expect("v1 disk"), png_v1);
+
+    let uploaded_v2 = upload_sync_blob(&app, &token, png_v2, &hash_v2).await;
+    assert_eq!(uploaded_v2.status(), StatusCode::CREATED);
+    let updated = submit_created_receipt(
+        &app,
+        &token,
+        &SyncOperationPayload::ReplaceAttachment {
+            entity_id,
+            base_revision: created.revision,
+            base_hash: hash_v1,
+            blob_id: hash_v2.clone(),
+        },
+    )
+    .await;
+    assert_eq!(updated.revision, 2);
+    assert_eq!(fs::read(&disk_file).expect("v2 disk"), png_v2);
+
+    let download = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/api/sync/v1/blobs/{hash_v2}?entity_id={entity_id}"
+            ))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(download.status(), StatusCode::OK);
+    let downloaded = download
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(downloaded.as_ref(), png_v2);
+}
+
+#[tokio::test]
+async fn move_with_links_bundle_is_atomic_and_rejects_stale_linked_note() {
+    let (_root, state, app) = setup_central();
+    let cookie = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+    let (_id, token) = register_device(&app, &cookie, "Desktop-Links").await;
+
+    let target_id = EntityId::generate();
+    let linker_id = EntityId::generate();
+    let target = submit_created_receipt(
+        &app,
+        &token,
+        &SyncOperationPayload::Create {
+            entity_id: target_id,
+            kind: EntityKind::Markdown,
+            path: "team-a/old.md".into(),
+            content_utf8: Some("# 대상 문서\n".into()),
+            blob_id: None,
+        },
+    )
+    .await;
+    let linker = submit_created_receipt(
+        &app,
+        &token,
+        &SyncOperationPayload::Create {
+            entity_id: linker_id,
+            kind: EntityKind::Markdown,
+            path: "team-a/index.md".into(),
+            content_utf8: Some("참고: [대상](./old.md)\n".into()),
+            blob_id: None,
+        },
+    )
+    .await;
+
+    // Stale linked note revision rejects the ENTIRE bundle without moving target or editing linker.
+    let stale_bundle = submit_op(
+        &app,
+        &token,
+        OperationId::generate(),
+        &SyncOperationPayload::MoveWithLinks {
+            entity_id: target_id,
+            base_revision: target.revision,
+            from_path: "team-a/old.md".into(),
+            to_path: "team-a/new.md".into(),
+            link_updates: vec![LinkedMarkdownUpdate {
+                entity_id: linker_id,
+                base_revision: 99,
+                base_hash: linker.content_hash.clone().expect("hash"),
+                content_utf8: "참고: [대상](./new.md)\n".into(),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(stale_bundle.status(), StatusCode::CONFLICT);
+    assert!(state.vault.canonical_path().join("team-a/old.md").is_file());
+    assert!(!state.vault.canonical_path().join("team-a/new.md").exists());
+    assert_eq!(
+        fs::read_to_string(state.vault.canonical_path().join("team-a/index.md")).expect("index"),
+        "참고: [대상](./old.md)\n"
+    );
+
+    // Valid bundle moves target and rewrites linking note atomically in one receipt.
+    let moved = submit_created_receipt(
+        &app,
+        &token,
+        &SyncOperationPayload::MoveWithLinks {
+            entity_id: target_id,
+            base_revision: target.revision,
+            from_path: "team-a/old.md".into(),
+            to_path: "team-a/new.md".into(),
+            link_updates: vec![LinkedMarkdownUpdate {
+                entity_id: linker_id,
+                base_revision: linker.revision,
+                base_hash: linker.content_hash.expect("hash"),
+                content_utf8: "참고: [대상](./new.md)\n".into(),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(moved.path, "team-a/new.md");
+    assert!(state.vault.canonical_path().join("team-a/new.md").is_file());
+    assert_eq!(
+        fs::read_to_string(state.vault.canonical_path().join("team-a/index.md")).expect("updated"),
+        "참고: [대상](./new.md)\n"
+    );
+}
+
+#[tokio::test]
+async fn ink_object_two_way_sync_conflict_and_local_conflict_resolution() {
+    let (_root, _state, app) = setup_central();
+    let editor_cookie = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+    let peer_cookie = web::login(&app, web::ORIGIN, "editor-b", EDITOR_B_TOKEN).await;
+    let (_id_a, token_a) = register_device(&app, &editor_cookie, "Galaxy-Tab").await;
+    let (_id_b, token_b) = register_device(&app, &peer_cookie, "Other-Team").await;
+
+    let object_id = ObjectId::generate();
+    let created = submit_created_receipt(
+        &app,
+        &token_a,
+        &SyncOperationPayload::UpsertInkObject {
+            object_id,
+            base_revision: 0,
+            base_manifest_hash: None,
+            path: "team-a/필기노트.ink".into(),
+            ink_document_json: VALID_INK_FIXTURE.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(created.kind, EntityKind::KnowledgeObject);
+    assert_eq!(created.revision, 1);
+
+    // Team A device can fetch the synced object; Team B is blocked with 403.
+    let fetch_ok = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/sync/v1/objects/{object_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(fetch_ok.status(), StatusCode::OK);
+    let obj_json = read_json(fetch_ok).await;
+    assert_eq!(obj_json["revision"], 1);
+
+    let fetch_denied = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/sync/v1/objects/{object_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token_b}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(fetch_denied.status(), StatusCode::FORBIDDEN);
+
+    // CAS update rev 1 -> rev 2 succeeds; stale rev 1 update fails with 409 sync_conflict.
+    let updated = submit_created_receipt(
+        &app,
+        &token_a,
+        &SyncOperationPayload::UpsertInkObject {
+            object_id,
+            base_revision: 1,
+            base_manifest_hash: created.content_hash.clone(),
+            path: "team-a/필기노트.ink".into(),
+            ink_document_json: VALID_INK_FIXTURE.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(updated.revision, 2);
+
+    let outdated = submit_op(
+        &app,
+        &token_a,
+        OperationId::generate(),
+        &SyncOperationPayload::UpsertInkObject {
+            object_id,
+            base_revision: 1,
+            base_manifest_hash: created.content_hash,
+            path: "team-a/필기노트.ink".into(),
+            ink_document_json: VALID_INK_FIXTURE.to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(outdated.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        read_json(outdated).await["error"]["details"]["current_revision"],
+        2
+    );
+}
+
+#[tokio::test]
+async fn local_sync_bridge_resolves_conflicts_keep_local_and_accept_server() {
+    let (_root, state, app) = setup_central();
+    let cookie = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+    let local_store = state.sync_store.as_ref().expect("sync store");
+    let conflict_entity = EntityId::generate();
+    let file_path = state.vault.canonical_path().join("team-a/conflict.md");
+    fs::write(&file_path, "# 로컬 편집\n").expect("write conflict file");
+    local_store
+        .record_push_conflict(
+            OperationId::generate(),
+            conflict_entity,
+            "team-a/conflict.md",
+            "concurrent edit",
+            Some("# 로컬 편집\n"),
+            Some(3),
+            Some(&sha256_prefixed("# 서버 편집\n".as_bytes())),
+            Some("# 서버 편집\n"),
+        )
+        .expect("record conflict");
+
+    // Resolve via local HTTP bridge (`accept_server`).
+    let resolve_resp = app
+        .clone()
+        .oneshot(
+            Request::post(format!(
+                "/api/sync/v1/local/conflicts/{conflict_entity}/resolve"
+            ))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, web::ORIGIN)
+            .header(header::COOKIE, &cookie)
+            .body(Body::from(
+                json!({ "resolution": ConflictResolution::AcceptServer }).to_string(),
+            ))
+            .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(resolve_resp.status(), StatusCode::OK);
+    assert_eq!(
+        fs::read_to_string(&file_path).expect("disk"),
+        "# 서버 편집\n"
+    );
+
+    // KeepLocal preserves local content and re-enqueues outbox entry targeting latest server base.
+    let keep_entity = EntityId::generate();
+    let keep_path = state.vault.canonical_path().join("team-a/keep.md");
+    fs::write(&keep_path, "# 내가 유지할 내용\n").expect("write keep");
+    let srv_hash = sha256_prefixed("# 서버 버전\n".as_bytes());
+    local_store
+        .record_push_conflict(
+            OperationId::generate(),
+            keep_entity,
+            "team-a/keep.md",
+            "concurrent edit",
+            Some("# 내가 유지할 내용\n"),
+            Some(5),
+            Some(&srv_hash),
+            Some("# 서버 버전\n"),
+        )
+        .expect("record keep conflict");
+    local_store
+        .resolve_local_conflict(&state.vault, keep_entity, ConflictResolution::KeepLocal)
+        .expect("keep local");
+    assert_eq!(
+        fs::read_to_string(&keep_path).expect("kept disk"),
+        "# 내가 유지할 내용\n"
+    );
+    let outbox = local_store.list_local_outbox().expect("outbox");
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(outbox[0].entity_id, keep_entity);
 }

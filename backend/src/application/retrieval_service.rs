@@ -503,7 +503,7 @@ mod tests {
         };
         assert!(context.text().contains("결정 사항: 금요일 배포"));
         assert_eq!(context.evidence().len(), 1);
-        assert!(context.redacted_finding_ids().is_empty());
+        assert_eq!(context.redacted_finding_ids(), []);
     }
 
     #[test]

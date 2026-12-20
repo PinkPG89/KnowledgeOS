@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::path::{CanonicalPath, MarkdownPath, PathError};
+use super::{
+    knowledge_object::identity::ObjectId,
+    path::{AttachmentPath, CanonicalPath, MarkdownPath, PathError},
+};
 
 /// 동기화 논리 Vault, 기기, 엔티티, 작업의 안정적인 식별자 검증 오류입니다.
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -57,6 +60,11 @@ macro_rules! define_sync_uuid {
             }
 
             #[must_use]
+            pub const fn from_uuid(uuid: Uuid) -> Self {
+                Self(uuid)
+            }
+
+            #[must_use]
             pub const fn as_uuid(&self) -> Uuid {
                 self.0
             }
@@ -102,6 +110,7 @@ pub enum EntityKind {
     Markdown,
     Attachment,
     Folder,
+    KnowledgeObject,
 }
 
 impl EntityKind {
@@ -111,6 +120,7 @@ impl EntityKind {
             Self::Markdown => "markdown",
             Self::Attachment => "attachment",
             Self::Folder => "folder",
+            Self::KnowledgeObject => "knowledge_object",
         }
     }
 
@@ -124,6 +134,7 @@ impl EntityKind {
             "markdown" => Ok(Self::Markdown),
             "attachment" => Ok(Self::Attachment),
             "folder" => Ok(Self::Folder),
+            "knowledge_object" => Ok(Self::KnowledgeObject),
             _ => Err("unknown sync entity kind"),
         }
     }
@@ -166,6 +177,15 @@ pub struct SyncChangeEvent {
     pub recorded_at: String,
 }
 
+/// `MoveWithLinks` 묶음 안에서 이동 대상과 함께 원자적으로 갱신할 연결 Markdown 노트입니다.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LinkedMarkdownUpdate {
+    pub entity_id: EntityId,
+    pub base_revision: u64,
+    pub base_hash: String,
+    pub content_utf8: String,
+}
+
 /// 클라이언트가 중앙 서버에 제출하는 조건부 동기화 변경 작업입니다.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -176,6 +196,8 @@ pub enum SyncOperationPayload {
         path: String,
         #[serde(default)]
         content_utf8: Option<String>,
+        #[serde(default)]
+        blob_id: Option<String>,
     },
     Replace {
         entity_id: EntityId,
@@ -183,11 +205,25 @@ pub enum SyncOperationPayload {
         base_hash: String,
         content_utf8: String,
     },
+    ReplaceAttachment {
+        entity_id: EntityId,
+        base_revision: u64,
+        base_hash: String,
+        blob_id: String,
+    },
     Move {
         entity_id: EntityId,
         base_revision: u64,
         from_path: String,
         to_path: String,
+    },
+    MoveWithLinks {
+        entity_id: EntityId,
+        base_revision: u64,
+        from_path: String,
+        to_path: String,
+        #[serde(default)]
+        link_updates: Vec<LinkedMarkdownUpdate>,
     },
     Trash {
         entity_id: EntityId,
@@ -199,6 +235,14 @@ pub enum SyncOperationPayload {
         base_revision: u64,
         #[serde(default)]
         target_path: Option<String>,
+    },
+    UpsertInkObject {
+        object_id: ObjectId,
+        base_revision: u64,
+        #[serde(default)]
+        base_manifest_hash: Option<String>,
+        path: String,
+        ink_document_json: String,
     },
 }
 
@@ -279,7 +323,8 @@ pub fn validate_portable_sync_path(
 ) -> Result<CanonicalPath, SyncDomainError> {
     let canonical = match kind {
         EntityKind::Markdown => MarkdownPath::parse(raw)?.as_canonical().clone(),
-        EntityKind::Attachment | EntityKind::Folder => CanonicalPath::parse(raw)?,
+        EntityKind::Attachment => AttachmentPath::parse(raw)?.as_canonical().clone(),
+        EntityKind::Folder | EntityKind::KnowledgeObject => CanonicalPath::parse(raw)?,
     };
     for segment in canonical.segments() {
         validate_portable_segment(segment)?;

@@ -276,6 +276,18 @@ pub(crate) struct Api {
 }
 
 impl Api {
+    pub(crate) fn socket_address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub(crate) fn session_cookie(&self) -> &HeaderValue {
+        &self.cookie
+    }
+
+    pub(crate) fn account_id(&self) -> &str {
+        &self.session.id
+    }
+
     pub async fn login(address: &str, id: &str, token: &str) -> Result<Self, Error> {
         let address = loopback_address(address)?;
         let url = endpoint(address, &["web", "session"]);
@@ -584,7 +596,7 @@ pub(crate) fn normalize_new_directory_path(
     Ok(path)
 }
 
-fn loopback_address(address: &str) -> Result<SocketAddr, Error> {
+pub(crate) fn loopback_address(address: &str) -> Result<SocketAddr, Error> {
     let address: SocketAddr = address.trim().parse().map_err(|_| Error::Address)?;
     if !address.ip().is_loopback() || address.port() == 0 {
         return Err(Error::Address);
@@ -592,7 +604,7 @@ fn loopback_address(address: &str) -> Result<SocketAddr, Error> {
     Ok(address)
 }
 
-fn endpoint(address: SocketAddr, segments: &[&str]) -> Url {
+pub(crate) fn endpoint(address: SocketAddr, segments: &[&str]) -> Url {
     let mut url = Url::parse(&format!("http://{address}/api/")).expect("valid socket address");
     url.path_segments_mut()
         .expect("HTTP URL")
@@ -618,7 +630,7 @@ fn path_endpoint(address: SocketAddr, prefix: &str, path: &str) -> Result<Url, E
     Ok(url)
 }
 
-fn request(method: Method, url: &Url) -> hyper::http::request::Builder {
+pub(crate) fn request(method: Method, url: &Url) -> hyper::http::request::Builder {
     let path = &url[url::Position::BeforePath..];
     let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
     Request::builder()
@@ -626,6 +638,41 @@ fn request(method: Method, url: &Url) -> hyper::http::request::Builder {
         .uri(path)
         .header(header::HOST, host)
         .header(header::CONNECTION, "close")
+}
+
+pub(crate) async fn exchange_raw(
+    address: SocketAddr,
+    request: Request<Full<Bytes>>,
+) -> Result<(StatusCode, hyper::HeaderMap, Bytes), Error> {
+    tokio::time::timeout(TIMEOUT, async {
+        let stream = TcpStream::connect(address)
+            .await
+            .map_err(|_| Error::Connection)?;
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|_| Error::Connection)?;
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(connection);
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|_| Error::Connection)?;
+        let status = response.status();
+        let (parts, body) = response.into_parts();
+        let limit = if status.is_success() {
+            RESPONSE_LIMIT
+        } else {
+            ERROR_RESPONSE_LIMIT
+        };
+        let bytes = Limited::new(body, limit)
+            .collect()
+            .await
+            .map_err(|_| Error::Response)?
+            .to_bytes();
+        Ok((status, parts.headers, bytes))
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
 }
 
 async fn exchange(

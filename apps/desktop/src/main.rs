@@ -8,6 +8,7 @@ mod axum_integration;
 mod drafts;
 mod local_core;
 mod platform;
+mod sync;
 mod workspace;
 
 use std::path::PathBuf;
