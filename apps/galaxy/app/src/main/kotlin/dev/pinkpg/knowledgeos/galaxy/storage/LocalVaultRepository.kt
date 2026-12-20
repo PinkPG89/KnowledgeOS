@@ -463,13 +463,24 @@ class LocalVaultRepository(private val rootDir: File) {
 
         val hits = mutableListOf<LocalNoteSearchHit>()
         for (summary in readIndex()) {
-            val body = if (summary.kind == VaultNoteKind.MARKDOWN) {
-                noteFileFor(summary.entityId, summary.kind)
+            val body = when (summary.kind) {
+                VaultNoteKind.MARKDOWN -> noteFileFor(summary.entityId, summary.kind)
                     .takeIf { it.isFile }
                     ?.readText(Charsets.UTF_8)
                     ?: ""
-            } else {
-                ""
+                VaultNoteKind.INK -> noteFileFor(summary.entityId, summary.kind)
+                    .takeIf { it.isFile }
+                    ?.let { file ->
+                        runCatching {
+                            val doc = decodeInkDocumentV1(file.readBytes())
+                            doc.extensions["com.knowledgeos.handwriting_text"]
+                                ?.jsonObject
+                                ?.values
+                                ?.joinToString("\n") { it.jsonPrimitive.content }
+                                .orEmpty()
+                        }.getOrDefault("")
+                    }
+                    ?: ""
             }
             val haystack = "${summary.path}\n${summary.title}\n$body".lowercase()
             if (tokens.all { haystack.contains(it) }) {

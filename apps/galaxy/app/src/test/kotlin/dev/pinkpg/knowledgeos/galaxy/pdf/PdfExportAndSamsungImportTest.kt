@@ -1,0 +1,130 @@
+package dev.pinkpg.knowledgeos.galaxy.pdf
+
+import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
+import dev.pinkpg.knowledgeos.galaxy.migration.SamsungNotesImporter
+import dev.pinkpg.knowledgeos.galaxy.storage.LocalVaultRepository
+import dev.pinkpg.knowledgeos.ink.InkSample
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PdfExportAndSamsungImportTest {
+    @Test
+    fun preservesOriginalPdfBytesAndExportsMultiPageVectorSharePdf() {
+        val dir = Files.createTempDirectory("galaxy-pdf-test").toFile()
+        try {
+            val pdfStore = PdfAnnotationStore(dir)
+            val originalPdf = (
+                "%PDF-1.4\n" +
+                    "1 0 obj << /Type /Page >> endobj\n" +
+                    "2 0 obj << /Type /Page >> endobj\n" +
+                    "%%EOF\n"
+                ).encodeToByteArray()
+
+            val preserved = pdfStore.preserveOriginalPdf("강의자료.pdf", originalPdf)
+            assertEquals(2, preserved.pageCount)
+            assertArrayEquals(originalPdf, pdfStore.readVerifiedOriginalPdf(preserved.sha256))
+
+            val annotationDoc = pdfStore.createAnnotationDocument(preserved)
+            val controller = InkCanvasController()
+            controller.loadDocument(annotationDoc)
+            assertEquals(2, controller.pageCount)
+
+            controller.addStroke(
+                listOf(
+                    InkSample(15_000, 20_000, 0L, 500, 0, 0),
+                    InkSample(60_000, 45_000, 10_000L, 550, 0, 0),
+                ),
+            )
+            controller.selectPage(1)
+            controller.addStroke(
+                listOf(
+                    InkSample(30_000, 30_000, 15_000L, 500, 0, 0),
+                    InkSample(90_000, 80_000, 25_000L, 550, 0, 0),
+                ),
+            )
+
+            // Export shareable multi-page vector PDF
+            val exported = SharePdfExporter.exportVectorPdf(controller.toDocument())
+            val exportedText = exported.toString(Charsets.US_ASCII)
+            assertTrue(exportedText.startsWith("%PDF-1.4\n"))
+            assertTrue(exportedText.contains("/Count 2"))
+            assertTrue(exportedText.contains("xref\n"))
+            assertTrue(exportedText.trimEnd().endsWith("%%EOF"))
+
+            // Original PDF bytes remain completely unmodified after annotation & export
+            assertArrayEquals(originalPdf, pdfStore.readVerifiedOriginalPdf(preserved.sha256))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importsSamsungSdocxSafelyRejectsZipSlipAndSearchesKoreanHandwritingText() {
+        val dir = Files.createTempDirectory("galaxy-samsung-import").toFile()
+        try {
+            val repo = LocalVaultRepository(dir.resolve("vault"))
+            val pdfStore = PdfAnnotationStore(dir.resolve("pdfs"))
+            val importer = SamsungNotesImporter(repo, pdfStore, dir.resolve("raw"))
+
+            // 1. Valid SDOCX ZIP with Korean XML text, PNG image, and proprietary binary entry
+            val validSdocx = buildZipBytes(
+                mapOf(
+                    "note/content.xml" to "<note><title>삼성노트 회의록</title><body>핵심 결정사항: 로컬 퍼스트 전환</body></note>".encodeToByteArray(),
+                    "media/diagram.png" to byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47),
+                    "proprietary/strokes.bin" to byteArrayOf(1, 2, 3, 4),
+                ),
+            )
+            val report = importer.importSdocx("2026-회의록.sdocx", validSdocx)
+            assertEquals("sdocx", report.sourceFormat)
+            assertTrue(report.extractedText.contains("로컬 퍼스트 전환"))
+            assertEquals(listOf("media/diagram.png"), report.preservedMediaEntries)
+            assertEquals(listOf("proprietary/strokes.bin"), report.unsupportedEntries)
+
+            // Imported note is searchable immediately in LocalVaultRepository
+            val sdocxHits = repo.searchNotes("로컬 퍼스트")
+            assertEquals(1, sdocxHits.size)
+            assertEquals(report.createdEntityId, sdocxHits.single().entityId)
+
+            // 2. Malicious Zip-slip entry (`../evil.md`) is strictly rejected
+            val maliciousZip = buildZipBytes(
+                mapOf("../evil.txt" to "pwned".encodeToByteArray()),
+            )
+            val zipErr = runCatching { importer.importSdocx("evil.sdocx", maliciousZip) }.exceptionOrNull()
+            assertTrue(zipErr is IllegalArgumentException)
+
+            // 3. Korean handwriting recognition text projection on an Ink note is searchable locally
+            val controller = InkCanvasController()
+            controller.addStroke(
+                listOf(
+                    InkSample(10_000, 10_000, 0L, 500, 0, 0),
+                    InkSample(30_000, 15_000, 5_000L, 500, 0, 0),
+                ),
+            )
+            controller.setPageRecognizedText(0, "손글씨 한국어 검색 검증 키워드")
+            val savedInk = repo.saveInkNoteOffline("galaxy/손글씨.ink", "손글씨 메모", controller.toDocument())
+
+            val handwritingHits = repo.searchNotes("한국어 검색 검증")
+            assertEquals(listOf(savedInk.summary.entityId), handwritingHits.map { it.entityId })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            for ((name, bytes) in entries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+}

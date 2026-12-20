@@ -41,6 +41,7 @@ import dev.pinkpg.knowledgeos.galaxy.capture.ActiveEditorTool
 import dev.pinkpg.knowledgeos.galaxy.capture.InkAuthoringHost
 import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.galaxy.capture.PalmRejectionFilter
+import dev.pinkpg.knowledgeos.galaxy.pdf.SharePdfExporter
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalInkRepository
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalNoteState
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalVaultRepository
@@ -114,6 +115,9 @@ fun NoteScreen(
     }
 
     val strokeCount = remember(canvasRevision, localState) { controller.currentStrokes.size }
+    val pageCount = remember(canvasRevision, localState) { controller.pageCount }
+    val activePageIndex = remember(canvasRevision, localState) { controller.activePageIndex }
+    val selectedCount = remember(canvasRevision, localState) { controller.selectedStrokeIds.size }
     val canUndo = remember(canvasRevision) { controller.canUndo }
     val canRedo = remember(canvasRevision) { controller.canRedo }
 
@@ -217,6 +221,14 @@ fun NoteScreen(
                             label = { Text("지우개") },
                         )
                         FilterChip(
+                            selected = activeTool == ActiveEditorTool.Lasso,
+                            onClick = {
+                                activeTool = ActiveEditorTool.Lasso
+                                controller.activeTool = ActiveEditorTool.Lasso
+                            },
+                            label = { Text(if (selectedCount > 0) "올가미 ($selectedCount)" else "올가미") },
+                        )
+                        FilterChip(
                             selected = stylusOnly,
                             onClick = {
                                 stylusOnly = !stylusOnly
@@ -226,6 +238,64 @@ fun NoteScreen(
                         )
 
                         Spacer(modifier = Modifier.weight(1f))
+
+                        OutlinedButton(
+                            enabled = activePageIndex > 0,
+                            onClick = {
+                                if (controller.selectPage(activePageIndex - 1)) {
+                                    canvasRevision++
+                                    hostRef?.refreshCommittedCanvas()
+                                }
+                            },
+                        ) {
+                            Text("◀")
+                        }
+                        Text(
+                            text = "${activePageIndex + 1}/$pageCount",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        OutlinedButton(
+                            enabled = activePageIndex + 1 < pageCount,
+                            onClick = {
+                                if (controller.selectPage(activePageIndex + 1)) {
+                                    canvasRevision++
+                                    hostRef?.refreshCommittedCanvas()
+                                }
+                            },
+                        ) {
+                            Text("▶")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                controller.addPage()
+                                canvasRevision++
+                                hostRef?.refreshCommittedCanvas()
+                                persistOfflineNow()
+                            },
+                        ) {
+                            Text("페이지 +")
+                        }
+                        if (selectedCount > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (controller.deleteSelectedStrokes() > 0) {
+                                        canvasRevision++
+                                        hostRef?.refreshCommittedCanvas()
+                                        persistOfflineNow()
+                                    }
+                                },
+                            ) {
+                                Text("선택 삭제")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val pdfBytes = SharePdfExporter.exportVectorPdf(controller.toDocument())
+                                syncBanner = "공유용 PDF 생성 완료 (${pdfBytes.size} bytes · ${pageCount}쪽)"
+                            },
+                        ) {
+                            Text("PDF 내보내기")
+                        }
 
                         OutlinedButton(
                             enabled = canUndo,

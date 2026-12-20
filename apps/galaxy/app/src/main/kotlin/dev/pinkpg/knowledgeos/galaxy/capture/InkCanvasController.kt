@@ -8,7 +8,10 @@ import dev.pinkpg.knowledgeos.ink.InkSample
 import dev.pinkpg.knowledgeos.ink.InkStroke
 import dev.pinkpg.knowledgeos.ink.InkTool
 import dev.pinkpg.knowledgeos.ink.UuidV7
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.math.hypot
 
@@ -16,19 +19,31 @@ enum class ActiveEditorTool {
     Pen,
     Highlighter,
     Eraser,
+    Lasso,
 }
 
+data class InkPageState(
+    val layerId: String,
+    val name: String,
+    val strokes: List<InkStroke>,
+    val recognizedText: String = "",
+)
+
 /**
- * 한 장의 필기 문서 상태(획 목록, 펜/형광펜/지우개, 실행 취소/재실행)를 관리합니다.
+ * 다중 페이지 필기 문서 상태(페이지 추가·전환·삭제, 펜/형광펜/지우개/올가미, 실행 취소/재실행,
+ * 필기 텍스트 검색 프로젝션)를 관리합니다.
  */
 class InkCanvasController(
     documentId: String = UuidV7.generate(),
     layerId: String = UuidV7.generate(),
     val canvas: InkCanvas = InkCoordinateMapper.DEFAULT_CANVAS,
 ) {
+    private data class HistorySnapshot(
+        val pages: List<InkPageState>,
+        val activePageIndex: Int,
+    )
+
     var documentId: String = documentId
-        private set
-    var layerId: String = layerId
         private set
 
     var activeTool: ActiveEditorTool = ActiveEditorTool.Pen
@@ -37,13 +52,33 @@ class InkCanvasController(
     var highlighterColorHex: String = "#f59e0b66"
     var highlighterSizeUm: Int = 4_000
 
-    private val strokes = mutableListOf<InkStroke>()
-    private val undoStack = ArrayDeque<List<InkStroke>>()
-    private val redoStack = ArrayDeque<List<InkStroke>>()
+    private val pages = mutableListOf(
+        InkPageState(layerId = layerId, name = "page-1", strokes = emptyList()),
+    )
+    private var currentPageIdx: Int = 0
+    private val selectedIds = linkedSetOf<String>()
+    private val undoStack = ArrayDeque<HistorySnapshot>()
+    private val redoStack = ArrayDeque<HistorySnapshot>()
     private var maxDurationUs: Long = 0L
+    private var extraExtensions: Map<String, JsonObject> = emptyMap()
+
+    val pageCount: Int
+        get() = pages.size
+
+    val activePageIndex: Int
+        get() = currentPageIdx
+
+    val layerId: String
+        get() = pages[currentPageIdx].layerId
 
     val currentStrokes: List<InkStroke>
-        get() = strokes.toList()
+        get() = pages[currentPageIdx].strokes
+
+    val allPages: List<InkPageState>
+        get() = pages.toList()
+
+    val selectedStrokeIds: Set<String>
+        get() = selectedIds.toSet()
 
     val canUndo: Boolean
         get() = undoStack.isNotEmpty()
@@ -53,15 +88,59 @@ class InkCanvasController(
 
     fun currentInkTool(): InkTool = when (activeTool) {
         ActiveEditorTool.Highlighter -> InkTool.Highlighter
-        ActiveEditorTool.Pen, ActiveEditorTool.Eraser -> InkTool.Pen
+        ActiveEditorTool.Pen, ActiveEditorTool.Eraser, ActiveEditorTool.Lasso -> InkTool.Pen
     }
 
     fun currentBrush(): InkBrush = when (activeTool) {
         ActiveEditorTool.Highlighter -> InkBrush(highlighterColorHex, highlighterSizeUm)
-        ActiveEditorTool.Pen, ActiveEditorTool.Eraser -> InkBrush(penColorHex, penSizeUm)
+        ActiveEditorTool.Pen, ActiveEditorTool.Eraser, ActiveEditorTool.Lasso -> InkBrush(penColorHex, penSizeUm)
     }
 
-    fun addStroke(samples: List<InkSample>, tool: InkTool = currentInkTool(), brush: InkBrush = currentBrush()): InkStroke? {
+    fun addPage(): Int {
+        pushUndoSnapshot()
+        selectedIds.clear()
+        val nextNum = pages.size + 1
+        pages.add(
+            InkPageState(
+                layerId = UuidV7.generate(),
+                name = "page-$nextNum",
+                strokes = emptyList(),
+            ),
+        )
+        currentPageIdx = pages.lastIndex
+        return currentPageIdx
+    }
+
+    fun selectPage(index: Int): Boolean {
+        if (index !in pages.indices || index == currentPageIdx) return false
+        selectedIds.clear()
+        currentPageIdx = index
+        return true
+    }
+
+    fun deleteActivePage(): Boolean {
+        if (pages.size <= 1) return false
+        pushUndoSnapshot()
+        selectedIds.clear()
+        pages.removeAt(currentPageIdx)
+        currentPageIdx = currentPageIdx.coerceAtMost(pages.lastIndex)
+        return true
+    }
+
+    fun setPageRecognizedText(pageIndex: Int, text: String) {
+        if (pageIndex !in pages.indices) return
+        pages[pageIndex] = pages[pageIndex].copy(recognizedText = text.trim())
+    }
+
+    fun setExtraExtension(key: String, value: JsonObject) {
+        extraExtensions = extraExtensions + (key to value)
+    }
+
+    fun addStroke(
+        samples: List<InkSample>,
+        tool: InkTool = currentInkTool(),
+        brush: InkBrush = currentBrush(),
+    ): InkStroke? {
         if (samples.isEmpty()) return null
         val normalizedSamples = enforceMonotonicSamples(samples)
         val stroke = InkStroke(
@@ -71,53 +150,141 @@ class InkCanvasController(
             samples = normalizedSamples,
         )
         pushUndoSnapshot()
-        strokes.add(stroke)
+        selectedIds.clear()
+        val page = pages[currentPageIdx]
+        pages[currentPageIdx] = page.copy(strokes = page.strokes + stroke)
         maxDurationUs = maxOf(maxDurationUs, normalizedSamples.last().elapsedUs)
         return stroke
     }
 
     /** Whole-stroke eraser: 지정한 좌표(um) 반경 안에 샘플이 있는 획을 제거합니다. */
     fun eraseAt(xUm: Int, yUm: Int, radiusUm: Int = 3_500): Int {
-        val hitIndices = strokes.indices.filter { idx ->
-            strokes[idx].samples.any { s ->
+        val page = pages[currentPageIdx]
+        val remaining = mutableListOf<InkStroke>()
+        var removed = 0
+        for (stroke in page.strokes) {
+            val hit = stroke.samples.any { s ->
                 hypot((s.xUm - xUm).toDouble(), (s.yUm - yUm).toDouble()) <= radiusUm.toDouble()
             }
+            if (hit) {
+                removed++
+            } else {
+                remaining.add(stroke)
+            }
         }
-        if (hitIndices.isEmpty()) return 0
+        if (removed == 0) return 0
         pushUndoSnapshot()
-        for (idx in hitIndices.asReversed()) {
-            strokes.removeAt(idx)
+        selectedIds.clear()
+        pages[currentPageIdx] = page.copy(strokes = remaining)
+        return removed
+    }
+
+    /** 올가미 다각형(um 좌표 목록) 내부에 샘플이 포함된 획을 선택합니다. */
+    fun selectStrokesInLasso(polygonUm: List<Pair<Int, Int>>): Set<String> {
+        selectedIds.clear()
+        if (polygonUm.size < 3) return emptySet()
+        for (stroke in pages[currentPageIdx].strokes) {
+            if (stroke.samples.any { s -> pointInPolygon(s.xUm, s.yUm, polygonUm) }) {
+                selectedIds.add(stroke.id)
+            }
         }
-        return hitIndices.size
+        return selectedIds.toSet()
+    }
+
+    fun clearSelection() {
+        selectedIds.clear()
+    }
+
+    /** 올가미로 선택된 획을 지정한 변위(um)만큼 이동하고 캔버스 경계 안으로 클램프합니다. */
+    fun moveSelectedStrokes(dxUm: Int, dyUm: Int): Int {
+        if (selectedIds.isEmpty() || (dxUm == 0 && dyUm == 0)) return 0
+        val page = pages[currentPageIdx]
+        var movedCount = 0
+        val updatedStrokes = page.strokes.map { stroke ->
+            if (stroke.id !in selectedIds) {
+                stroke
+            } else {
+                movedCount++
+                stroke.copy(
+                    samples = stroke.samples.map { s ->
+                        s.copy(
+                            xUm = (s.xUm + dxUm).coerceIn(0, canvas.widthUm),
+                            yUm = (s.yUm + dyUm).coerceIn(0, canvas.heightUm),
+                        )
+                    },
+                )
+            }
+        }
+        if (movedCount == 0) return 0
+        pushUndoSnapshot()
+        pages[currentPageIdx] = page.copy(strokes = updatedStrokes)
+        return movedCount
+    }
+
+    /** 올가미로 선택된 획을 한 번에 삭제합니다. */
+    fun deleteSelectedStrokes(): Int {
+        if (selectedIds.isEmpty()) return 0
+        val page = pages[currentPageIdx]
+        val remaining = page.strokes.filterNot { it.id in selectedIds }
+        val removed = page.strokes.size - remaining.size
+        if (removed == 0) return 0
+        pushUndoSnapshot()
+        selectedIds.clear()
+        pages[currentPageIdx] = page.copy(strokes = remaining)
+        return removed
     }
 
     fun undo(): Boolean {
         if (undoStack.isEmpty()) return false
-        redoStack.addLast(strokes.toList())
-        strokes.clear()
-        strokes.addAll(undoStack.removeLast())
+        redoStack.addLast(HistorySnapshot(pages.toList(), currentPageIdx))
+        val prev = undoStack.removeLast()
+        pages.clear()
+        pages.addAll(prev.pages)
+        currentPageIdx = prev.activePageIndex.coerceIn(0, pages.lastIndex)
+        selectedIds.clear()
         return true
     }
 
     fun redo(): Boolean {
         if (redoStack.isEmpty()) return false
-        undoStack.addLast(strokes.toList())
-        strokes.clear()
-        strokes.addAll(redoStack.removeLast())
+        undoStack.addLast(HistorySnapshot(pages.toList(), currentPageIdx))
+        val next = redoStack.removeLast()
+        pages.clear()
+        pages.addAll(next.pages)
+        currentPageIdx = next.activePageIndex.coerceIn(0, pages.lastIndex)
+        selectedIds.clear()
         return true
     }
 
     fun loadDocument(doc: InkDocumentV1) {
         documentId = doc.id
-        val firstLayer = doc.layers.firstOrNull()
-        layerId = firstLayer?.id ?: UuidV7.generate()
-        strokes.clear()
-        if (firstLayer != null) {
-            strokes.addAll(firstLayer.strokes)
+        pages.clear()
+        val textMap = doc.extensions["com.knowledgeos.handwriting_text"]
+            ?.jsonObject
+            ?.mapValues { (_, v) -> v.jsonPrimitive.content }
+            .orEmpty()
+        if (doc.layers.isEmpty()) {
+            pages.add(InkPageState(layerId = UuidV7.generate(), name = "page-1", strokes = emptyList()))
+        } else {
+            for (layer in doc.layers) {
+                pages.add(
+                    InkPageState(
+                        layerId = layer.id,
+                        name = layer.name,
+                        strokes = layer.strokes,
+                        recognizedText = textMap[layer.id].orEmpty(),
+                    ),
+                )
+            }
         }
+        extraExtensions = doc.extensions
+            .filterKeys { it != "com.knowledgeos.capture" && it != "com.knowledgeos.handwriting_text" }
+            .mapValues { (_, v) -> v.jsonObject }
+        currentPageIdx = 0
+        selectedIds.clear()
         maxDurationUs = maxOf(
             doc.durationUs,
-            strokes.flatMap { it.samples }.maxOfOrNull { it.elapsedUs } ?: 0L,
+            pages.flatMap { it.strokes }.flatMap { it.samples }.maxOfOrNull { it.elapsedUs } ?: 0L,
         )
         undoStack.clear()
         redoStack.clear()
@@ -125,41 +292,63 @@ class InkCanvasController(
 
     fun resetNewNote() {
         documentId = UuidV7.generate()
-        layerId = UuidV7.generate()
-        strokes.clear()
+        pages.clear()
+        pages.add(InkPageState(layerId = UuidV7.generate(), name = "page-1", strokes = emptyList()))
+        currentPageIdx = 0
+        selectedIds.clear()
         undoStack.clear()
         redoStack.clear()
         maxDurationUs = 0L
+        extraExtensions = emptyMap()
     }
 
     fun toDocument(): InkDocumentV1 {
         val effectiveDuration = maxOf(
             maxDurationUs,
-            strokes.flatMap { it.samples }.maxOfOrNull { it.elapsedUs } ?: 0L,
+            pages.flatMap { it.strokes }.flatMap { it.samples }.maxOfOrNull { it.elapsedUs } ?: 0L,
         )
+        val textEntries = pages.filter { it.recognizedText.isNotBlank() }
+        val ext = buildJsonObject {
+            put(
+                "com.knowledgeos.capture",
+                buildJsonObject {
+                    put("adapter", "jetpack-ink-1.0.0")
+                    put("page_count", pages.size)
+                },
+            )
+            if (textEntries.isNotEmpty()) {
+                put(
+                    "com.knowledgeos.handwriting_text",
+                    buildJsonObject {
+                        for (page in textEntries) {
+                            put(page.layerId, page.recognizedText)
+                        }
+                    },
+                )
+            }
+            for ((k, v) in extraExtensions) {
+                put(k, v)
+            }
+        }
         return InkDocumentV1(
             id = documentId,
             canvas = canvas,
             durationUs = effectiveDuration,
-            layers = listOf(
+            layers = pages.map { page ->
                 InkLayer(
-                    id = layerId,
-                    name = "page-1",
+                    id = page.layerId,
+                    name = page.name,
                     visible = true,
                     locked = false,
-                    strokes = strokes.toList(),
-                ),
-            ),
-            extensions = buildJsonObject {
-                put("com.knowledgeos.capture", buildJsonObject {
-                    put("adapter", "jetpack-ink-1.0.0")
-                })
+                    strokes = page.strokes,
+                )
             },
+            extensions = ext,
         )
     }
 
     private fun pushUndoSnapshot() {
-        undoStack.addLast(strokes.toList())
+        undoStack.addLast(HistorySnapshot(pages.toList(), currentPageIdx))
         if (undoStack.size > MAX_HISTORY) {
             undoStack.removeFirst()
         }
@@ -173,6 +362,20 @@ class InkCanvasController(
             lastElapsed = clamped
             s.copy(elapsedUs = clamped)
         }
+    }
+
+    private fun pointInPolygon(x: Int, y: Int, polygon: List<Pair<Int, Int>>): Boolean {
+        var inside = false
+        var j = polygon.lastIndex
+        for (i in polygon.indices) {
+            val (xi, yi) = polygon[i]
+            val (xj, yj) = polygon[j]
+            val intersects = ((yi > y) != (yj > y)) &&
+                (x.toDouble() < (xj - xi).toDouble() * (y - yi).toDouble() / (yj - yi).toDouble() + xi.toDouble())
+            if (intersects) inside = !inside
+            j = i
+        }
+        return inside
     }
 
     companion object {
