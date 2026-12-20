@@ -14,6 +14,7 @@ use crate::{
         object_sqlite::SqliteObjectStorage,
         object_storage::KnowledgeObjectStorage,
         search_index::SearchIndex,
+        sync_store::SyncStore,
         tree::TreeReader,
         vault::{VaultError, VaultRoot},
         vault_ops::VaultOrganizer,
@@ -53,6 +54,8 @@ pub struct AppState {
     pub native_provisioning: Option<NativeProvisioningResources>,
     /// `PostgreSQL` 또는 `SQLite` 카탈로그와 `BlobStore`·`ObjectStore`를 연결하는 Knowledge Object 저장소 (선택)
     pub object_storage: Option<Arc<dyn KnowledgeObjectStorage>>,
+    /// Local-first 양방향 동기화의 영속 상태(`sync-state.sqlite`) 저장소
+    pub sync_store: Option<Arc<SyncStore>>,
 }
 
 impl AppState {
@@ -142,6 +145,7 @@ impl AppState {
         let markdown_writer = IndexedMarkdownWriter::new(raw_markdown_writer, index_sync);
 
         let object_storage = initialize_object_storage(&config);
+        let sync_store = initialize_sync_store(&config);
 
         tracing::info!(
             configured_path = %vault.configured_path().display(),
@@ -162,7 +166,29 @@ impl AppState {
             search_index,
             native_provisioning,
             object_storage,
+            sync_store,
         })
+    }
+}
+
+fn initialize_sync_store(config: &AppConfig) -> Option<Arc<SyncStore>> {
+    let blobs_root = config.object_root.join("blobs");
+    match SyncStore::open(&config.state_root, &blobs_root) {
+        Ok(store) => {
+            tracing::info!(
+                database_path = %store.database_path().display(),
+                "sync store initialized"
+            );
+            Some(Arc::new(store))
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                state_root = %config.state_root.display(),
+                "sync store initialization failed; continuing without sync API"
+            );
+            None
+        }
     }
 }
 

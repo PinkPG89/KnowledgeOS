@@ -88,6 +88,9 @@ pub mod aead_payload_codec;
 /// 재생성 가능한 `SQLite` FTS5 검색 projection의 schema 및 lifecycle 어댑터입니다.
 pub mod search_index;
 
+/// Local-first 양방향 동기화의 중앙·로컬 영속 상태(`sync-state.sqlite`) 저장소입니다.
+pub mod sync_store;
+
 /// Vault 내부 디렉터리의 직계 자식 노드만 조회하는 lazy tree 파일시스템 어댑터 모듈입니다.
 pub mod tree;
 

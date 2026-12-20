@@ -1,8 +1,8 @@
 # API 명세
 
 - 상태: Active (구현 기준선 + 계획 계약)
-- 갱신: 2026-12-19
-- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), Knowledge Object API(`KnowledgeObjectStorage`: PostgreSQL·SQLite 지원, Ink 게시·조회·reconcile), AI 근거 초안·채택
+- 갱신: 2026-12-20
+- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), Knowledge Object API(`KnowledgeObjectStorage`: PostgreSQL·SQLite 지원, Ink 게시·CAS 수정·조회·reconcile), AI 근거 초안·채택, Local-first Portable Markdown 동기화 API(`/api/sync/v1/*`)
 
 ## 원칙
 
@@ -232,9 +232,20 @@ GET /api/attachments/{*path}
 - `POST /api/ai/drafts`: `{"query":"...","title":"...(선택)","limit":5}`로 계정 권한 범위 안의 Markdown 문서와 Ink Object만 인용한 초안(`citations`, `draft_markdown`)을 생성한다.
 - `POST /api/ai/drafts/accept`: `editor` 권한으로 검토한 초안을 허용 경로에 새 `.md` 파일로 저장하고 검색 인덱스에 즉시 반영한다.
 
+### Local-first Sync API (Portable Markdown)
+
+상태: Implemented (SQLite `sync-state.sqlite` + `BlobStore`, `Cache-Control: no-store`; 첨부 바이너리 업로드·Object 동기화 확장·PostgreSQL 동기화 어댑터는 후속)
+
+- `POST /api/sync/v1/devices`: 웹 세션(`Origin` 검증)으로 기기를 등록하고 `device_id`, 1회 노출 `device_token`(서버에는 도메인 분리 SHA-256 해시만 저장), `sync_vault_id`, `log_generation`, 계정 `role`/`root`를 반환한다(`201 Created`).
+- `DELETE /api/sync/v1/devices/{device_id}`: 웹 세션(`Origin` 검증)으로 본인 계정의 등록 기기를 즉시 폐기한다(`204 No Content`). 폐기된 토큰은 즉시 `401 unauthorized`를 반환한다.
+- `GET /api/sync/v1/snapshot`: `Authorization: Bearer <device_token>` 인증. 매 요청 시 라이브 계정 권한과 `root` 범위를 재검증하며, REST·AI·외부 디스크 변경을 변경 로그에 동기화한 뒤 허용 범위의 entity 목록과 `snapshot_cursor`·`log_generation`을 페이지 단위로 반환한다.
+- `GET /api/sync/v1/changes?cursor=<seq>&log_generation=<uuid>&limit=<n>`: `Bearer` 기기 인증. 허용 범위의 확정 변경 이벤트를 서버 시퀀스 순으로 반환한다. 서버 복원 등으로 `log_generation`이 달라지면 `409 resnapshot_required`와 `current_generation`을 반환한다.
+- `POST /api/sync/v1/operations`: `Bearer` 기기 인증 + `editor` 권한. `operation_id`(UUIDv7)와 `Create`·`Replace`·`Move`·`Trash`·`Restore` payload를 제출한다. 동일 `(account, device, operation_id)`·동일 payload 재전송은 `200 OK`(`replayed: true`), 다른 payload는 `409 idempotency_conflict`, Windows 비호환 파일명·경로는 `422 invalid_portable_path`, 대소문자 경로 충돌·오래된 `base_revision`/`base_hash`·tombstone 수정 시도는 `409 sync_conflict`를 반환한다. 커밋 후 검색 인덱스(FTS5)를 갱신한다.
+- `GET /api/sync/v1/blobs/{blob_id}?entity_id=<uuid>`: `Bearer` 기기 인증. 대상 `entity_id`가 호출자 허용 `root` 범위 안이고 해당 `blob_id`를 실제로 참조할 때만 `BlobStore` SHA-256 무결성 검증을 거쳐 원본 바이트를 반환한다.
+
 ### Planned Endpoints
 
-- **Local-first 동기화 API** (`/api/sync/v1/*`): 기기 등록·snapshot/cursor·operation·원본 전송 및 Object 수정 확장. 상세 계약은 [데이터 모델과 동기화 계약](../architecture/data-and-sync.md#https-동기화-프로토콜).
+- **동기화 확장**: 첨부 바이너리 청크 업로드, 링크 갱신 묶음 operation, Knowledge Object 양방향 동기화 및 PostgreSQL 중앙 동기화 어댑터. 상세 계약은 [데이터 모델과 동기화 계약](../architecture/data-and-sync.md#https-동기화-프로토콜).
 - **Reindex** (`POST /api/index/rebuild`): 관리자 전용 인덱스 재구축.
 - **Git Version Snapshot** (`POST /api/git/commit`): 관리자 전용 로컬 스냅샷 커밋.
 

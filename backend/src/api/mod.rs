@@ -28,6 +28,7 @@ pub mod native_provisioning;
 pub mod native_session;
 pub mod objects;
 pub mod search;
+pub mod sync;
 pub mod tree;
 pub mod vault_ops;
 mod web_session;
@@ -39,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .merge(tree::router())
         .merge(vault_ops::router())
         .merge(objects::router())
+        .merge(sync::router())
         .merge(ai_drafts::router())
         .route("/files", post(files::create_file))
         .nest("/files", files::router())

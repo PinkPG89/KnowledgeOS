@@ -23,11 +23,11 @@
 
 ## 3. Portable Vault 동기화
 
-- [ ] **Identity 및 복구 상태.** 논리 Vault와 기기 ID, 문서·첨부·폴더 identity, base revision/hash, 로컬 영속 journal·outbox·cursor와 중앙 receipt·변경 로그·tombstone을 설계대로 구현한다. 기존 파일 원문과 외부 편집 호환성을 확인한다.
-- [ ] **Snapshot·operation 계약.** 기기 등록·권한, 원본 전송, snapshot/cursor, base 조건 기반의 멱등 변경 교환을 합성 Vault에서 구현·검증한다. 현재 REST·AI·외부 변경의 journal 수집과 복구를 연결한다.
-- [ ] **두 데스크톱 오프라인 동기화.** 서로 다른 기기로 Vault를 내려받고 단절 상태에서 생성·편집·재실행 후 연결을 복구한다. 충돌·디스크/응답 장애에서 pending 편집 및 서버 revision이 보존되는지 확인한다.
-- [ ] **이동·삭제·첨부와 복원.** 링크 묶음, 경로 충돌, stale delete/update, tombstone, 권한 철회, 서버/기기 격리 복원 및 오래된 cursor 재처리를 검증한다.
-- [ ] **Object 양방향 변경.** 기존 Ink 최초 게시와 별도로 revision 기반 수정·다운로드·충돌 처리 및 immutable blob 무결성을 검증한다. [교차 검증 기준](docs/product/roadmap.md#교차-검증-표)
+- [x] **Identity 및 복구 상태.** `backend/src/domain/sync.rs`와 `backend/src/infrastructure/sync_store/`에 UUIDv7 기반 논리 Vault·기기·문서·작업·로그 세대 ID, base revision/hash, SQLite(`sync-state.sqlite`) 영속 로컬 상태(`local_sync_cursor`·`local_entities`·`local_outbox`·`local_journal`·`local_conflicts`)와 중앙 상태(`sync_meta`·`sync_devices`·`sync_entities`·`sync_changes`·`sync_receipts`·tombstone)를 구현했다. 기존 Markdown frontmatter에 강제 ID를 삽입하지 않으며 외부/REST/AI 파일 변경을 자동 조정한다.
+- [x] **Snapshot·operation 계약.** `/api/sync/v1/{devices,snapshot,changes,operations,blobs}` 엔드포인트로 기기 등록·폐기, 라이브 계정 범위·권한 검증, 멱등 receipt, Windows 포터블 경로·대소문자 충돌 차단, 스냅샷·증분 변경·범위 검증 blob 전송을 구현하고 `backend/tests/sync_contract.rs`로 검증했다. (첨부 바이너리 업로드와 PostgreSQL 중앙 동기화 어댑터는 후속.)
+- [x] **두 데스크톱 오프라인 동기화.** 두 격리 데스크톱 Vault·`SyncStore`가 스냅샷으로 초기화한 뒤 오프라인에서 동시 편집·신규 노트를 생성하고 재연결할 때, 로컬 작업본을 덮어쓰지 않고 충돌(`local_conflicts`)과 서버 revision을 재시작 이후까지 영속 보존함을 자동 계약 테스트로 검증했다. (`apps/desktop` GUI 동기화 버튼/상태 UI 연결은 후속.)
+- [ ] **이동·삭제·첨부와 복원.** `Move`·`Trash`·stale update tombstone 차단·`Restore`·기기 권한 철회·`log_generation` 회전(`409 resnapshot_required`)을 구현·자동 검증했다. 다중 파일 링크 갱신 묶음 operation과 첨부 바이너리 업로드 동기화가 남아 있다.
+- [ ] **Object 양방향 변경.** 기존 Ink 최초 게시 및 `PUT /api/objects/{object_id}/ink` CAS 수정과 별도로 `/api/sync/v1/*` 기반 revision 동기화·충돌 처리 및 immutable blob 동기화를 검증한다. [교차 검증 기준](docs/product/roadmap.md#교차-검증-표)
 
 ## 4. Galaxy 및 PWA 오프라인 확장
 

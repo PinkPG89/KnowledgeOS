@@ -1,7 +1,7 @@
 # 데이터 모델과 Local-first 동기화 계약
 
-- 상태: Markdown·Object 기존 계약 + Local-first 확장 설계 (미구현)
-- 갱신: 2026-12-19
+- 상태: Markdown·Object 구현 + Portable Markdown 동기화 엔진 구현 완료(`sync-state.sqlite`, `/api/sync/v1/*`); 첨부 바이너리 업로드·Object 동기화·PostgreSQL 동기화 어댑터·데스크톱 UI 연동은 후속
+- 갱신: 2026-12-20
 - 기준: [아키텍처](overview.md), [Object 저장 계약](../specs/object-storage.md), [API 명세](../specs/api.md)
 
 ## 원본과 영속 상태

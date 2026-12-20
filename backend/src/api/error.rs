@@ -11,8 +11,9 @@ use crate::{
     infrastructure::{
         attachment::AttachmentReadError, markdown::MarkdownReadError,
         markdown_writer::MarkdownUpdateError, markdown_writer::MarkdownWriteError,
-        object_storage::ObjectStorageError, search_index::SearchIndexError, tree::TreeReadError,
-        vault::VaultError, vault_ops::VaultOpError,
+        object_storage::ObjectStorageError, search_index::SearchIndexError,
+        sync_store::SyncStoreError, tree::TreeReadError, vault::VaultError,
+        vault_ops::VaultOpError,
     },
 };
 
@@ -677,6 +678,95 @@ impl ApiError {
             ),
             other => {
                 tracing::error!(error = %other, "object storage failure");
+                Self::internal()
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn sync_store_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "sync_store_unavailable",
+            "Sync store is not available",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn invalid_sync_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_sync_request",
+            "Sync request parameters or payload are invalid",
+            None,
+        )
+    }
+
+    #[must_use]
+    pub fn sync_device_unauthorized() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "sync_device_unauthorized",
+            "Valid active device credential is required",
+            None,
+        )
+    }
+
+    pub fn from_sync_store(error: SyncStoreError) -> Self {
+        match error {
+            SyncStoreError::UnauthorizedDevice => Self::sync_device_unauthorized(),
+            SyncStoreError::Forbidden => Self::web_access_denied(),
+            SyncStoreError::Domain(err) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_sync_request",
+                "Sync path or identifier failed validation",
+                Some(json!({ "reason": err.to_string() })),
+            ),
+            SyncStoreError::EntityNotFound(id) => Self::new(
+                StatusCode::NOT_FOUND,
+                "sync_entity_not_found",
+                "Sync entity was not found",
+                Some(json!({ "entity_id": id.to_string() })),
+            ),
+            SyncStoreError::BlobNotFound(id) => Self::new(
+                StatusCode::NOT_FOUND,
+                "sync_blob_not_found",
+                "Referenced sync blob was not found",
+                Some(json!({ "blob_id": id.to_string() })),
+            ),
+            SyncStoreError::IdempotencyConflict => Self::new(
+                StatusCode::CONFLICT,
+                "idempotency_conflict",
+                "operation_id was already used with a different payload",
+                None,
+            ),
+            SyncStoreError::Conflict(details) => Self::new(
+                StatusCode::CONFLICT,
+                "sync_conflict",
+                "Sync operation conflicted with current server state",
+                serde_json::to_value(details).ok(),
+            ),
+            SyncStoreError::ResnapshotRequired {
+                expected_generation,
+                current_generation,
+            } => Self::new(
+                StatusCode::CONFLICT,
+                "resnapshot_required",
+                "Server change log generation changed; resnapshot is required",
+                Some(json!({
+                    "expected_generation": expected_generation.to_string(),
+                    "current_generation": current_generation.to_string(),
+                })),
+            ),
+            SyncStoreError::PayloadTooLarge => Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "file_too_large",
+                "Sync payload exceeds configured size limit",
+                None,
+            ),
+            other => {
+                tracing::error!(error = %other, "sync store failure");
                 Self::internal()
             }
         }

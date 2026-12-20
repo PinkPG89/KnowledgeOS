@@ -97,4 +97,8 @@ impl WebAccounts {
             .filter(|_| matches)
             .map(|account| account.access.clone())
     }
+
+    pub(crate) fn resolve_access(&self, id: &str) -> Option<WebAccess> {
+        self.0.get(id).map(|account| account.access.clone())
+    }
 }

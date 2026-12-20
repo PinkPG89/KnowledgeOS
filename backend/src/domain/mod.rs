@@ -26,5 +26,7 @@ pub mod retrieval;
 pub mod search;
 /// 민감정보 finding, 전송 정책과 사용자 review contract입니다.
 pub mod security;
+/// Local-first 동기화 식별자, 작업, 변경 로그와 멀티 OS 이식 경로 규칙입니다.
+pub mod sync;
 // Lazy tree 조회에 사용하는 filesystem 독립 응답 모델입니다.
 pub mod tree;
