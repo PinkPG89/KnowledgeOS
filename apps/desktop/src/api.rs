@@ -266,6 +266,7 @@ pub(crate) enum Error {
     InvalidPath,
     Http(StatusCode),
     Response,
+    LocalCore(String),
 }
 
 pub(crate) struct Api {

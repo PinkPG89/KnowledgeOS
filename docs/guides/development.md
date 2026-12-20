@@ -61,13 +61,18 @@ npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 ## 데스크톱 앱 (macOS · Windows · Linux)
 
-저장소 루트에서 서버 없이 합성 Vault를 열 수 있다.
+저장소 루트에서 독립형 로컬 Vault(내장 `knowledgeos-backend` 자동 기동) 또는 예제 모드로 실행할 수 있다.
 
 ```sh
+cargo build --locked --manifest-path backend/Cargo.toml
+# 독립형 로컬 Vault 선택 화면(또는 --vault <경로>로 바로 열기)
+cargo run --locked --manifest-path apps/desktop/Cargo.toml
+cargo run --locked --manifest-path apps/desktop/Cargo.toml -- --vault ~/Documents/KnowledgeOS
+# 서버 없이 메모리 예제 모드
 cargo run --locked --manifest-path apps/desktop/Cargo.toml -- --demo
 ```
 
-로컬 Axum에 연결하려면 [로컬 실행](#로컬-실행)의 환경 변수를 사용하고 `KNOWLEDGEOS_TRUSTED_ORIGIN`을 `http://127.0.0.1:3000`으로 맞춘다.
+독립형 모드에서는 앱이 같은 폴더(번들) 또는 개발 빌드 경로의 `knowledgeos-backend`를 임시 루프백 포트(`127.0.0.1:0`)와 매 실행마다 새로 생성하는 임시 CSPRNG 인증 키로 기동하고, 종료 시 stdin EOF로 안전하게 정리한다. 별도 실행한 로컬 Axum에 접속하려면 시작 화면에서 `서버 연결` 탭을 선택한다.
 
 - **초안 저장 경로** (`KNOWLEDGEOS_DESKTOP_DRAFT_DIR` 또는 `KNOWLEDGEOS_MACOS_DRAFT_DIR`로 재지정 가능):
   - macOS: `~/Library/Application Support/KnowledgeOS/drafts`
@@ -90,7 +95,7 @@ cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
 scripts/package-macos.sh
 ```
 
-`scripts/package-macos.sh`는 `aarch64-apple-darwin` 릴리스 빌드와 로컬 서명을 검증한 뒤 `.app` 경로를 출력한다. [데스크톱 UI 디자인 기준](../../apps/desktop/DESIGN.md)
+`scripts/package-macos.sh`는 `aarch64-apple-darwin` 릴리스 빌드(`knowledgeos-desktop` + 내장 `knowledgeos-backend`)와 로컬 서명을 검증한 뒤 `.app` 경로를 출력한다. [데스크톱 UI 디자인 기준](../../apps/desktop/DESIGN.md)
 
 ### Windows 패키징 및 테스트
 

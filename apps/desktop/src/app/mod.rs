@@ -7,16 +7,18 @@ mod tests;
 mod theme;
 mod ui;
 
-use std::sync::mpsc::TryRecvError;
+use std::{path::PathBuf, sync::mpsc::TryRecvError};
 
 use eframe::egui::{self, ImeEvent};
 use zeroize::Zeroizing;
 
 use crate::{
+    LaunchOption,
     api::{Directory, Entry, Error, LinkTargetKind, Match, TrashEntry},
     attachments::AttachmentCache,
     drafts::DraftStore,
-    workspace::{INTRO_PATH, Job, Reply, Worker},
+    platform,
+    workspace::{INTRO_PATH, Job, Reply, Worker, WorkspaceMode},
 };
 
 use self::{
@@ -30,10 +32,18 @@ use self::{
 pub(crate) use self::markdown_view::anchor_matches;
 pub(crate) use self::session::SaveState;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LoginTab {
+    LocalVault,
+    Server,
+}
+
 pub(crate) struct App {
     worker: Worker,
     drafts: Option<DraftStore>,
     attachments: Option<AttachmentCache>,
+    login_tab: LoginTab,
+    vault_path: String,
     address: String,
     account: String,
     key: Zeroizing<String>,
@@ -55,7 +65,7 @@ pub(crate) struct Workspace {
     can_edit: bool,
     root: String,
     root_folders: Vec<Entry>,
-    demo: bool,
+    mode: WorkspaceMode,
     directory: Directory,
     document: Option<DocumentSession>,
     disambiguation: Option<Disambiguation>,
@@ -100,12 +110,21 @@ pub(crate) enum Pending {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, demo: bool) -> std::io::Result<Self> {
+    pub fn new(ctx: &egui::Context, launch: LaunchOption) -> std::io::Result<Self> {
         apply_theme(ctx);
+        let initial_vault = match &launch {
+            LaunchOption::LocalVault(path) => path.to_string_lossy().into_owned(),
+            _ => platform::load_last_vault_path()
+                .or_else(platform::default_standalone_vault_dir)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
         let mut app = Self {
             worker: Worker::start(ctx.clone())?,
             drafts: DraftStore::default_location(),
             attachments: AttachmentCache::default_location(),
+            login_tab: LoginTab::LocalVault,
+            vault_path: initial_vault,
             address: "127.0.0.1:3000".into(),
             account: String::new(),
             key: Zeroizing::new(String::new()),
@@ -114,10 +133,35 @@ impl App {
             error: None,
             ime_composing: false,
         };
-        if demo {
-            app.dispatch(Job::Demo, Pending::Login);
+        match launch {
+            LaunchOption::Demo => app.dispatch(Job::Demo, Pending::Login),
+            LaunchOption::LocalVault(vault_path) => {
+                app.dispatch(Job::OpenLocalVault { vault_path }, Pending::Login);
+            }
+            LaunchOption::Picker => {}
         }
         Ok(app)
+    }
+
+    pub(super) fn reset_default_vault_path(&mut self) {
+        if let Some(path) = platform::default_standalone_vault_dir() {
+            self.vault_path = path.to_string_lossy().into_owned();
+        }
+    }
+
+    pub(super) fn open_local_vault(&mut self) {
+        let trimmed = self.vault_path.trim();
+        if trimmed.is_empty() {
+            self.error = Some("로컬 Vault 경로를 입력해 주세요.".into());
+            return;
+        }
+        self.key = Zeroizing::new(String::new());
+        self.dispatch(
+            Job::OpenLocalVault {
+                vault_path: PathBuf::from(trimmed),
+            },
+            Pending::Login,
+        );
     }
 
     fn dispatch(&mut self, job: Job, pending: Pending) {
@@ -174,18 +218,26 @@ impl App {
                 account,
                 can_edit,
                 directory,
-                demo,
+                mode,
             }) => {
-                let mut workspace = Workspace::new(
+                let is_demo = matches!(mode, WorkspaceMode::Demo);
+                let is_standalone = matches!(mode, WorkspaceMode::Standalone { .. });
+                let mut workspace = Workspace::with_mode(
                     origin,
                     account,
                     can_edit,
                     directory,
-                    demo,
+                    mode,
                     self.drafts.as_ref(),
                 );
-                let open_intro = demo && workspace.saved_draft_paths.is_empty();
-                let first_draft = demo
+                let open_intro = (is_demo || is_standalone)
+                    && workspace.saved_draft_paths.is_empty()
+                    && workspace
+                        .directory
+                        .entries
+                        .iter()
+                        .any(|entry| entry.path == INTRO_PATH);
+                let first_draft = (is_demo || is_standalone)
                     .then(|| workspace.saved_draft_paths.first().cloned())
                     .flatten();
                 workspace.refresh_draft_index(self.drafts.as_ref());
@@ -298,12 +350,29 @@ impl eframe::App for App {
 }
 
 impl Workspace {
+    #[cfg(test)]
     pub(crate) fn new(
         origin: String,
         account: String,
         can_edit: bool,
         directory: Directory,
         demo: bool,
+        drafts: Option<&DraftStore>,
+    ) -> Self {
+        let mode = if demo {
+            WorkspaceMode::Demo
+        } else {
+            WorkspaceMode::Server
+        };
+        Self::with_mode(origin, account, can_edit, directory, mode, drafts)
+    }
+
+    pub(crate) fn with_mode(
+        origin: String,
+        account: String,
+        can_edit: bool,
+        directory: Directory,
+        mode: WorkspaceMode,
         drafts: Option<&DraftStore>,
     ) -> Self {
         let saved_draft_paths = if can_edit {
@@ -319,7 +388,7 @@ impl Workspace {
             can_edit,
             root: directory.path.clone(),
             root_folders: folders(&directory),
-            demo,
+            mode,
             directory,
             document: None,
             disambiguation: None,
@@ -363,6 +432,7 @@ fn error_message(error: &Error, logged_in: bool, pending: Option<&Pending>) -> S
         }
         Error::Http(status) => format!("요청을 처리할 수 없습니다. (HTTP {})", status.as_u16()),
         Error::Response => "응답 형식이 올바르지 않거나 크기 제한을 초과했습니다.".into(),
+        Error::LocalCore(message) => message.clone(),
     };
     if matches!(pending, Some(Pending::Logout)) && *error != Error::LoginRequired {
         format!("앱에서 연결을 닫았습니다. 서버 세션 종료 확인 실패. {detail}")

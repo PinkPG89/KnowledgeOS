@@ -9,11 +9,11 @@ use crate::{
     },
     attachments::AttachmentCache,
     drafts::DraftStore,
-    workspace::{Job, name, parent},
+    workspace::{Job, WorkspaceMode, name, parent},
 };
 
 use super::{
-    App, Pending, Workspace,
+    App, LoginTab, Pending, Workspace,
     attachment_viewer::render_attachment_preview,
     error_message,
     markdown_view::{render_link_chip, render_markdown_body},
@@ -26,9 +26,9 @@ use super::{
 
 impl App {
     pub(super) fn login(&mut self, ui: &mut egui::Ui) {
-        let width = 344.0_f32.min(ui.available_width());
+        let width = 388.0_f32.min(ui.available_width());
         let left = ((ui.available_width() - width) / 2.0).max(0.0);
-        let top = ((ui.available_height() - 364.0) / 2.0).max(12.0);
+        let top = ((ui.available_height() - 404.0) / 2.0).max(12.0);
         let busy = self.pending.is_some();
         ui.add_space(top);
         ui.horizontal_top(|ui| {
@@ -37,47 +37,112 @@ impl App {
                 ui.set_width(width);
                 ui.label(RichText::new("KnowledgeOS").size(34.0).strong().color(TEXT));
                 ui.label(
-                    RichText::new("로컬 작업공간에 연결")
+                    RichText::new("Local-first 지식 작업공간")
                         .size(16.0)
                         .color(MUTED),
                 );
-                ui.add_space(20.0);
+                ui.add_space(16.0);
                 ui.add_enabled_ui(!busy, |ui| {
-                    login_field(ui, "서버 주소", &mut self.address, false);
-                    login_field(ui, "계정", &mut self.account, false);
-                    let key = login_field(ui, "로그인 키", &mut self.key, true);
-                    let enter =
-                        key.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    let ready = !self.account.trim().is_empty() && !self.key.trim().is_empty();
-                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        let connect = ui.add_enabled(
-                            ready,
-                            Button::new("연결").min_size(egui::vec2(112.0, 34.0)),
-                        );
-                        if ready && (connect.clicked() || enter) {
-                            let key = std::mem::take(&mut self.key);
-                            self.dispatch(
-                                Job::Login {
-                                    address: self.address.clone(),
-                                    account: self.account.trim().into(),
-                                    key,
-                                },
-                                Pending::Login,
-                            );
-                        } else if ui.button("예제 열기").clicked() {
-                            self.key = Zeroizing::new(String::new());
-                            self.dispatch(Job::Demo, Pending::Login);
+                        if ui
+                            .selectable_label(
+                                self.login_tab == LoginTab::LocalVault,
+                                "로컬 Vault (독립 실행)",
+                            )
+                            .clicked()
+                        {
+                            self.login_tab = LoginTab::LocalVault;
+                            self.error = None;
+                        }
+                        if ui
+                            .selectable_label(
+                                self.login_tab == LoginTab::Server,
+                                "서버 연결",
+                            )
+                            .clicked()
+                        {
+                            self.login_tab = LoginTab::Server;
+                            self.error = None;
                         }
                     });
+                    ui.add_space(12.0);
+
+                    match self.login_tab {
+                        LoginTab::LocalVault => {
+                            let field = login_field(
+                                ui,
+                                "로컬 Vault 폴더 경로",
+                                &mut self.vault_path,
+                                false,
+                            );
+                            let enter = field.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                            ui.label(
+                                RichText::new(
+                                    "중앙 서버·인터넷 없이 이 폴더에 Markdown과 검색·Object 상태를 직접 저장합니다.",
+                                )
+                                .size(12.0)
+                                .color(MUTED),
+                            );
+                            ui.add_space(10.0);
+                            let ready = !self.vault_path.trim().is_empty();
+                            ui.horizontal(|ui| {
+                                let open = ui.add_enabled(
+                                    ready,
+                                    Button::new("로컬 Vault 열기")
+                                        .min_size(egui::vec2(132.0, 34.0)),
+                                );
+                                if ready && (open.clicked() || enter) {
+                                    self.open_local_vault();
+                                } else if ui.button("기본 경로").clicked() {
+                                    self.reset_default_vault_path();
+                                } else if ui.button("예제 열기").clicked() {
+                                    self.key = Zeroizing::new(String::new());
+                                    self.dispatch(Job::Demo, Pending::Login);
+                                }
+                            });
+                        }
+                        LoginTab::Server => {
+                            login_field(ui, "서버 주소", &mut self.address, false);
+                            login_field(ui, "계정", &mut self.account, false);
+                            let key = login_field(ui, "로그인 키", &mut self.key, true);
+                            let enter = key.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                            let ready =
+                                !self.account.trim().is_empty() && !self.key.trim().is_empty();
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                let connect = ui.add_enabled(
+                                    ready,
+                                    Button::new("연결").min_size(egui::vec2(112.0, 34.0)),
+                                );
+                                if ready && (connect.clicked() || enter) {
+                                    let key = std::mem::take(&mut self.key);
+                                    self.dispatch(
+                                        Job::Login {
+                                            address: self.address.clone(),
+                                            account: self.account.trim().into(),
+                                            key,
+                                        },
+                                        Pending::Login,
+                                    );
+                                } else if ui.button("예제 열기").clicked() {
+                                    self.key = Zeroizing::new(String::new());
+                                    self.dispatch(Job::Demo, Pending::Login);
+                                }
+                            });
+                        }
+                    }
                 });
                 if busy {
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label("작업공간을 여는 중…");
                     });
                 }
                 if let Some(error) = &self.error {
+                    ui.add_space(8.0);
                     ui.colored_label(ERROR, error);
                 }
             });
@@ -178,38 +243,46 @@ impl Workspace {
                         }
                     });
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                Button::new(if self.demo {
-                                    "예제 닫기"
-                                } else {
-                                    "로그아웃"
-                                }),
-                            )
-                            .clicked()
-                        {
+                        let close_label = match &self.mode {
+                            WorkspaceMode::Standalone { .. } => "Vault 닫기",
+                            WorkspaceMode::Server => "로그아웃",
+                            WorkspaceMode::Demo => "예제 닫기",
+                        };
+                        if ui.add_enabled(!busy, Button::new(close_label)).clicked() {
                             action = Some((Job::Logout, Pending::Logout));
                         }
                         if busy {
                             ui.spinner();
                         } else {
-                            let label = if self.demo {
-                                "예제 Vault"
-                            } else {
-                                &self.account
+                            let (badge, tooltip) = match &self.mode {
+                                WorkspaceMode::Standalone { vault_path } => {
+                                    let folder = vault_path
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Vault");
+                                    (
+                                        format!("로컬 단독 · {folder}"),
+                                        Some(format!(
+                                            "로컬 독립 실행 Vault: {}",
+                                            vault_path.display()
+                                        )),
+                                    )
+                                }
+                                WorkspaceMode::Server => {
+                                    let suffix = if self.can_edit {
+                                        "편집"
+                                    } else {
+                                        "읽기 전용"
+                                    };
+                                    (format!("서버 연동 · {} · {suffix}", self.account), None)
+                                }
+                                WorkspaceMode::Demo => ("예제 Vault".to_owned(), None),
                             };
-                            let suffix = if self.demo {
-                                ""
-                            } else if self.can_edit {
-                                " · 편집"
-                            } else {
-                                " · 읽기 전용"
-                            };
-                            ui.add(
-                                Label::new(RichText::new(format!("{label}{suffix}")).color(MUTED))
-                                    .truncate(),
-                            );
+                            let response =
+                                ui.add(Label::new(RichText::new(badge).color(MUTED)).truncate());
+                            if let Some(tip) = tooltip {
+                                response.on_hover_text(tip);
+                            }
                         }
                     });
                 });

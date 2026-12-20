@@ -17,7 +17,7 @@
 
 - [x] **통합 설계 문서.** Windows·Linux 지원, 로컬 Axum과 SQLite, 서버 PostgreSQL, 파일/DB journal과 동기화 계약 및 검증 순서를 정리했다.
 - [ ] **공통 데스크톱 이식 및 실기기 검증.** `apps/desktop` 공통 크레이트(OS별 사용자 경로, Windows 안전 파일명·시스템 뷰어·한글 폴백 글꼴·단축키, `scripts/package-windows.ps1`, 백엔드 NTFS reparse point 차단)를 구현·교차 타깃 검증했다. Windows·Linux 실기기 GUI, OS ACL·named pipe IPC 및 한글 IME 입력 검증이 남아 있다.
-- [ ] **독립형 앱 실행.** 같은 Rust/Axum 실행 파일을 패키지에 포함하고 중앙 서버 계정 없이 로컬 Vault 생성/선택·인증·재시작·검색·노트/첨부 저장을 검증한다. local-only 모드와 동기화 등록을 구분한다.
+- [x] **독립형 앱 실행.** `apps/desktop`이 내장 `knowledgeos-backend` 자식 프로세스를 임시 루프백 포트(`127.0.0.1:0`)·임시 CSPRNG 인증·OS 파일 락 single-writer·stdin EOF 정상 종료로 자동 관리하며, `로컬 Vault (독립 실행)` / `서버 연결` 모드를 UI에서 구분한다. 신규 Vault 생성·검색·노트/첨부·재시작·포트 독립 초안 복구·미인증 차단을 자동 통합 테스트로 검증하고 macOS `.app` 및 Windows `.zip` 패키지에 백엔드 바이너리를 포함했다.
 - [ ] **Windows·Linux·macOS 패키징.** Windows x86_64, Linux x86_64, macOS arm64에서 실제 GUI·독립형 동작·패키지 설치 및 회귀를 검증한다.
 - [x] **로컬 Object 어댑터.** `KnowledgeObjectStorage` trait 및 `SqliteObjectStorage`를 `AppState::initialize`의 기본 로컬 경로에 연결하고, 원격 PostgreSQL 없이 Ink Object 생성·재시작·조회·`base_manifest_hash` CAS 수정(`PUT /api/objects/{object_id}/ink`)·`409` 충돌·권한 격리·`reconcile`을 자동 계약 테스트로 검증했다. [Object 저장 계약](docs/specs/object-storage.md)
 

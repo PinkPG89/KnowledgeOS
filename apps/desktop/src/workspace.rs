@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::mpsc, thread};
+use std::{collections::HashSet, path::PathBuf, sync::mpsc, thread};
 
 use eframe::egui;
 use zeroize::Zeroizing;
@@ -10,9 +10,21 @@ use crate::{
         RestoreResult, TrashEntry, TrashResult,
     },
     drafts::sha256_prefixed,
+    local_core::LocalCore,
+    platform,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceMode {
+    Standalone { vault_path: PathBuf },
+    Server,
+    Demo,
+}
+
 pub(crate) enum Job {
+    OpenLocalVault {
+        vault_path: PathBuf,
+    },
     Login {
         address: String,
         account: String,
@@ -66,7 +78,7 @@ pub(crate) enum Reply {
         account: String,
         can_edit: bool,
         directory: Directory,
-        demo: bool,
+        mode: WorkspaceMode,
     },
     Directory(Directory),
     Search(Vec<Match>),
@@ -114,6 +126,7 @@ pub(crate) enum Reply {
 }
 
 enum Source {
+    Standalone { api: Api, _core: Box<LocalCore> },
     Local(Api),
     Demo(DemoVault),
 }
@@ -148,11 +161,47 @@ impl Worker {
 
 async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> {
     match job {
+        Job::OpenLocalVault { vault_path } => {
+            if let Some(Source::Standalone { api, _core }) = source.take() {
+                let _ = api.logout().await;
+                drop(_core);
+            }
+            let core =
+                LocalCore::start(&vault_path).map_err(|err| Error::LocalCore(err.to_string()))?;
+            let api =
+                Api::login(&core.address_string(), core.account(), core.ephemeral_key()).await?;
+            let directory = match api.directory(api.root()).await {
+                Ok(directory) => directory,
+                Err(error) => {
+                    let _ = api.logout().await;
+                    return Err(error);
+                }
+            };
+            let origin = core.stable_origin().to_owned();
+            let account = core.account().to_owned();
+            let vault_path = core.vault_path().to_path_buf();
+            platform::save_last_vault_path(&vault_path);
+            *source = Some(Source::Standalone {
+                api,
+                _core: Box::new(core),
+            });
+            Ok(Reply::Workspace {
+                origin,
+                account,
+                can_edit: true,
+                directory,
+                mode: WorkspaceMode::Standalone { vault_path },
+            })
+        }
         Job::Login {
             address,
             account,
             key,
         } => {
+            if let Some(Source::Standalone { api, _core }) = source.take() {
+                let _ = api.logout().await;
+                drop(_core);
+            }
             let api = Api::login(&address, &account, &key).await?;
             let directory = match api.directory(api.root()).await {
                 Ok(directory) => directory,
@@ -170,10 +219,14 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
                 account,
                 can_edit,
                 directory,
-                demo: false,
+                mode: WorkspaceMode::Server,
             })
         }
         Job::Demo => {
+            if let Some(Source::Standalone { api, _core }) = source.take() {
+                let _ = api.logout().await;
+                drop(_core);
+            }
             let vault = DemoVault::new();
             let directory = vault.directory("");
             *source = Some(Source::Demo(vault));
@@ -182,18 +235,25 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
                 account: "demo".into(),
                 can_edit: true,
                 directory,
-                demo: true,
+                mode: WorkspaceMode::Demo,
             })
         }
         Job::Logout => {
-            if let Some(Source::Local(api)) = source.take() {
-                api.logout().await?;
+            match source.take() {
+                Some(Source::Local(api)) => {
+                    api.logout().await?;
+                }
+                Some(Source::Standalone { api, _core }) => {
+                    let _ = api.logout().await;
+                    drop(_core);
+                }
+                Some(Source::Demo(_)) | None => {}
             }
             Ok(Reply::LoggedOut)
         }
         job => {
             let reply = match source.as_mut().ok_or(Error::LoginRequired)? {
-                Source::Local(api) => local(api, job).await,
+                Source::Standalone { api, .. } | Source::Local(api) => local(api, job).await,
                 Source::Demo(vault) => vault.handle(job),
             };
             if matches!(reply, Err(Error::LoginRequired)) {

@@ -32,6 +32,36 @@ pub(crate) fn default_attachment_dir() -> Option<PathBuf> {
     app_data_dir().map(|dir| dir.join("attachments"))
 }
 
+/// 독립 실행 시 기본으로 제안할 로컬 Vault 디렉터리 경로를 반환합니다.
+pub(crate) fn default_standalone_vault_dir() -> Option<PathBuf> {
+    app_data_dir().map(|dir| dir.join("vault"))
+}
+
+/// 독립 실행 시 Vault별 상태·락·런타임 파일을 격리 보관할 루트 디렉터리를 반환합니다.
+pub(crate) fn standalone_state_root(vault_hash: &str) -> Option<PathBuf> {
+    app_data_dir().map(|dir| dir.join("standalone").join(vault_hash))
+}
+
+/// 마지막으로 열었던 독립 실행 로컬 Vault 경로를 불러옵니다.
+pub(crate) fn load_last_vault_path() -> Option<PathBuf> {
+    let path = app_data_dir()?.join("last-vault.txt");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+/// 마지막으로 열었던 독립 실행 로컬 Vault 경로를 기록합니다.
+pub(crate) fn save_last_vault_path(vault: &Path) {
+    let Some(dir) = app_data_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("last-vault.txt"),
+        vault.to_string_lossy().as_bytes(),
+    );
+}
+
 fn env_dir(name: &str) -> Option<PathBuf> {
     let value = std::env::var_os(name)?;
     (!value.is_empty()).then(|| PathBuf::from(value))

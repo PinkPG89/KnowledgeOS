@@ -692,3 +692,154 @@ fn live_axum_vault_organize_create_folder_move_with_link_update_and_trash_restor
         editor.logout().await.unwrap();
     });
 }
+
+#[test]
+#[ignore = "requires compiled knowledgeos-backend binary"]
+fn standalone_local_core_lifecycle_create_search_restart_draft_recovery_and_single_writer() {
+    use crate::{
+        drafts::Draft,
+        local_core::{LocalCore, LocalCoreError},
+    };
+
+    let seq = SERVER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "knowledgeos-desktop-standalone-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let vault_dir = root.join("my-vault");
+    let state_dir = root.join("standalone-state");
+    let draft_store = DraftStore::in_dir(root.join("drafts"));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (stable_origin, saved_hash, png_bytes) = {
+        let core =
+            LocalCore::start_with_state_root(&vault_dir, &state_dir).expect("start local core");
+
+        // Starter note is seeded on a brand-new empty vault.
+        assert!(vault_dir.join("KnowledgeOS 시작하기.md").is_file());
+
+        // Ephemeral accounts file is deleted right after backend boot.
+        let runtime_entries: Vec<_> = fs::read_dir(state_dir.join("runtime"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(runtime_entries.is_empty());
+
+        // Second writer against the same local Vault is blocked by OS single-writer lock.
+        let second = LocalCore::start_with_state_root(&vault_dir, &state_dir);
+        assert!(matches!(second, Err(LocalCoreError::VaultAlreadyOpen(_))));
+
+        // Wrong credentials against the ephemeral loopback port are rejected.
+        let wrong_login = runtime.block_on(Api::login(
+            &core.address_string(),
+            core.account(),
+            &"00".repeat(32),
+        ));
+        assert!(matches!(wrong_login, Err(Error::LoginRequired)));
+
+        // Authorized owner can create folders, notes, read attachments, and search Korean text.
+        let api = runtime
+            .block_on(Api::login(
+                &core.address_string(),
+                core.account(),
+                core.ephemeral_key(),
+            ))
+            .expect("standalone login");
+        assert!(api.can_edit());
+        assert_eq!(api.root(), "");
+
+        runtime
+            .block_on(api.create_directory("메모"))
+            .expect("create folder");
+        let created = runtime
+            .block_on(api.create_document(
+                "메모/로컬 독립 테스트.md",
+                "# 로컬 독립 테스트\n\n로컬독립검색토큰\n![[도표.png]]\n",
+            ))
+            .expect("create note");
+
+        let mut png_bytes = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([24, 90, 72, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        fs::create_dir_all(vault_dir.join("메모/_attachments")).unwrap();
+        fs::write(vault_dir.join("메모/_attachments/도표.png"), &png_bytes).unwrap();
+
+        let attachment = runtime
+            .block_on(api.attachment("메모/_attachments/도표.png"))
+            .expect("read attachment");
+        assert_eq!(attachment.bytes, png_bytes);
+        assert!(decode_png_rgba(&attachment.bytes).is_some());
+
+        let hits = runtime
+            .block_on(api.search("로컬독립검색토큰"))
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "메모/로컬 독립 테스트.md");
+
+        // Persist an unsaved local draft keyed by the port-independent stable origin.
+        draft_store
+            .save(&Draft::new(
+                core.stable_origin(),
+                core.account(),
+                &created.path,
+                &created.hash,
+                "# 로컬 독립 테스트\n\n재시작 뒤에도 남아야 할 미저장 초안\n".into(),
+            ))
+            .expect("save draft");
+
+        runtime.block_on(api.logout()).expect("logout");
+        let origin = core.stable_origin().to_owned();
+        drop(core);
+        (origin, created.hash, png_bytes)
+    };
+
+    // Restarting LocalCore on the same Vault uses a fresh ephemeral key/port while preserving data & draft origin.
+    let core2 =
+        LocalCore::start_with_state_root(&vault_dir, &state_dir).expect("restart local core");
+    assert_eq!(core2.stable_origin(), stable_origin);
+    let api2 = runtime
+        .block_on(Api::login(
+            &core2.address_string(),
+            core2.account(),
+            core2.ephemeral_key(),
+        ))
+        .expect("restarted standalone login");
+
+    let reopened = runtime
+        .block_on(api2.document("메모/로컬 독립 테스트.md"))
+        .expect("reopen persisted note");
+    assert_eq!(reopened.hash, saved_hash);
+
+    let persisted_attachment = runtime
+        .block_on(api2.attachment("메모/_attachments/도표.png"))
+        .expect("reopen attachment");
+    assert_eq!(persisted_attachment.bytes, png_bytes);
+
+    let recovered = draft_store
+        .load(
+            core2.stable_origin(),
+            core2.account(),
+            "메모/로컬 독립 테스트.md",
+        )
+        .expect("draft recovered across restart with new ephemeral port");
+    assert!(
+        recovered
+            .content
+            .contains("재시작 뒤에도 남아야 할 미저장 초안")
+    );
+    assert_eq!(recovered.base_hash, saved_hash);
+
+    runtime.block_on(api2.logout()).expect("logout 2");
+    drop(core2);
+    let _ = fs::remove_dir_all(&root);
+}
