@@ -6,6 +6,9 @@ mod session;
 mod tests;
 mod theme;
 mod ui;
+mod ui_document;
+mod ui_list;
+mod ui_sync;
 
 use std::{path::PathBuf, sync::mpsc::TryRecvError};
 

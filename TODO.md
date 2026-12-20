@@ -34,8 +34,8 @@
 - [x] **Galaxy 다중 노트·동기화.** `apps/galaxy`에 다중 Markdown/Ink app-private 저장소(`LocalVaultRepository`, 로컬 한글 검색·영속 outbox·충돌 보존·재시작 복원), 공통 `/api/sync/v1/*` 양방향 동기화 엔진(`PortableVaultSyncEngine`, Release 평문 HTTP 차단·`resnapshot_required` 자동 복구)과 `VaultLibraryPanel` UI를 구현하고 Debug/Release 단위 테스트·Release APK·`lintRelease`로 검증했다.
 - [x] **PWA 오프라인 자료.** `frontend/src/services/offlineSyncStore.ts`(계정·origin·Vault별 격리 IndexedDB, `QuotaExceededError` 시 기존 자료 보존, 로컬 한글 검색, 로그아웃 시 기기 폐기·캐시 정리)와 `syncClient.ts`(공통 `/api/sync/v1/*` 동기화·충돌 보존·`resnapshot_required` 복구), `OfflineSyncPanel.tsx` UI를 구현하고 Vitest·`npm run validate`(14개 파일 55건, PWA 검증)로 확인했다.
 - [ ] **교차 기기 검증.** Galaxy·Mac·Windows·웹에서 같은 노트 ID, 확정 revision과 원본 hash를 확인한다.
-- [x] **일상 필기와 PDF 주석.** `InkCanvasController`에 다중 페이지(추가·전환·삭제·실행 취소/재실행·직렬화)와 올가미(`Lasso` 다각형 선택·이동·삭제), `PdfAnnotationStore`(PDF 원본 바이트 변형 없이 SHA-256 보존 + 주석 오버레이 연결)와 `SharePdfExporter`(다중 페이지 벡터 PDF 1.4 내보내기)를 구현하고 Debug/Release 단위 테스트와 `NoteScreen` UI로 검증했다.
-- [ ] **기존 노트 이전과 검색.** `SamsungNotesImporter`(PDF/SDOCX 안전 가져오기, Zip-slip·크기 제한 차단, 복원 범위·미지원 엔트리 리포트)와 `InkDocumentV1` 필기 인식 텍스트 한국어 로컬 검색을 구현·단위 테스트했다. 실제 삼성 노트 샘플 파일과 온디바이스 한국어 필기 OCR 엔진 연동 검증이 남아 있다. [삼성 노트 대체 기준](docs/product/vision.md#삼성-노트-대체-완료-기준)
+- [x] **일상 필기와 PDF 주석.** `InkCanvasController`에 다중 페이지(추가·전환·삭제·실행 취소/재실행·직렬화)와 올가미(`Lasso` 다각형 선택·이동·삭제), `PdfAnnotationStore`(PDF 원본 바이트 변형 없이 SHA-256 보존 + 주석 오버레이 연결)와 `SharePdfExporter`(다중 페이지 벡터 PDF 1.4 스트림 저장), `NoteScreen` SAF `CreateDocument` 저장·취소/오류 처리를 구현하고 Debug/Release 단위 테스트와 Release APK로 검증했다. (실기기 저장 PDF 외부 뷰어 재열람은 `Galaxy 실기기`에서 확인.)
+- [ ] **기존 노트 이전과 검색.** `SamsungNotesImporter`(PDF/SDOCX 안전 가져오기, Zip-slip·크기 제한 차단, 복원 범위·미지원 엔트리 리포트), `VaultLibraryPanel` SAF `OpenDocument` UI 연결 및 `InkDocumentV1` 필기 인식 텍스트 한국어 로컬 검색을 구현·재시작 복원 단위 테스트했다. 실제 삼성 노트 샘플 파일과 온디바이스 한국어 필기 OCR 엔진 연동 검증이 남아 있다. [삼성 노트 대체 기준](docs/product/vision.md#삼성-노트-대체-완료-기준)
 
 ## 5. 운영 전환 및 AI 후속
 

@@ -1,5 +1,9 @@
 package dev.pinkpg.knowledgeos.galaxy.ui
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -41,6 +46,7 @@ import dev.pinkpg.knowledgeos.galaxy.capture.ActiveEditorTool
 import dev.pinkpg.knowledgeos.galaxy.capture.InkAuthoringHost
 import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.galaxy.capture.PalmRejectionFilter
+import dev.pinkpg.knowledgeos.galaxy.migration.SamsungNotesImporter
 import dev.pinkpg.knowledgeos.galaxy.pdf.SharePdfExporter
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalInkRepository
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalNoteState
@@ -58,9 +64,11 @@ fun NoteScreen(
     palmFilter: PalmRejectionFilter,
     repository: LocalInkRepository,
     vaultRepository: LocalVaultRepository,
+    samsungImporter: SamsungNotesImporter,
     initialState: LocalNoteState?,
     onNoteSaved: (LocalNoteState) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val syncClient = remember {
         KnowledgeOsSyncClient(allowCleartextHttp = BuildConfig.ALLOW_CLEARTEXT_HTTP)
@@ -98,6 +106,67 @@ fun NoteScreen(
     var isSyncing by remember { mutableStateOf(false) }
     var syncError by remember { mutableStateOf<String?>(null) }
     var syncBanner by remember { mutableStateOf<String?>(null) }
+
+    val pdfExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri: Uri? ->
+        if (uri == null) {
+            syncBanner = "PDF 내보내기를 취소했습니다."
+            return@rememberLauncherForActivityResult
+        }
+        val docSnapshot = controller.toDocument()
+        val totalPages = docSnapshot.layers.size.coerceAtLeast(1)
+        scope.launch {
+            val writeResult = runCatching {
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("선택한 위치에 PDF 파일을 열 수 없습니다.")
+                    stream.use { out -> SharePdfExporter.writeToStream(docSnapshot, out) }
+                }
+            }
+            writeResult.onSuccess { writtenBytes ->
+                syncBanner = "PDF 파일 저장 완료 ($writtenBytes bytes · ${totalPages}쪽)"
+            }.onFailure { err ->
+                syncBanner = "PDF 저장 실패: ${err.message ?: "쓰기 오류"}"
+            }
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) {
+            syncBanner = "파일 가져오기를 취소했습니다."
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val importResult = runCatching {
+                withContext(Dispatchers.IO) {
+                    val displayName = resolveDisplayName(context.contentResolver, uri)
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("선택한 파일을 읽을 수 없습니다.")
+                    if (displayName.lowercase().endsWith(".pdf")) {
+                        samsungImporter.importPdf(displayName, bytes)
+                    } else if (displayName.lowercase().endsWith(".sdocx")) {
+                        samsungImporter.importSdocx(displayName, bytes)
+                    } else {
+                        error("지원하지 않는 형식입니다 (.pdf 또는 .sdocx만 지원): $displayName")
+                    }
+                }
+            }
+            importResult.onSuccess { report ->
+                refreshVaultLibrary()
+                val extra = if (report.unsupportedEntries.isNotEmpty()) {
+                    " · 미지원 ${report.unsupportedEntries.size}건(원본 보존)"
+                } else {
+                    ""
+                }
+                syncBanner = "${report.sourceFormat.uppercase()} 가져오기 완료: ${report.createdPath}$extra"
+            }.onFailure { err ->
+                syncBanner = "가져오기 실패: ${err.message ?: "읽기 오류"}"
+            }
+        }
+    }
 
     fun persistOfflineNow(title: String = noteTitle) {
         val doc = controller.toDocument()
@@ -290,8 +359,8 @@ fun NoteScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                val pdfBytes = SharePdfExporter.exportVectorPdf(controller.toDocument())
-                                syncBanner = "공유용 PDF 생성 완료 (${pdfBytes.size} bytes · ${pageCount}쪽)"
+                                val suggested = "${noteTitle.ifBlank { "knowledgeos-note" }}.pdf"
+                                pdfExportLauncher.launch(suggested)
                             },
                         ) {
                             Text("PDF 내보내기")
@@ -382,6 +451,11 @@ fun NoteScreen(
                             syncError = null
                             syncModeTwoWay = true
                             showSyncDialog = true
+                        },
+                        onRequestImportFile = {
+                            importFileLauncher.launch(
+                                arrayOf("application/pdf", "application/zip", "application/octet-stream"),
+                            )
                         },
                         onResolveConflict = { entityId, keepLocal ->
                             vaultRepository.resolveConflict(entityId, keepLocal)
@@ -586,4 +660,20 @@ private fun StatusBadge(
             fontWeight = FontWeight.SemiBold,
         )
     }
+}
+
+private fun resolveDisplayName(
+    resolver: android.content.ContentResolver,
+    uri: Uri,
+): String {
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) {
+                val name = cursor.getString(idx)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "imported-note.pdf"
 }

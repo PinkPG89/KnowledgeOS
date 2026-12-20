@@ -5,20 +5,6 @@ import dev.pinkpg.knowledgeos.ink.UuidV7
 import dev.pinkpg.knowledgeos.ink.decodeInkDocumentV1
 import dev.pinkpg.knowledgeos.ink.encode
 import java.io.File
-import java.io.FileOutputStream
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 
 enum class VaultNoteKind(val wire: String) {
     MARKDOWN("markdown"),
@@ -94,8 +80,8 @@ data class LocalNoteSearchHit(
 
 /**
  * Galaxy 앱 전용(app-private) 다중 노트(Markdown + Ink) 로컬 저장소입니다.
- * 모든 노트 원문, 영속 outbox, 충돌 기록, 동기화 커서를 `tmp -> fsync -> rename`으로 원자 보존하며
- * 오프라인 상태에서 다중 노트 열람·편집·로컬 한글 검색과 재실행 복원을 지원합니다.
+ * 잠금과 원자적 쓰기 순서는 이 클래스에서 단일 관리하며, 코덱([VaultPersistenceCodec])과
+ * 검색([VaultLocalSearch])에 하위 처리를 위임합니다.
  */
 class LocalVaultRepository(private val rootDir: File) {
     private val notesDir: File get() = File(rootDir, "notes")
@@ -105,11 +91,13 @@ class LocalVaultRepository(private val rootDir: File) {
     private val metaFile: File get() = File(rootDir, "sync-meta.json")
 
     @Synchronized
-    fun listNotes(): List<VaultNoteSummary> = readIndex().sortedByDescending { it.updatedAtMs }
+    fun listNotes(): List<VaultNoteSummary> =
+        VaultPersistenceCodec.readIndex(indexFile).sortedByDescending { it.updatedAtMs }
 
     @Synchronized
     fun loadNote(entityId: String): VaultNoteRecord? {
-        val summary = readIndex().firstOrNull { it.entityId == entityId } ?: return null
+        val summary = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId } ?: return null
         val file = noteFileFor(entityId, summary.kind)
         if (!file.isFile) return null
         val bytes = file.readBytes()
@@ -135,18 +123,17 @@ class LocalVaultRepository(private val rootDir: File) {
         ensureDirs()
         val bytes = content.encodeToByteArray()
         val hash = LocalInkRepository.sha256Prefixed(bytes)
-        val title = extractMarkdownTitle(path, content)
         val summary = VaultNoteSummary(
             entityId = entityId,
             kind = VaultNoteKind.MARKDOWN,
             path = path,
-            title = title,
+            title = VaultLocalSearch.extractMarkdownTitle(path, content),
             revision = 0,
             contentHash = hash,
             localDirty = true,
             updatedAtMs = nowMs,
         )
-        atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.MARKDOWN), bytes)
+        VaultPersistenceCodec.atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.MARKDOWN), bytes)
         upsertIndexEntry(summary)
         replaceOutboxForEntity(
             GalaxyOutboxEntry(
@@ -170,7 +157,8 @@ class LocalVaultRepository(private val rootDir: File) {
         newContent: String,
         nowMs: Long = System.currentTimeMillis(),
     ): VaultNoteRecord {
-        val existing = readIndex().firstOrNull { it.entityId == entityId }
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId }
             ?: error("Unknown note entityId: $entityId")
         check(existing.kind == VaultNoteKind.MARKDOWN) { "Not a markdown note: $entityId" }
 
@@ -178,11 +166,11 @@ class LocalVaultRepository(private val rootDir: File) {
         val bytes = newContent.encodeToByteArray()
         val newHash = LocalInkRepository.sha256Prefixed(bytes)
         val updated = existing.copy(
-            title = extractMarkdownTitle(existing.path, newContent),
+            title = VaultLocalSearch.extractMarkdownTitle(existing.path, newContent),
             localDirty = true,
             updatedAtMs = nowMs,
         )
-        atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.MARKDOWN), bytes)
+        VaultPersistenceCodec.atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.MARKDOWN), bytes)
         upsertIndexEntry(updated)
 
         val op = if (existing.revision == 0L) "create" else "replace"
@@ -214,7 +202,8 @@ class LocalVaultRepository(private val rootDir: File) {
         nowMs: Long = System.currentTimeMillis(),
     ): VaultNoteRecord {
         ensureDirs()
-        val existing = readIndex().firstOrNull { it.entityId == entityId }
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId }
         val encoded = document.encode()
         val hash = LocalInkRepository.sha256Prefixed(encoded)
         val baseRev = existing?.revision ?: 0L
@@ -229,7 +218,7 @@ class LocalVaultRepository(private val rootDir: File) {
             localDirty = true,
             updatedAtMs = nowMs,
         )
-        atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.INK), encoded)
+        VaultPersistenceCodec.atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.INK), encoded)
         upsertIndexEntry(summary)
         replaceOutboxForEntity(
             GalaxyOutboxEntry(
@@ -256,15 +245,16 @@ class LocalVaultRepository(private val rootDir: File) {
         content: String,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
-        val existing = readIndex().firstOrNull { it.entityId == entityId }
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId }
         if (existing != null && existing.localDirty) {
+            if (existing.revision == revision && existing.contentHash == contentHash) {
+                return false
+            }
             val localText = noteFileFor(entityId, VaultNoteKind.MARKDOWN)
                 .takeIf { it.isFile }
                 ?.readText(Charsets.UTF_8)
                 ?: ""
-            if (existing.revision == revision && existing.contentHash == contentHash) {
-                return false
-            }
             if (localText != content) {
                 putConflict(
                     GalaxySyncConflict(
@@ -282,13 +272,16 @@ class LocalVaultRepository(private val rootDir: File) {
             }
         }
         ensureDirs()
-        atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.MARKDOWN), content.encodeToByteArray())
+        VaultPersistenceCodec.atomicWriteBytes(
+            noteFileFor(entityId, VaultNoteKind.MARKDOWN),
+            content.encodeToByteArray(),
+        )
         upsertIndexEntry(
             VaultNoteSummary(
                 entityId = entityId,
                 kind = VaultNoteKind.MARKDOWN,
                 path = path,
-                title = extractMarkdownTitle(path, content),
+                title = VaultLocalSearch.extractMarkdownTitle(path, content),
                 revision = revision,
                 contentHash = contentHash,
                 localDirty = false,
@@ -308,12 +301,16 @@ class LocalVaultRepository(private val rootDir: File) {
         document: InkDocumentV1,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        val existing = readIndex().firstOrNull { it.entityId == entityId }
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId }
         if (existing != null && existing.localDirty && existing.revision == revision && existing.contentHash == manifestHash) {
             return
         }
         ensureDirs()
-        atomicWriteBytes(noteFileFor(entityId, VaultNoteKind.INK), document.encode())
+        VaultPersistenceCodec.atomicWriteBytes(
+            noteFileFor(entityId, VaultNoteKind.INK),
+            document.encode(),
+        )
         upsertIndexEntry(
             VaultNoteSummary(
                 entityId = entityId,
@@ -329,8 +326,14 @@ class LocalVaultRepository(private val rootDir: File) {
     }
 
     @Synchronized
-    fun applyRemoteDelete(entityId: String, path: String, revision: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val existing = readIndex().firstOrNull { it.entityId == entityId } ?: return false
+    fun applyRemoteDelete(
+        entityId: String,
+        path: String,
+        revision: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId } ?: return false
         if (existing.localDirty) {
             val localText = noteFileFor(entityId, existing.kind)
                 .takeIf { it.isFile }
@@ -351,7 +354,10 @@ class LocalVaultRepository(private val rootDir: File) {
             return true
         }
         noteFileFor(entityId, existing.kind).delete()
-        writeIndex(readIndex().filterNot { it.entityId == entityId })
+        VaultPersistenceCodec.writeIndex(
+            indexFile,
+            VaultPersistenceCodec.readIndex(indexFile).filterNot { it.entityId == entityId },
+        )
         return false
     }
 
@@ -364,8 +370,12 @@ class LocalVaultRepository(private val rootDir: File) {
         contentHash: String?,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        writeOutbox(readOutbox().filterNot { it.operationId == operationId })
-        val existing = readIndex().firstOrNull { it.entityId == entityId } ?: return
+        VaultPersistenceCodec.writeOutbox(
+            outboxFile,
+            VaultPersistenceCodec.readOutbox(outboxFile).filterNot { it.operationId == operationId },
+        )
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId } ?: return
         upsertIndexEntry(
             existing.copy(
                 path = path,
@@ -378,11 +388,11 @@ class LocalVaultRepository(private val rootDir: File) {
     }
 
     @Synchronized
-    fun recordPushConflict(
-        operationId: String,
-        conflict: GalaxySyncConflict,
-    ) {
-        writeOutbox(readOutbox().filterNot { it.operationId == operationId })
+    fun recordPushConflict(operationId: String, conflict: GalaxySyncConflict) {
+        VaultPersistenceCodec.writeOutbox(
+            outboxFile,
+            VaultPersistenceCodec.readOutbox(outboxFile).filterNot { it.operationId == operationId },
+        )
         putConflict(conflict)
     }
 
@@ -392,15 +402,20 @@ class LocalVaultRepository(private val rootDir: File) {
         keepLocal: Boolean,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
-        val conflict = readConflicts().firstOrNull { it.entityId == entityId } ?: return false
-        val existing = readIndex().firstOrNull { it.entityId == entityId }
+        val conflict = VaultPersistenceCodec.readConflicts(conflictsFile)
+            .firstOrNull { it.entityId == entityId } ?: return false
+        val existing = VaultPersistenceCodec.readIndex(indexFile)
+            .firstOrNull { it.entityId == entityId }
         val serverRev = conflict.serverRevision ?: existing?.revision ?: 1L
         val serverHash = conflict.serverHash ?: existing?.contentHash ?: ""
-        writeOutbox(readOutbox().filterNot { it.entityId == entityId })
+        VaultPersistenceCodec.writeOutbox(
+            outboxFile,
+            VaultPersistenceCodec.readOutbox(outboxFile).filterNot { it.entityId == entityId },
+        )
 
         if (!keepLocal && conflict.serverContent != null) {
             ensureDirs()
-            atomicWriteBytes(
+            VaultPersistenceCodec.atomicWriteBytes(
                 noteFileFor(entityId, VaultNoteKind.MARKDOWN),
                 conflict.serverContent.encodeToByteArray(),
             )
@@ -409,7 +424,7 @@ class LocalVaultRepository(private val rootDir: File) {
                     entityId = entityId,
                     kind = VaultNoteKind.MARKDOWN,
                     path = conflict.path,
-                    title = extractMarkdownTitle(conflict.path, conflict.serverContent),
+                    title = VaultLocalSearch.extractMarkdownTitle(conflict.path, conflict.serverContent),
                     revision = serverRev,
                     contentHash = serverHash,
                     localDirty = false,
@@ -422,7 +437,7 @@ class LocalVaultRepository(private val rootDir: File) {
                 ?.readText(Charsets.UTF_8)
                 ?: conflict.localContent
             ensureDirs()
-            atomicWriteBytes(
+            VaultPersistenceCodec.atomicWriteBytes(
                 noteFileFor(entityId, VaultNoteKind.MARKDOWN),
                 localText.encodeToByteArray(),
             )
@@ -431,7 +446,7 @@ class LocalVaultRepository(private val rootDir: File) {
                     entityId = entityId,
                     kind = VaultNoteKind.MARKDOWN,
                     path = conflict.path,
-                    title = extractMarkdownTitle(conflict.path, localText),
+                    title = VaultLocalSearch.extractMarkdownTitle(conflict.path, localText),
                     revision = serverRev,
                     contentHash = serverHash,
                     localDirty = true,
@@ -452,87 +467,34 @@ class LocalVaultRepository(private val rootDir: File) {
                 ),
             )
         }
-        writeConflicts(readConflicts().filterNot { it.entityId == entityId })
+        VaultPersistenceCodec.writeConflicts(
+            conflictsFile,
+            VaultPersistenceCodec.readConflicts(conflictsFile).filterNot { it.entityId == entityId },
+        )
         return true
     }
 
     @Synchronized
-    fun searchNotes(rawQuery: String): List<LocalNoteSearchHit> {
-        val tokens = rawQuery.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return emptyList()
-
-        val hits = mutableListOf<LocalNoteSearchHit>()
-        for (summary in readIndex()) {
-            val body = when (summary.kind) {
-                VaultNoteKind.MARKDOWN -> noteFileFor(summary.entityId, summary.kind)
-                    .takeIf { it.isFile }
-                    ?.readText(Charsets.UTF_8)
-                    ?: ""
-                VaultNoteKind.INK -> noteFileFor(summary.entityId, summary.kind)
-                    .takeIf { it.isFile }
-                    ?.let { file ->
-                        runCatching {
-                            val doc = decodeInkDocumentV1(file.readBytes())
-                            doc.extensions["com.knowledgeos.handwriting_text"]
-                                ?.jsonObject
-                                ?.values
-                                ?.joinToString("\n") { it.jsonPrimitive.content }
-                                .orEmpty()
-                        }.getOrDefault("")
-                    }
-                    ?: ""
-            }
-            val haystack = "${summary.path}\n${summary.title}\n$body".lowercase()
-            if (tokens.all { haystack.contains(it) }) {
-                hits += LocalNoteSearchHit(
-                    entityId = summary.entityId,
-                    kind = summary.kind,
-                    path = summary.path,
-                    title = summary.title,
-                    snippet = buildSnippet(body.ifBlank { summary.title }, tokens.first()),
-                    localDirty = summary.localDirty,
-                )
-            }
-        }
-        return hits.sortedBy { it.path }
-    }
+    fun searchNotes(rawQuery: String): List<LocalNoteSearchHit> =
+        VaultLocalSearch.search(
+            entries = VaultPersistenceCodec.readIndex(indexFile),
+            rawQuery = rawQuery,
+            resolveFile = ::noteFileFor,
+        )
 
     @Synchronized
-    fun listOutbox(): List<GalaxyOutboxEntry> = readOutbox()
+    fun listOutbox(): List<GalaxyOutboxEntry> = VaultPersistenceCodec.readOutbox(outboxFile)
 
     @Synchronized
-    fun listConflicts(): List<GalaxySyncConflict> = readConflicts()
+    fun listConflicts(): List<GalaxySyncConflict> = VaultPersistenceCodec.readConflicts(conflictsFile)
 
     @Synchronized
-    fun loadSyncMeta(): GalaxySyncMeta {
-        if (!metaFile.isFile) return GalaxySyncMeta()
-        return runCatching {
-            val obj = Json.parseToJsonElement(metaFile.readText(Charsets.UTF_8)).jsonObject
-            GalaxySyncMeta(
-                syncVaultId = obj["sync_vault_id"]?.jsonPrimitive?.content,
-                logGeneration = obj["log_generation"]?.jsonPrimitive?.content,
-                lastSeq = obj["last_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
-                deviceId = obj["device_id"]?.jsonPrimitive?.content,
-                deviceToken = obj["device_token"]?.jsonPrimitive?.content,
-                serverUrl = obj["server_url"]?.jsonPrimitive?.content,
-                accountId = obj["account_id"]?.jsonPrimitive?.content,
-            )
-        }.getOrDefault(GalaxySyncMeta())
-    }
+    fun loadSyncMeta(): GalaxySyncMeta = VaultPersistenceCodec.readSyncMeta(metaFile)
 
     @Synchronized
     fun saveSyncMeta(meta: GalaxySyncMeta) {
         ensureDirs()
-        val encoded = buildJsonObject {
-            meta.syncVaultId?.let { put("sync_vault_id", it) }
-            meta.logGeneration?.let { put("log_generation", it) }
-            put("last_seq", meta.lastSeq)
-            meta.deviceId?.let { put("device_id", it) }
-            meta.deviceToken?.let { put("device_token", it) }
-            meta.serverUrl?.let { put("server_url", it) }
-            meta.accountId?.let { put("account_id", it) }
-        }.toString().encodeToByteArray()
-        atomicWriteBytes(metaFile, encoded)
+        VaultPersistenceCodec.writeSyncMeta(metaFile, meta)
     }
 
     private fun ensureDirs() {
@@ -546,190 +508,20 @@ class LocalVaultRepository(private val rootDir: File) {
     }
 
     private fun upsertIndexEntry(summary: VaultNoteSummary) {
-        val current = readIndex().filterNot { it.entityId == summary.entityId } + summary
-        writeIndex(current)
-    }
-
-    private fun readIndex(): List<VaultNoteSummary> {
-        if (!indexFile.isFile) return emptyList()
-        return runCatching {
-            val arr = Json.parseToJsonElement(indexFile.readText(Charsets.UTF_8)).jsonArray
-            arr.map { el ->
-                val obj = el.jsonObject
-                VaultNoteSummary(
-                    entityId = obj.getValue("entity_id").jsonPrimitive.content,
-                    kind = VaultNoteKind.fromWire(obj.getValue("kind").jsonPrimitive.content),
-                    path = obj.getValue("path").jsonPrimitive.content,
-                    title = obj.getValue("title").jsonPrimitive.content,
-                    revision = obj.getValue("revision").jsonPrimitive.long,
-                    contentHash = obj.getValue("content_hash").jsonPrimitive.content,
-                    localDirty = obj["local_dirty"]?.jsonPrimitive?.booleanOrNull ?: false,
-                    updatedAtMs = obj.getValue("updated_at_ms").jsonPrimitive.long,
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun writeIndex(items: List<VaultNoteSummary>) {
-        ensureDirs()
-        val arr = buildJsonArray {
-            for (item in items) {
-                add(
-                    buildJsonObject {
-                        put("entity_id", item.entityId)
-                        put("kind", item.kind.wire)
-                        put("path", item.path)
-                        put("title", item.title)
-                        put("revision", item.revision)
-                        put("content_hash", item.contentHash)
-                        put("local_dirty", item.localDirty)
-                        put("updated_at_ms", item.updatedAtMs)
-                    },
-                )
-            }
-        }
-        atomicWriteBytes(indexFile, arr.toString().encodeToByteArray())
+        val current = VaultPersistenceCodec.readIndex(indexFile)
+            .filterNot { it.entityId == summary.entityId } + summary
+        VaultPersistenceCodec.writeIndex(indexFile, current)
     }
 
     private fun replaceOutboxForEntity(entry: GalaxyOutboxEntry) {
-        val updated = readOutbox().filterNot { it.entityId == entry.entityId } + entry
-        writeOutbox(updated)
-    }
-
-    private fun readOutbox(): List<GalaxyOutboxEntry> {
-        if (!outboxFile.isFile) return emptyList()
-        return runCatching {
-            val arr: JsonArray = Json.parseToJsonElement(outboxFile.readText(Charsets.UTF_8)).jsonArray
-            arr.map { el ->
-                val obj: JsonObject = el.jsonObject
-                GalaxyOutboxEntry(
-                    operationId = obj.getValue("operation_id").jsonPrimitive.content,
-                    entityId = obj.getValue("entity_id").jsonPrimitive.content,
-                    kind = VaultNoteKind.fromWire(obj.getValue("kind").jsonPrimitive.content),
-                    path = obj.getValue("path").jsonPrimitive.content,
-                    op = obj.getValue("op").jsonPrimitive.content,
-                    baseRevision = obj.getValue("base_revision").jsonPrimitive.long,
-                    baseHash = obj["base_hash"]?.jsonPrimitive?.content,
-                    contentUtf8 = obj["content_utf8"]?.jsonPrimitive?.content,
-                    inkJson = obj["ink_json"]?.jsonPrimitive?.content,
-                    createdAtMs = obj.getValue("created_at_ms").jsonPrimitive.long,
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun writeOutbox(items: List<GalaxyOutboxEntry>) {
-        ensureDirs()
-        val arr = buildJsonArray {
-            for (item in items) {
-                add(
-                    buildJsonObject {
-                        put("operation_id", item.operationId)
-                        put("entity_id", item.entityId)
-                        put("kind", item.kind.wire)
-                        put("path", item.path)
-                        put("op", item.op)
-                        put("base_revision", item.baseRevision)
-                        item.baseHash?.let { put("base_hash", it) }
-                        item.contentUtf8?.let { put("content_utf8", it) }
-                        item.inkJson?.let { put("ink_json", it) }
-                        put("created_at_ms", item.createdAtMs)
-                    },
-                )
-            }
-        }
-        atomicWriteBytes(outboxFile, arr.toString().encodeToByteArray())
+        val updated = VaultPersistenceCodec.readOutbox(outboxFile)
+            .filterNot { it.entityId == entry.entityId } + entry
+        VaultPersistenceCodec.writeOutbox(outboxFile, updated)
     }
 
     private fun putConflict(conflict: GalaxySyncConflict) {
-        val updated = readConflicts().filterNot { it.entityId == conflict.entityId } + conflict
-        writeConflicts(updated)
-    }
-
-    private fun readConflicts(): List<GalaxySyncConflict> {
-        if (!conflictsFile.isFile) return emptyList()
-        return runCatching {
-            val arr = Json.parseToJsonElement(conflictsFile.readText(Charsets.UTF_8)).jsonArray
-            arr.map { el ->
-                val obj = el.jsonObject
-                GalaxySyncConflict(
-                    entityId = obj.getValue("entity_id").jsonPrimitive.content,
-                    path = obj.getValue("path").jsonPrimitive.content,
-                    reason = obj.getValue("reason").jsonPrimitive.content,
-                    localContent = obj.getValue("local_content").jsonPrimitive.content,
-                    serverRevision = obj["server_revision"]?.jsonPrimitive?.longOrNull,
-                    serverHash = obj["server_hash"]?.jsonPrimitive?.content,
-                    serverContent = obj["server_content"]?.jsonPrimitive?.content,
-                    createdAtMs = obj.getValue("created_at_ms").jsonPrimitive.long,
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun writeConflicts(items: List<GalaxySyncConflict>) {
-        ensureDirs()
-        val arr = buildJsonArray {
-            for (item in items) {
-                add(
-                    buildJsonObject {
-                        put("entity_id", item.entityId)
-                        put("path", item.path)
-                        put("reason", item.reason)
-                        put("local_content", item.localContent)
-                        item.serverRevision?.let { put("server_revision", it) }
-                        item.serverHash?.let { put("server_hash", it) }
-                        item.serverContent?.let { put("server_content", it) }
-                        put("created_at_ms", item.createdAtMs)
-                    },
-                )
-            }
-        }
-        atomicWriteBytes(conflictsFile, arr.toString().encodeToByteArray())
-    }
-
-    private fun atomicWriteBytes(target: File, bytes: ByteArray) {
-        val temp = File(target.parentFile, ".${target.name}.${System.nanoTime()}.tmp")
-        try {
-            FileOutputStream(temp).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                fos.fd.sync()
-            }
-            if (!temp.renameTo(target)) {
-                if (target.exists() && !target.delete()) {
-                    error("Failed to replace ${target.name}")
-                }
-                check(temp.renameTo(target)) { "Atomic rename failed for ${target.name}" }
-            }
-        } catch (t: Throwable) {
-            temp.delete()
-            throw t
-        }
-    }
-
-    companion object {
-        fun extractMarkdownTitle(path: String, content: String): String {
-            for (line in content.lineSequence()) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith("# ")) {
-                    val heading = trimmed.removePrefix("# ").trim()
-                    if (heading.isNotEmpty()) return heading
-                }
-            }
-            val name = path.substringAfterLast('/')
-            return name.removeSuffix(".md").ifBlank { "제목 없음" }
-        }
-
-        private fun buildSnippet(content: String, token: String): String {
-            val flat = content.replace(Regex("\\s+"), " ").trim()
-            if (flat.isEmpty()) return ""
-            val idx = flat.lowercase().indexOf(token)
-            if (idx < 0) return flat.take(100)
-            val start = (idx - 24).coerceAtLeast(0)
-            val end = (idx + token.length + 64).coerceAtMost(flat.length)
-            val prefix = if (start > 0) "…" else ""
-            val suffix = if (end < flat.length) "…" else ""
-            return "$prefix${flat.substring(start, end)}$suffix"
-        }
+        val updated = VaultPersistenceCodec.readConflicts(conflictsFile)
+            .filterNot { it.entityId == conflict.entityId } + conflict
+        VaultPersistenceCodec.writeConflicts(conflictsFile, updated)
     }
 }

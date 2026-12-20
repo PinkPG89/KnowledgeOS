@@ -49,16 +49,66 @@ class PdfExportAndSamsungImportTest {
                 ),
             )
 
-            // Export shareable multi-page vector PDF
-            val exported = SharePdfExporter.exportVectorPdf(controller.toDocument())
+            // Export shareable multi-page vector PDF via stream writer (same path as SAF) and reopen from disk
+            val exportFile = dir.resolve("exported-share.pdf")
+            val writtenBytes = exportFile.outputStream().use { out ->
+                SharePdfExporter.writeToStream(controller.toDocument(), out)
+            }
+            val exported = exportFile.readBytes()
+            assertEquals(writtenBytes, exported.size)
             val exportedText = exported.toString(Charsets.US_ASCII)
             assertTrue(exportedText.startsWith("%PDF-1.4\n"))
             assertTrue(exportedText.contains("/Count 2"))
             assertTrue(exportedText.contains("xref\n"))
             assertTrue(exportedText.trimEnd().endsWith("%%EOF"))
 
+            // Stream write failure propagates cleanly without claiming success
+            val failingStream = object : java.io.OutputStream() {
+                override fun write(b: Int) {
+                    throw java.io.IOException("disk full")
+                }
+            }
+            val writeErr = runCatching {
+                SharePdfExporter.writeToStream(controller.toDocument(), failingStream)
+            }.exceptionOrNull()
+            assertTrue(writeErr is java.io.IOException)
+
             // Original PDF bytes remain completely unmodified after annotation & export
             assertArrayEquals(originalPdf, pdfStore.readVerifiedOriginalPdf(preserved.sha256))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importsPdfIntoVaultAndReopensOriginalAndAnnotationsAfterRestart() {
+        val dir = Files.createTempDirectory("galaxy-pdf-import-restart").toFile()
+        try {
+            val vaultDir = dir.resolve("vault")
+            val pdfDir = dir.resolve("pdfs")
+            val rawDir = dir.resolve("raw")
+            val originalPdf = (
+                "%PDF-1.4\n" +
+                    "1 0 obj << /Type /Page >> endobj\n" +
+                    "2 0 obj << /Type /Page >> endobj\n" +
+                    "3 0 obj << /Type /Page >> endobj\n" +
+                    "%%EOF\n"
+                ).encodeToByteArray()
+
+            val importer = SamsungNotesImporter(
+                LocalVaultRepository(vaultDir),
+                PdfAnnotationStore(pdfDir),
+                rawDir,
+            )
+            val report = importer.importPdf("발표자료.pdf", originalPdf)
+            assertEquals("pdf", report.sourceFormat)
+
+            // Simulate app restart: reopen repositories fresh from disk
+            val reopenedVault = LocalVaultRepository(vaultDir)
+            val reopenedPdfStore = PdfAnnotationStore(pdfDir)
+            val loaded = reopenedVault.loadNote(report.createdEntityId)
+            assertEquals(3, loaded?.inkDocument?.layers?.size)
+            assertArrayEquals(originalPdf, reopenedPdfStore.readVerifiedOriginalPdf(report.originalSha256))
         } finally {
             dir.deleteRecursively()
         }

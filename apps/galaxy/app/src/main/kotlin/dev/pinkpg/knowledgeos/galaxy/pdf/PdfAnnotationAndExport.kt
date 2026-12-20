@@ -123,6 +123,13 @@ class PdfAnnotationStore(private val rootDir: File) {
 object SharePdfExporter {
     private const val UM_PER_PT = 25_400.0 / 72.0
 
+    fun writeToStream(document: InkDocumentV1, output: java.io.OutputStream): Int {
+        val bytes = exportVectorPdf(document)
+        output.write(bytes)
+        output.flush()
+        return bytes.size
+    }
+
     fun exportVectorPdf(document: InkDocumentV1): ByteArray {
         val pages = document.layers.ifEmpty {
             listOf(InkLayer(UuidV7.generate(), "page-1", visible = true, locked = false, strokes = emptyList()))

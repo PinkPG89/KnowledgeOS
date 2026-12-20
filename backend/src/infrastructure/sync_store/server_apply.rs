@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     SyncStoreError, now_rfc3339, scope_allows_path,
-    server::{
+    server_db::{
         EntityMutation, ensure_no_case_path_collision_tx, load_entity_by_id_tx,
         object_virtual_sync_path, resolve_or_create_parents, write_atomic_file,
     },

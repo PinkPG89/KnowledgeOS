@@ -1,0 +1,525 @@
+use eframe::egui::{
+    self, Button, CornerRadius, Id, Layout, Margin, RichText, ScrollArea, Stroke, TextEdit,
+};
+
+use crate::{
+    api::{LinkTargetKind, ResolvedLink},
+    attachments::AttachmentCache,
+    drafts::DraftStore,
+    workspace::{Job, name},
+};
+
+use super::{
+    Pending, Workspace,
+    attachment_viewer::render_attachment_preview,
+    markdown_view::{render_link_chip, render_markdown_body},
+    session::{DraftBackupState, SaveState, ViewMode},
+    theme::{
+        ACCENT, BANNER_BG, BORDER, CANVAS, CONFLICT_BG, EDITOR_BG, ERROR, MUTED, TEXT, WARNING,
+        banner_frame, panel_frame,
+    },
+};
+
+impl Workspace {
+    pub(super) fn document_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        ime_composing: bool,
+        drafts: Option<&DraftStore>,
+        attachments: Option<&AttachmentCache>,
+    ) -> Option<(Job, Pending)> {
+        let mut action = None;
+        let can_edit = self.can_edit;
+        let mut should_save = false;
+        let mut should_discard_recovered = false;
+        let mut should_discard_and_reload = false;
+        let mut draft_changed = false;
+        let mut clicked_link: Option<ResolvedLink> = None;
+        let mut chosen_candidate: Option<(String, LinkTargetKind, Option<String>)> = None;
+        let mut close_disambiguation = false;
+        let mut close_attachment = false;
+        let mut open_attachment_external = false;
+        let mut clicked_backlink: Option<(String, Option<String>)> = None;
+        let mut move_action: Option<(String, String)> = None;
+        let mut trash_action: Option<String> = None;
+
+        egui::CentralPanel::default()
+            .frame(panel_frame(CANVAS, 25))
+            .show(ui, |ui| {
+                let Some(session) = &mut self.document else {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(ui.available_height() * 0.28);
+                        ui.label(RichText::new("문서 열기").size(24.0).strong());
+                        let hint = if can_edit {
+                            "목록에서 Markdown 문서를 선택하거나 `+ 새 노트`로 새 문서를 만드세요."
+                        } else {
+                            "목록에서 Markdown 문서를 선택하세요."
+                        };
+                        ui.label(RichText::new(hint).color(MUTED));
+                    });
+                    return;
+                };
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&session.document.path).color(ACCENT));
+                    if let Some(anchor) = &session.active_anchor {
+                        ui.label(RichText::new(format!("#{anchor}")).color(WARNING));
+                    }
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Markdown 복사").clicked() {
+                            ui.ctx().copy_text(session.draft.clone());
+                        }
+                        if can_edit {
+                            let can_save = session.can_save(can_edit, busy, ime_composing);
+                            let save_label = if session.save_state == SaveState::Saving {
+                                "저장 중…".to_owned()
+                            } else {
+                                format!("저장 ({})", crate::platform::shortcut_label("S"))
+                            };
+                            if ui.add_enabled(can_save, Button::new(save_label)).clicked() {
+                                should_save = true;
+                            }
+                            let edit_allowed = session.recovered_draft.is_none();
+                            if ui
+                                .add_enabled(
+                                    edit_allowed,
+                                    Button::selectable(session.mode == ViewMode::Edit, "편집"),
+                                )
+                                .clicked()
+                            {
+                                session.mode = ViewMode::Edit;
+                                self.focus_editor = true;
+                            }
+                            if ui
+                                .add(Button::selectable(session.mode == ViewMode::Read, "열람"))
+                                .clicked()
+                            {
+                                session.mode = ViewMode::Read;
+                            }
+                            if ui.add_enabled(!busy, Button::new("휴지통")).clicked() {
+                                trash_action = Some(session.document.path.clone());
+                            }
+                            if ui
+                                .add_enabled(!busy, Button::selectable(self.moving_note, "이동"))
+                                .clicked()
+                            {
+                                self.moving_note = !self.moving_note;
+                                if self.moving_note {
+                                    self.move_target_path = session.document.path.clone();
+                                }
+                            }
+                        }
+                    });
+                });
+
+                if self.moving_note && can_edit {
+                    ui.add_space(6.0);
+                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("노트 이동·이름 변경 (허용 범위 내 링크 자동 갱신)")
+                                .size(12.5)
+                                .color(MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(
+                                !busy,
+                                TextEdit::singleline(&mut self.move_target_path)
+                                    .desired_width((ui.available_width() - 140.0).max(160.0)),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !busy && !self.move_target_path.trim().is_empty(),
+                                    Button::new("이동 실행"),
+                                )
+                                .clicked()
+                            {
+                                move_action = Some((
+                                    session.document.path.clone(),
+                                    self.move_target_path.trim().to_owned(),
+                                ));
+                            }
+                            if ui.button("취소").clicked() {
+                                self.moving_note = false;
+                            }
+                        });
+                    });
+                }
+
+                if can_edit {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let (status_text, status_color) = match session.save_state {
+                            SaveState::Clean => ("저장됨", ACCENT),
+                            SaveState::Dirty => ("저장되지 않은 변경", WARNING),
+                            SaveState::Saving => ("저장 중…", MUTED),
+                            SaveState::Conflict => ("외부 변경 충돌", ERROR),
+                            SaveState::Error => ("저장 실패", ERROR),
+                        };
+                        ui.label(RichText::new(status_text).size(12.5).color(status_color));
+                        if ime_composing {
+                            ui.label(RichText::new("· 한글 입력 조합 중").size(12.5).color(MUTED));
+                        } else {
+                            let backup_text = match session.backup_state {
+                                DraftBackupState::Idle => None,
+                                DraftBackupState::Pending => Some("· 로컬 초안 저장 대기"),
+                                DraftBackupState::Saved => Some("· 로컬 초안 보관됨"),
+                                DraftBackupState::Error => Some("· 로컬 초안 저장 실패"),
+                            };
+                            if let Some(backup_text) = backup_text {
+                                ui.label(RichText::new(backup_text).size(12.5).color(MUTED));
+                            }
+                        }
+                        let short_hash: String = session.document.hash.chars().take(19).collect();
+                        ui.label(RichText::new(format!("· {short_hash}…")).size(12.0).color(MUTED));
+                    });
+                }
+
+                if let Some(notice) = &self.link_notice {
+                    ui.add_space(6.0);
+                    banner_frame(BANNER_BG, WARNING).show(ui, |ui| {
+                        ui.label(RichText::new(notice).size(13.0).color(WARNING));
+                    });
+                }
+
+                if let Some(disambiguation) = &self.disambiguation {
+                    ui.add_space(8.0);
+                    banner_frame(BANNER_BG, WARNING).show(ui, |ui| {
+                        let kind_label = match disambiguation.target_kind {
+                            LinkTargetKind::Note => "노트",
+                            LinkTargetKind::Attachment => "첨부파일",
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "동명 {kind_label} 선택 · '{}' ({}개)",
+                                    disambiguation.label,
+                                    disambiguation.candidates.len()
+                                ))
+                                .strong()
+                                .color(WARNING),
+                            );
+                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("닫기").clicked() {
+                                    close_disambiguation = true;
+                                }
+                            });
+                        });
+                        if let Some(anchor) = &disambiguation.anchor {
+                            ui.label(
+                                RichText::new(format!("열고 이동할 제목 앵커: #{anchor}"))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        for candidate in &disambiguation.candidates {
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    Button::new(RichText::new(candidate).color(ACCENT))
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                )
+                                .clicked()
+                            {
+                                chosen_candidate = Some((
+                                    candidate.clone(),
+                                    disambiguation.target_kind,
+                                    disambiguation.anchor.clone(),
+                                ));
+                            }
+                        }
+                    });
+                }
+
+                if let Some(preview) = &self.active_attachment {
+                    let viewer_action = render_attachment_preview(ui, preview);
+                    close_attachment = viewer_action.close;
+                    open_attachment_external = viewer_action.open_external;
+                }
+
+                if session.recovered_draft.is_some() {
+                    ui.add_space(8.0);
+                    let conflict = session.recovery_conflict;
+                    banner_frame(
+                        if conflict { CONFLICT_BG } else { BANNER_BG },
+                        if conflict { ERROR } else { WARNING },
+                    )
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(if conflict {
+                                "서버 변경과 충돌하는 로컬 초안이 있습니다."
+                            } else {
+                                "저장하지 않은 로컬 초안이 있습니다."
+                            })
+                            .strong()
+                            .color(if conflict { ERROR } else { WARNING }),
+                        );
+                        ui.label(
+                            RichText::new(if conflict {
+                                "디스크 원본을 보존했습니다. 초안을 자동 적용하지 않았습니다. 내용을 확인한 뒤 열거나 폐기하세요."
+                            } else {
+                                "앱을 다시 열어 이전 초안을 찾았습니다. 이어서 작성하거나 폐기할 수 있습니다."
+                            })
+                            .size(13.0)
+                            .color(TEXT),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let resume_label = if conflict {
+                                "충돌 초안 열기"
+                            } else {
+                                "초안 이어쓰기"
+                            };
+                            if ui.button(resume_label).clicked() {
+                                session.resume_recovered_draft();
+                                self.focus_editor = true;
+                            }
+                            if ui.button("초안 폐기").clicked() {
+                                should_discard_recovered = true;
+                            }
+                        });
+                    });
+                } else if session.save_state == SaveState::Conflict {
+                    ui.add_space(8.0);
+                    banner_frame(CONFLICT_BG, ERROR).show(ui, |ui| {
+                        ui.label(
+                            RichText::new("서버의 문서가 먼저 변경되었습니다.")
+                                .strong()
+                                .color(ERROR),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "현재 초안은 화면과 로컬 저장소에 보존됩니다. 자동으로 덮어쓰지 않습니다.",
+                            )
+                            .size(13.0)
+                            .color(TEXT),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("초안 복사").clicked() {
+                                ui.ctx().copy_text(session.draft.clone());
+                            }
+                            if ui
+                                .add_enabled(!busy, Button::new("초안 버리고 다시 불러오기"))
+                                .clicked()
+                            {
+                                should_discard_and_reload = true;
+                            }
+                        });
+                    });
+                } else if session.save_state == SaveState::Error
+                    && let Some(save_error) = &session.save_error
+                {
+                    ui.add_space(8.0);
+                    banner_frame(CONFLICT_BG, ERROR).show(ui, |ui| {
+                        ui.label(RichText::new("저장하지 못했습니다.").strong().color(ERROR));
+                        ui.label(RichText::new(save_error).size(13.0).color(TEXT));
+                        ui.add_space(4.0);
+                        if ui
+                            .add_enabled(!busy, Button::new("저장 다시 시도"))
+                            .clicked()
+                        {
+                            should_save = true;
+                        }
+                    });
+                }
+
+                ui.add_space(10.0);
+                let title = name(&session.document.path).trim_end_matches(".md");
+                ui.label(RichText::new(title).size(28.0).strong());
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                let editing = can_edit
+                    && session.mode == ViewMode::Edit
+                    && session.recovered_draft.is_none();
+
+                if editing {
+                    let editor_id = Id::unique(("markdown-editor", &session.document.path));
+                    let min_height = (ui.available_height() - 8.0).max(200.0);
+                    egui::Frame::new()
+                        .fill(EDITOR_BG)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .id_salt(("editor-scroll", &session.document.path))
+                                .show(ui, |ui| {
+                                    let response = ui.add_sized(
+                                        [ui.available_width(), min_height - 24.0],
+                                        TextEdit::multiline(&mut session.draft)
+                                            .id(editor_id)
+                                            .frame(egui::Frame::NONE)
+                                            .font(egui::FontId::proportional(15.5))
+                                            .desired_width(f32::INFINITY)
+                                            .lock_focus(true),
+                                    );
+                                    if self.focus_editor {
+                                        self.focus_editor = false;
+                                        ui.memory_mut(|memory| memory.request_focus(editor_id));
+                                    }
+                                    if response.changed() {
+                                        draft_changed = true;
+                                    }
+                                });
+                        });
+                } else {
+                    let display = session.draft.as_str();
+                    let body = if display.starts_with("---\n") || display.starts_with("---\r\n") {
+                        display
+                    } else {
+                        display
+                            .strip_prefix(&format!("# {title}\n"))
+                            .map_or(display, |rest| rest.trim_start_matches('\n'))
+                    };
+                    let links_slice: &[ResolvedLink] = session
+                        .metadata
+                        .as_ref()
+                        .map_or(&[], |meta| meta.links.as_slice());
+                    let active_anchor = session.active_anchor.clone();
+                    let mut scrolled = false;
+
+                    ScrollArea::vertical()
+                        .id_salt(("reader-scroll", &session.document.path))
+                        .show(ui, |ui| {
+                            render_markdown_body(
+                                ui,
+                                body,
+                                links_slice,
+                                active_anchor.as_deref(),
+                                session.scroll_to_anchor,
+                                busy,
+                                &mut scrolled,
+                                &mut clicked_link,
+                            );
+
+                            if let Some(meta) = &session.metadata {
+                                if !meta.links.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.separator();
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "연결 및 첨부 · {}건",
+                                            meta.links.len()
+                                        ))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        for link in &meta.links {
+                                            if render_link_chip(ui, link, busy) {
+                                                clicked_link = Some(link.clone());
+                                            }
+                                        }
+                                    });
+                                }
+
+                                ui.add_space(16.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!("백링크 · {}건", meta.backlinks.len()))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(MUTED),
+                                );
+                                ui.add_space(6.0);
+                                if meta.backlinks.is_empty() {
+                                    ui.label(
+                                        RichText::new("이 문서를 참조하는 노트가 없습니다.")
+                                            .size(13.0)
+                                            .color(MUTED),
+                                    );
+                                } else {
+                                    for backlink in &meta.backlinks {
+                                        let suffix = if backlink.ambiguous {
+                                            " · 동명 후보"
+                                        } else {
+                                            ""
+                                        };
+                                        let anchor_text = backlink
+                                            .anchor
+                                            .as_deref()
+                                            .map(|a| format!(" → #{a}"))
+                                            .unwrap_or_default();
+                                        let label = format!(
+                                            "{} ({}){anchor_text}{suffix}",
+                                            backlink.title, backlink.path
+                                        );
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                Button::new(RichText::new(label).color(ACCENT))
+                                                    .min_size(egui::vec2(0.0, 26.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            clicked_backlink = Some((backlink.path.clone(), None));
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    if scrolled {
+                        session.scroll_to_anchor = false;
+                    }
+                }
+            });
+
+        if close_disambiguation {
+            self.disambiguation = None;
+        }
+        if close_attachment {
+            self.active_attachment = None;
+        }
+        if open_attachment_external && let Some(mut preview) = self.active_attachment.take() {
+            self.open_attachment_externally(&mut preview, attachments);
+            self.active_attachment = Some(preview);
+        }
+
+        if draft_changed {
+            self.handle_draft_edited(ui.ctx(), drafts);
+        }
+
+        if should_discard_recovered {
+            self.discard_recovered_draft(drafts);
+        }
+
+        if should_discard_and_reload {
+            action = self.discard_and_reload(drafts);
+        } else if should_save {
+            action = self.start_save(drafts);
+        } else if let Some((path, kind, anchor)) = chosen_candidate {
+            action = self.open_target(path, kind, anchor);
+        } else if let Some(link) = clicked_link {
+            action = self.activate_link(&link);
+        } else if let Some((path, anchor)) = clicked_backlink {
+            action = self.open_target(path, LinkTargetKind::Note, anchor);
+        } else if let Some((from, to)) = move_action {
+            action = Some((
+                Job::Move {
+                    from,
+                    to,
+                    directory: self.directory.path.clone(),
+                },
+                Pending::Load,
+            ));
+        } else if let Some(path) = trash_action {
+            action = Some((
+                Job::Trash {
+                    path,
+                    directory: self.directory.path.clone(),
+                },
+                Pending::Load,
+            ));
+        }
+
+        action
+    }
+}

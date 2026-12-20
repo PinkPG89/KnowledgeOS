@@ -40,6 +40,7 @@ fun VaultLibraryPanel(
     onRefresh: () -> Unit,
     onOpenInkNote: (String) -> Unit,
     onRequestTwoWaySync: () -> Unit,
+    onRequestImportFile: () -> Unit,
     onResolveConflict: (entityId: String, keepLocal: Boolean) -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -85,8 +86,13 @@ fun VaultLibraryPanel(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Button(onClick = onRequestTwoWaySync) {
-                        Text("양방향 동기화")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = onRequestImportFile) {
+                            Text("PDF/SDOCX 가져오기")
+                        }
+                        Button(onClick = onRequestTwoWaySync) {
+                            Text("양방향 동기화")
+                        }
                     }
                 }
 

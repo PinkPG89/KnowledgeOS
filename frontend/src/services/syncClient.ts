@@ -1,8 +1,8 @@
 /**
- * [PWA 공통 `/api/sync/v1/*` 동기화 클라이언트 및 오프라인 엔진]
+ * [PWA 공통 `/api/sync/v1/*` 동기화 엔진 및 충돌 해결]
  *
- * 데스크톱(`apps/desktop`)과 동일한 `/api/sync/v1/{devices,snapshot,changes,operations,blobs}` 계약을 사용해
- * 브라우저 IndexedDB(`OfflineSyncStore`)와 중앙 서버 간 양방향 동기화·충돌 보존·재스냅샷 복구를 수행한다.
+ * HTTP 전송 계층(`syncHttpClient.ts`)과 분리되어 스냅샷·증분 변경·충돌 판정 규칙을
+ * 단일 구현(`reconcileRemoteMarkdown`)으로 공유합니다.
  */
 
 import type {
@@ -12,207 +12,22 @@ import type {
   OfflineSyncMeta,
   OfflineSyncStore,
 } from './offlineSyncStore'
+import { SyncAuthExpiredError, type ChangesPageDto, type SyncApiClient } from './syncHttpClient'
 
-export interface SyncEntityDto {
-  entity_id: string
-  kind: 'markdown' | 'attachment' | 'folder' | 'knowledge_object'
-  path: string
-  revision: number
-  content_hash?: string
-  size_bytes: number
-  deleted: boolean
-  updated_at: string
-}
-
-export interface SyncChangeEventDto {
-  seq: number
-  entity_id: string
-  kind: 'markdown' | 'attachment' | 'folder' | 'knowledge_object'
-  path: string
-  revision: number
-  content_hash?: string
-  size_bytes: number
-  deleted: boolean
-  recorded_at: string
-}
-
-export interface RegisterDeviceDto {
-  sync_vault_id: string
-  log_generation: string
-  device_id: string
-  device_token: string
-  account_id: string
-  device_name: string
-}
-
-export interface SnapshotPageDto {
-  sync_vault_id: string
-  log_generation: string
-  snapshot_cursor: number
-  entities: SyncEntityDto[]
-  next_after_entity_id?: string
-}
-
-export interface ChangesPageDto {
-  sync_vault_id: string
-  log_generation: string
-  next_cursor: number
-  has_more: boolean
-  events: SyncChangeEventDto[]
-}
-
-export interface SyncOperationReceiptDto {
-  operation_id: string
-  entity_id: string
-  kind: string
-  revision: number
-  path: string
-  content_hash?: string
-  deleted: boolean
-  change_seq: number
-  replayed: boolean
-}
-
-export interface SyncConflictErrorDetails {
-  reason?: string
-  current_revision?: number
-  current_hash?: string
-  current_path?: string
-  deleted?: boolean
-}
-
-export type ChangesResult =
-  | { kind: 'ok'; page: ChangesPageDto }
-  | { kind: 'resnapshot_required'; currentGeneration: string }
-
-export type OperationSubmitResult =
-  | { kind: 'ok'; receipt: SyncOperationReceiptDto }
-  | { kind: 'conflict'; details: SyncConflictErrorDetails }
-
-export interface SyncApiClient {
-  registerDevice(deviceName: string): Promise<RegisterDeviceDto>
-  revokeDevice(deviceId: string): Promise<void>
-  getSnapshot(deviceToken: string): Promise<SnapshotPageDto>
-  getChanges(deviceToken: string, cursor: number, logGeneration: string): Promise<ChangesResult>
-  submitOperation(
-    deviceToken: string,
-    operationId: string,
-    operation: Record<string, unknown>,
-  ): Promise<OperationSubmitResult>
-  getBlobText(deviceToken: string, entityId: string, blobId: string): Promise<string>
-}
-
-export class SyncAuthExpiredError extends Error {
-  constructor(message = '동기화 기기 인증이 만료되거나 폐기되었습니다.') {
-    super(message)
-    this.name = 'SyncAuthExpiredError'
-  }
-}
-
-export class HttpSyncApiClient implements SyncApiClient {
-  constructor(private readonly fetchImpl: typeof fetch = fetch) {}
-
-  async registerDevice(deviceName: string): Promise<RegisterDeviceDto> {
-    const response = await this.fetchImpl('/api/sync/v1/devices', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device_name: deviceName }),
-    })
-    if (!response.ok) {
-      throw new Error(`Device registration failed (HTTP ${response.status})`)
-    }
-    return (await response.json()) as RegisterDeviceDto
-  }
-
-  async revokeDevice(deviceId: string): Promise<void> {
-    const response = await this.fetchImpl(`/api/sync/v1/devices/${encodeURIComponent(deviceId)}`, {
-      method: 'DELETE',
-    })
-    if (!response.ok && response.status !== 401 && response.status !== 404) {
-      throw new Error(`Device revocation failed (HTTP ${response.status})`)
-    }
-  }
-
-  async getSnapshot(deviceToken: string): Promise<SnapshotPageDto> {
-    const response = await this.fetchImpl('/api/sync/v1/snapshot', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${deviceToken}` },
-      cache: 'no-store',
-    })
-    if (response.status === 401) throw new SyncAuthExpiredError()
-    if (!response.ok) throw new Error(`Snapshot failed (HTTP ${response.status})`)
-    return (await response.json()) as SnapshotPageDto
-  }
-
-  async getChanges(
-    deviceToken: string,
-    cursor: number,
-    logGeneration: string,
-  ): Promise<ChangesResult> {
-    const params = new URLSearchParams({
-      cursor: String(cursor),
-      log_generation: logGeneration,
-    })
-    const response = await this.fetchImpl(`/api/sync/v1/changes?${params.toString()}`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${deviceToken}` },
-      cache: 'no-store',
-    })
-    if (response.status === 401) throw new SyncAuthExpiredError()
-    if (response.status === 409) {
-      const body = (await response.json()) as {
-        error?: { code?: string; details?: { current_generation?: string } }
-      }
-      if (body.error?.code === 'resnapshot_required') {
-        return {
-          kind: 'resnapshot_required',
-          currentGeneration: body.error.details?.current_generation ?? '',
-        }
-      }
-    }
-    if (!response.ok) throw new Error(`Changes pull failed (HTTP ${response.status})`)
-    return { kind: 'ok', page: (await response.json()) as ChangesPageDto }
-  }
-
-  async submitOperation(
-    deviceToken: string,
-    operationId: string,
-    operation: Record<string, unknown>,
-  ): Promise<OperationSubmitResult> {
-    const response = await this.fetchImpl('/api/sync/v1/operations', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${deviceToken}`,
-      },
-      body: JSON.stringify({ operation_id: operationId, operation }),
-    })
-    if (response.status === 401) throw new SyncAuthExpiredError()
-    if (response.status === 409) {
-      const body = (await response.json()) as {
-        error?: { details?: SyncConflictErrorDetails }
-      }
-      return { kind: 'conflict', details: body.error?.details ?? {} }
-    }
-    if (!response.ok) throw new Error(`Operation submit failed (HTTP ${response.status})`)
-    return { kind: 'ok', receipt: (await response.json()) as SyncOperationReceiptDto }
-  }
-
-  async getBlobText(deviceToken: string, entityId: string, blobId: string): Promise<string> {
-    const params = new URLSearchParams({ entity_id: entityId })
-    const response = await this.fetchImpl(
-      `/api/sync/v1/blobs/${encodeURIComponent(blobId)}?${params.toString()}`,
-      {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${deviceToken}` },
-        cache: 'no-store',
-      },
-    )
-    if (response.status === 401) throw new SyncAuthExpiredError()
-    if (!response.ok) throw new Error(`Blob download failed (HTTP ${response.status})`)
-    return response.text()
-  }
-}
+export {
+  HttpSyncApiClient,
+  SyncAuthExpiredError,
+  type ChangesPageDto,
+  type ChangesResult,
+  type OperationSubmitResult,
+  type RegisterDeviceDto,
+  type SnapshotPageDto,
+  type SyncApiClient,
+  type SyncChangeEventDto,
+  type SyncConflictErrorDetails,
+  type SyncEntityDto,
+  type SyncOperationReceiptDto,
+} from './syncHttpClient'
 
 export interface PwaSyncOutcome {
   pulled: number
@@ -330,7 +145,6 @@ export async function resolveOfflineConflict(
 
 /**
  * PWA 오프라인 저장소와 중앙 `/api/sync/v1/*` 서버 간 전체 동기화 사이클을 실행한다.
- * `selectedPaths`를 지정하면 해당 경로(또는 이미 로컬에 보관된 문서)만 선택적으로 캐시한다.
  */
 export async function runPwaSyncCycle(options: {
   store: OfflineSyncStore
@@ -339,21 +153,7 @@ export async function runPwaSyncCycle(options: {
   selectedPaths?: ReadonlySet<string>
 }): Promise<PwaSyncOutcome> {
   const { store, client, deviceName = 'KnowledgeOS-PWA', selectedPaths } = options
-  let meta = await store.getMeta()
-  if (!meta?.deviceToken || !meta.deviceId) {
-    const registered = await client.registerDevice(deviceName)
-    meta = {
-      key: 'sync',
-      syncVaultId: registered.sync_vault_id,
-      logGeneration: null,
-      lastSeq: 0,
-      deviceId: registered.device_id,
-      deviceToken: registered.device_token,
-      updatedAt: nowIso(),
-    }
-    await store.putMeta(meta)
-  }
-
+  let meta = await ensureRegisteredDevice(store, client, deviceName)
   const deviceToken = meta.deviceToken
   if (!deviceToken) throw new SyncAuthExpiredError()
 
@@ -389,9 +189,214 @@ export async function runPwaSyncCycle(options: {
     }
   }
 
+  const pushResult = await flushPendingOutbox(store, client, deviceToken, meta)
+  return {
+    pulled,
+    pushed: pushResult.pushed,
+    conflicts: conflicts + pushResult.conflicts,
+    resnapshotted,
+    lastSeq: pushResult.meta.lastSeq,
+  }
+}
+
+async function ensureRegisteredDevice(
+  store: OfflineSyncStore,
+  client: SyncApiClient,
+  deviceName: string,
+): Promise<OfflineSyncMeta> {
+  const existing = await store.getMeta()
+  if (existing?.deviceToken && existing.deviceId) return existing
+  const registered = await client.registerDevice(deviceName)
+  const next: OfflineSyncMeta = {
+    key: 'sync',
+    syncVaultId: registered.sync_vault_id,
+    logGeneration: null,
+    lastSeq: 0,
+    deviceId: registered.device_id,
+    deviceToken: registered.device_token,
+    updatedAt: nowIso(),
+  }
+  await store.putMeta(next)
+  return next
+}
+
+async function applySnapshot(
+  store: OfflineSyncStore,
+  client: SyncApiClient,
+  deviceToken: string,
+  meta: OfflineSyncMeta,
+  selectedPaths?: ReadonlySet<string>,
+): Promise<{ pulled: number; conflicts: number; meta: OfflineSyncMeta }> {
+  const page = await client.getSnapshot(deviceToken)
+  let pulled = 0
+  let conflicts = 0
+
+  for (const entity of page.entities) {
+    if (entity.deleted || entity.kind !== 'markdown' || !entity.content_hash) continue
+    const outcome = await reconcileRemoteMarkdown({
+      store,
+      client,
+      deviceToken,
+      entityId: entity.entity_id,
+      path: entity.path,
+      revision: entity.revision,
+      contentHash: entity.content_hash,
+      updatedAt: entity.updated_at,
+      conflictReason: 'concurrent offline edit during snapshot',
+      selectedPaths,
+    })
+    if (outcome === 'pulled') pulled += 1
+    else if (outcome === 'conflict') conflicts += 1
+  }
+
+  const nextMeta: OfflineSyncMeta = {
+    ...meta,
+    syncVaultId: page.sync_vault_id,
+    logGeneration: page.log_generation,
+    lastSeq: page.snapshot_cursor,
+    updatedAt: nowIso(),
+  }
+  await store.putMeta(nextMeta)
+  return { pulled, conflicts, meta: nextMeta }
+}
+
+async function applyChangesPage(
+  store: OfflineSyncStore,
+  client: SyncApiClient,
+  deviceToken: string,
+  meta: OfflineSyncMeta,
+  page: ChangesPageDto,
+  selectedPaths?: ReadonlySet<string>,
+): Promise<{ pulled: number; conflicts: number; meta: OfflineSyncMeta }> {
+  let pulled = 0
+  let conflicts = 0
+
+  for (const ev of page.events) {
+    if (ev.kind !== 'markdown') continue
+    if (ev.deleted) {
+      const existing = await store.getDocument(ev.entity_id)
+      if (existing?.localDirty) {
+        await store.putConflict({
+          entityId: ev.entity_id,
+          path: ev.path,
+          reason: 'remote deleted while local offline edit pending',
+          localContent: existing.content,
+          serverRevision: ev.revision,
+          serverHash: ev.content_hash ?? null,
+          serverContent: null,
+          createdAt: nowIso(),
+        })
+        conflicts += 1
+      } else if (existing) {
+        await store.deleteDocument(ev.entity_id)
+      }
+      continue
+    }
+    if (!ev.content_hash) continue
+    const outcome = await reconcileRemoteMarkdown({
+      store,
+      client,
+      deviceToken,
+      entityId: ev.entity_id,
+      path: ev.path,
+      revision: ev.revision,
+      contentHash: ev.content_hash,
+      updatedAt: ev.recorded_at,
+      conflictReason: 'concurrent offline edit conflict',
+      selectedPaths,
+    })
+    if (outcome === 'pulled') pulled += 1
+    else if (outcome === 'conflict') conflicts += 1
+  }
+
+  const nextMeta: OfflineSyncMeta = {
+    ...meta,
+    syncVaultId: page.sync_vault_id,
+    logGeneration: page.log_generation,
+    lastSeq: page.next_cursor,
+    updatedAt: nowIso(),
+  }
+  await store.putMeta(nextMeta)
+  return { pulled, conflicts, meta: nextMeta }
+}
+
+/**
+ * 스냅샷과 증분 변경이 공유하는 원격 Markdown 갱신 및 충돌 보존 판정 규칙입니다.
+ */
+async function reconcileRemoteMarkdown(params: {
+  store: OfflineSyncStore
+  client: SyncApiClient
+  deviceToken: string
+  entityId: string
+  path: string
+  revision: number
+  contentHash: string
+  updatedAt: string
+  conflictReason: string
+  selectedPaths?: ReadonlySet<string>
+}): Promise<'pulled' | 'conflict' | 'skipped'> {
+  const {
+    store,
+    client,
+    deviceToken,
+    entityId,
+    path,
+    revision,
+    contentHash,
+    updatedAt,
+    conflictReason,
+    selectedPaths,
+  } = params
+  const existing = await store.getDocument(entityId)
+  if (selectedPaths && !selectedPaths.has(path) && !existing) return 'skipped'
+
+  if (
+    existing?.localDirty &&
+    existing.revision === revision &&
+    existing.contentHash === contentHash
+  ) {
+    return 'skipped'
+  }
+
+  const serverText = await client.getBlobText(deviceToken, entityId, contentHash)
+  if (existing?.localDirty && existing.content !== serverText) {
+    await store.putConflict({
+      entityId,
+      path,
+      reason: conflictReason,
+      localContent: existing.content,
+      serverRevision: revision,
+      serverHash: contentHash,
+      serverContent: serverText,
+      createdAt: nowIso(),
+    })
+    return 'conflict'
+  }
+
+  await store.putDocument({
+    entityId,
+    path,
+    revision,
+    contentHash,
+    content: serverText,
+    pinned: existing?.pinned ?? (selectedPaths ? selectedPaths.has(path) : true),
+    localDirty: false,
+    updatedAt,
+  })
+  return 'pulled'
+}
+
+async function flushPendingOutbox(
+  store: OfflineSyncStore,
+  client: SyncApiClient,
+  deviceToken: string,
+  initialMeta: OfflineSyncMeta,
+): Promise<{ pushed: number; conflicts: number; meta: OfflineSyncMeta }> {
+  let meta = initialMeta
   const currentConflicts = new Set((await store.listConflicts()).map((c) => c.entityId))
   const outbox = await store.listOutbox()
   let pushed = 0
+  let conflicts = 0
 
   for (const entry of outbox) {
     if (currentConflicts.has(entry.entityId)) continue
@@ -459,147 +464,5 @@ export async function runPwaSyncCycle(options: {
     }
   }
 
-  return {
-    pulled,
-    pushed,
-    conflicts,
-    resnapshotted,
-    lastSeq: meta.lastSeq,
-  }
-}
-
-async function applySnapshot(
-  store: OfflineSyncStore,
-  client: SyncApiClient,
-  deviceToken: string,
-  meta: OfflineSyncMeta,
-  selectedPaths?: ReadonlySet<string>,
-): Promise<{ pulled: number; conflicts: number; meta: OfflineSyncMeta }> {
-  const page = await client.getSnapshot(deviceToken)
-  let pulled = 0
-  let conflicts = 0
-
-  for (const entity of page.entities) {
-    if (entity.deleted || entity.kind !== 'markdown' || !entity.content_hash) continue
-    const existing = await store.getDocument(entity.entity_id)
-    if (selectedPaths && !selectedPaths.has(entity.path) && !existing) continue
-
-    const serverText = await client.getBlobText(deviceToken, entity.entity_id, entity.content_hash)
-    if (existing?.localDirty) {
-      if (existing.revision === entity.revision && existing.contentHash === entity.content_hash) {
-        continue
-      }
-      if (existing.content !== serverText) {
-        await store.putConflict({
-          entityId: entity.entity_id,
-          path: entity.path,
-          reason: 'concurrent offline edit during snapshot',
-          localContent: existing.content,
-          serverRevision: entity.revision,
-          serverHash: entity.content_hash,
-          serverContent: serverText,
-          createdAt: nowIso(),
-        })
-        conflicts += 1
-        continue
-      }
-    }
-
-    await store.putDocument({
-      entityId: entity.entity_id,
-      path: entity.path,
-      revision: entity.revision,
-      contentHash: entity.content_hash,
-      content: serverText,
-      pinned: selectedPaths ? selectedPaths.has(entity.path) : true,
-      localDirty: false,
-      updatedAt: entity.updated_at,
-    })
-    pulled += 1
-  }
-
-  const nextMeta: OfflineSyncMeta = {
-    ...meta,
-    syncVaultId: page.sync_vault_id,
-    logGeneration: page.log_generation,
-    lastSeq: page.snapshot_cursor,
-    updatedAt: nowIso(),
-  }
-  await store.putMeta(nextMeta)
-  return { pulled, conflicts, meta: nextMeta }
-}
-
-async function applyChangesPage(
-  store: OfflineSyncStore,
-  client: SyncApiClient,
-  deviceToken: string,
-  meta: OfflineSyncMeta,
-  page: ChangesPageDto,
-  selectedPaths?: ReadonlySet<string>,
-): Promise<{ pulled: number; conflicts: number; meta: OfflineSyncMeta }> {
-  let pulled = 0
-  let conflicts = 0
-
-  for (const ev of page.events) {
-    if (ev.kind !== 'markdown') continue
-    const existing = await store.getDocument(ev.entity_id)
-    if (ev.deleted) {
-      if (existing?.localDirty) {
-        await store.putConflict({
-          entityId: ev.entity_id,
-          path: ev.path,
-          reason: 'remote deleted while local offline edit pending',
-          localContent: existing.content,
-          serverRevision: ev.revision,
-          serverHash: ev.content_hash ?? null,
-          serverContent: null,
-          createdAt: nowIso(),
-        })
-        conflicts += 1
-      } else if (existing) {
-        await store.deleteDocument(ev.entity_id)
-      }
-      continue
-    }
-    if (!ev.content_hash) continue
-    if (selectedPaths && !selectedPaths.has(ev.path) && !existing) continue
-
-    const serverText = await client.getBlobText(deviceToken, ev.entity_id, ev.content_hash)
-    if (existing?.localDirty && existing.content !== serverText) {
-      await store.putConflict({
-        entityId: ev.entity_id,
-        path: ev.path,
-        reason: 'concurrent offline edit conflict',
-        localContent: existing.content,
-        serverRevision: ev.revision,
-        serverHash: ev.content_hash,
-        serverContent: serverText,
-        createdAt: nowIso(),
-      })
-      conflicts += 1
-      continue
-    }
-
-    await store.putDocument({
-      entityId: ev.entity_id,
-      path: ev.path,
-      revision: ev.revision,
-      contentHash: ev.content_hash,
-      content: serverText,
-      pinned: existing?.pinned ?? true,
-      localDirty: false,
-      updatedAt: ev.recorded_at,
-    })
-    pulled += 1
-  }
-
-  const nextMeta: OfflineSyncMeta = {
-    ...meta,
-    syncVaultId: page.sync_vault_id,
-    logGeneration: page.log_generation,
-    lastSeq: page.next_cursor,
-    updatedAt: nowIso(),
-  }
-  await store.putMeta(nextMeta)
-  return { pulled, conflicts, meta: nextMeta }
+  return { pushed, conflicts, meta }
 }
