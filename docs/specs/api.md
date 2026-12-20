@@ -2,7 +2,7 @@
 
 - 상태: Active (구현 기준선 + 계획 계약)
 - 갱신: 2026-12-20
-- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), Knowledge Object API(`KnowledgeObjectStorage`: PostgreSQL·SQLite 지원, Ink 게시·CAS 수정·조회·reconcile), AI 근거 초안·채택, Local-first Portable Markdown 동기화 API(`/api/sync/v1/*`)
+- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), Knowledge Object API(`KnowledgeObjectStorage`: PostgreSQL·SQLite 지원, Ink 게시·CAS 수정·조회·reconcile), AI 근거 초안·채택, Local-first Portable Markdown 동기화 API(`/api/sync/v1/*`), 내장 MCP 서버(Streamable HTTP `POST /mcp` + 로컬 `mcp-stdio`, 읽기·쓰기)
 
 ## 원칙
 
@@ -252,25 +252,39 @@ GET /api/attachments/{*path}
 - **Reindex** (`POST /api/index/rebuild`): 관리자 전용 인덱스 재구축.
 - **Git Version Snapshot** (`POST /api/git/commit`): 관리자 전용 로컬 스냅샷 커밋.
 
-## 내장 MCP (계획)
+## 내장 MCP
 
-현재 `backend/src/main.rs`와 `backend/src/api/mod.rs`에는 MCP 서버가 연결되어 있지 않다.
+상태: Implemented (`backend/src/mcp/`, 통합 계약 테스트 `backend/tests/mcp_contract.rs`)
 
-### 첫 범위와 구현 순서
+### 전송 및 프로토콜
 
-- **전송·프로토콜**: 착수 시 대상 MCP 클라이언트 하나와 실행 형태를 정한다(원격이면 Axum의 Streamable HTTP, 로컬 하위 프로세스면 `stdio`). 클라이언트와 SDK가 함께 지원하는 프로토콜 버전을 명시한다(`2026-07-28`은 `server/discover`, 이전 세대는 `initialize` 기반). [MCP 전송](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) · [MCP 도구 규격](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
-- **첫 도구 범위**: 합성 **Portable Vault의 Markdown 읽기 두 가지**(`search`, `fetch`). 원격 쓰기와 Secure Vault 접근은 후속 범위다([Secure RAG](secure-rag.md)).
-- **공통 경계 재사용**: `backend/src/api/search.rs`, `backend/src/api/files.rs`, `backend/src/application/web_access/permissions.rs`의 권한 판정과 저장소 검증을 공유해 호출자가 전달한 경로나 검색 prefix를 인증된 계정 범위 안에서 해석한다.
-- **인증**: HTTP 클라이언트의 인증·토큰 검증·Origin 처리를 선택한 전송 규격에 맞춰 정하며 인증 정보와 문서 원문을 로그·예제에 남기지 않는다. [MCP HTTP 인증](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+- **프로토콜 버전**: JSON-RPC 2.0 기반 MCP `2025-06-18`, `2025-03-26`, `2024-11-05` 협상(`initialize` → `notifications/initialized` → `tools/list` / `tools/call` / `ping`).
+- **Streamable HTTP (`POST /mcp`)**: 기존 Axum 서버에 내장한다.
+  - **인증**: `Authorization: Bearer <account_id>:<login_token>` 또는 `Authorization: Bearer <login_token>` + `X-KnowledgeOS-Account: <account_id>`를 기존 `KNOWLEDGEOS_WEB_ACCOUNTS_FILE`로 constant-time 검증한다. 미인증/오류 시 `401 Unauthorized` + `WWW-Authenticate: Bearer realm="knowledgeos-mcp"`.
+  - **Origin 보호**: 브라우저 `Origin` 헤더가 있으면 `KNOWLEDGEOS_TRUSTED_ORIGIN`과 정확히 일치해야 하며, 불일치 시 `403 forbidden_origin`을 반환한다(비-브라우저 MCP 클라이언트가 `Origin`을 생략한 경우는 허용).
+  - **응답**: JSON-RPC 요청은 `200 OK`, notification(`id` 없음)은 `202 Accepted`, `GET /mcp`는 `405 Method Not Allowed`, `DELETE /mcp`는 `204 No Content`, 모든 응답에 `Cache-Control: no-store`를 적용한다.
+- **로컬 `stdio` (`knowledgeos-backend mcp-stdio`)**:
+  - `knowledgeos-backend mcp-stdio [--role reader|editor] [--root <relative-path>]` (또는 `--mcp-stdio`, 환경 변수 `KNOWLEDGEOS_MCP_STDIO_ROLE`·`KNOWLEDGEOS_MCP_STDIO_ROOT`).
+  - `stdout`은 줄 단위(NDJSON) JSON-RPC 응답 전용으로 유지하며 `tracing` 로그는 `stderr`로만 출력한다.
 
-### 완료 기준
+### 도구 목록과 권한 경계
 
-| 검증 | 합성 Vault에서 확인할 결과 |
-| --- | --- |
-| 실제 클라이언트 연결 | 기록한 프로토콜 버전으로 연결하고 `tools/list`·`tools/call`로 `search`·`fetch`를 실행한다. 한글 질의 참조로 기대한 Markdown과 인용 식별자가 반환된다. |
-| 인증 및 폴더 권한 | 권한이 다른 두 계정으로 미인증·범위 밖 prefix·타 계정 참조를 차단한다. 경로·제목·본문이 노출되지 않는다. |
-| 입력 및 응답 경계 | 잘못된 도구·입력, 비정상 상대 경로, 크기 제한 초과에서 계약 오류를 반환한다. canonical path와 Vault 경계를 통과한 문서만 읽는다. |
-| 기존 기능 회귀 | REST 읽기·검색·권한·저장·`409`·로그아웃 계약 테스트가 통과하고 MCP 호출 전후 Vault 파일이 일치한다. |
+REST와 동일한 `WebAccess`(`role`, `root`) 및 `CanonicalPath`/`MarkdownPath` 검증을 공유한다. `reader`는 `tools/list`에서 읽기 도구 4종만 볼 수 있으며 쓰기 도구를 직접 호출해도 `access_denied`로 차단된다.
+
+| 도구 | 필요 역할 | 설명 |
+| --- | --- | --- |
+| `search` | `reader` / `editor` | 허용 폴더 범위 내 FTS5 전문 검색(`query`, 선택 `path_prefix`, `limit` 1–100) |
+| `fetch` | `reader` / `editor` | Markdown 원문, `hash`(`base_hash`), 크기, 수정 시각 및 선택적 헤딩·링크·백링크 메타데이터 |
+| `list_tree` | `reader` / `editor` | 허용 폴더 범위 내 직계 디렉터리·파일 목록 조회 |
+| `list_trash` | `reader` / `editor` | 허용 폴더 범위 내 `_trash/` 복구 가능 항목 조회 |
+| `create_note` | `editor` | 새 `.md` 파일 원자적 생성 및 검색 인덱스 즉시 갱신 |
+| `update_note` | `editor` | **`base_hash` 필수** 낙관적 동시성 제어(OCC) 원자적 수정(불일치 시 `write_conflict`) |
+| `create_directory` | `editor` | 허용 폴더 범위 내 새 디렉터리 생성 |
+| `move_entry` | `editor` | 파일/폴더 이동·이름 변경 및 범위 내 링크 자동 갱신 |
+| `trash_note` | `editor` | `.md` 문서를 `_trash/`로 복구 가능하게 이동 |
+| `restore_trash` | `editor` | `_trash/` 문서를 원래 경로 또는 지정 `target_path`로 복원 |
+
+- Secure Vault 암호화 원본 접근은 본 범위에서 제외하며 [Secure RAG](secure-rag.md)의 후속 계약에서 다룬다.
 
 ## 보안 기준
 

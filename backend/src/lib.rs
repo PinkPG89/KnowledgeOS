@@ -17,6 +17,7 @@ pub mod config;
 pub mod domain;
 pub mod error;
 pub mod infrastructure;
+pub mod mcp;
 pub mod native_key_lifecycle_runtime;
 pub mod native_provisioning;
 pub mod native_provisioning_runtime;
@@ -48,6 +49,8 @@ pub fn build_router_from_state(state: AppState) -> Router {
     Router::new()
         // `/api` 하위 경로로 들어오는 요청을 `health::router()`가 정의한 라우터 모듈로 전달(nesting)합니다.
         .nest("/api", api::router())
+        // `/mcp` 경로로 들어오는 Streamable HTTP MCP 요청을 처리합니다.
+        .merge(mcp::http::router())
         // 모든 handler가 검증된 Vault와 설정을 공유하도록 `AppState`를 주입합니다.
         .with_state(state)
 }

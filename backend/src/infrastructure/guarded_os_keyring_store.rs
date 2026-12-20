@@ -985,8 +985,8 @@ mod tests {
             super::map_keyring_error(&keyring::Error::NoEntry),
             GuardedOsKeyringStoreError::MissingKey
         ));
-        let denied = keyring::Error::NoStorageAccess(Box::new(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        let denied = keyring::Error::NoStorageAccess(Box::new(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
             "platform detail",
         )));
         let mapped = super::map_keyring_error(&denied);

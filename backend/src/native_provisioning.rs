@@ -281,9 +281,10 @@ mod tests {
     use time::Duration;
 
     use super::{NativeProvisioningResources, NativeProvisioningResourcesError};
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    use crate::infrastructure::guarded_os_keyring_store::GuardedOsSecretStoreError;
     use crate::infrastructure::{
-        guarded_os_keyring_store::{GuardedOsSecretStoreError, InMemoryCredentialBackend},
-        vault::VaultRoot,
+        guarded_os_keyring_store::InMemoryCredentialBackend, vault::VaultRoot,
         vault_identity_store::VaultIdentityStoreError,
     };
 

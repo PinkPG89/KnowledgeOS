@@ -5,16 +5,29 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use knowledgeos_backend::{
-    build_router_from_state, config::AppConfig, error::AppError, infrastructure::vault::VaultRoot,
-    native_provisioning::NativeProvisioningResources, state::AppState,
+    application::web_access::{Role, WebAccess},
+    build_router_from_state,
+    config::AppConfig,
+    domain::path::CanonicalPath,
+    error::AppError,
+    infrastructure::vault::VaultRoot,
+    mcp,
+    native_provisioning::NativeProvisioningResources,
+    state::AppState,
 };
 
 const BOOTSTRAP_LOCAL_AUTH_COMMAND: &str = "bootstrap-local-auth";
+const MCP_STDIO_COMMAND: &str = "mcp-stdio";
+const MCP_STDIO_FLAG: &str = "--mcp-stdio";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum RunMode {
     Serve,
     BootstrapLocalAuth,
+    McpStdio {
+        role: Role,
+        root: Option<CanonicalPath>,
+    },
 }
 
 /// `KnowledgeOS` 백엔드 서버의 메인 진입점(Entry Point)입니다.
@@ -30,10 +43,21 @@ async fn main() -> Result<(), AppError> {
     let config = AppConfig::from_env()?;
 
     // 2. 디버깅 및 분석용 로깅(Tracing) 시스템을 초기화합니다.
-    init_tracing(&config.log_filter)?;
+    //    MCP stdio 모드에서는 stdout이 JSON-RPC 전용 채널이므로 로그를 반드시 stderr로 보냅니다.
+    match &run_mode {
+        RunMode::McpStdio { .. } => init_tracing_stderr(&config.log_filter)?,
+        RunMode::Serve | RunMode::BootstrapLocalAuth => init_tracing(&config.log_filter)?,
+    }
 
     if run_mode == RunMode::BootstrapLocalAuth {
         return bootstrap_local_auth(&config).await;
+    }
+
+    if let RunMode::McpStdio { role, root } = run_mode {
+        let state = AppState::initialize(config)?;
+        let access = WebAccess::new("local-stdio".to_owned(), role, root);
+        mcp::stdio::run_stdio(&state, &access).await?;
+        return Ok(());
     }
 
     // 3. 네트워크 소켓을 열기 전에 단일 활성 Vault의 존재와 접근 가능성을 먼저 검증합니다.
@@ -126,11 +150,68 @@ async fn wait_for_shutdown(mut receiver: tokio::sync::watch::Receiver<bool>) {
 
 fn parse_run_mode(arguments: impl IntoIterator<Item = OsString>) -> Result<RunMode, AppError> {
     let mut arguments = arguments.into_iter();
-    match (arguments.next(), arguments.next()) {
-        (None, None) => Ok(RunMode::Serve),
-        (Some(command), None) if command == BOOTSTRAP_LOCAL_AUTH_COMMAND => {
+    match arguments.next() {
+        None => Ok(RunMode::Serve),
+        Some(command) if command == BOOTSTRAP_LOCAL_AUTH_COMMAND => {
+            if arguments.next().is_some() {
+                return Err(AppError::UnsupportedCommand);
+            }
             Ok(RunMode::BootstrapLocalAuth)
         }
+        Some(command) if command == MCP_STDIO_COMMAND || command == MCP_STDIO_FLAG => {
+            parse_mcp_stdio_args(arguments)
+        }
+        _ => Err(AppError::UnsupportedCommand),
+    }
+}
+
+fn parse_mcp_stdio_args(
+    mut arguments: impl Iterator<Item = OsString>,
+) -> Result<RunMode, AppError> {
+    let mut role = match env::var("KNOWLEDGEOS_MCP_STDIO_ROLE") {
+        Ok(raw) if !raw.trim().is_empty() => parse_role(raw.trim())?,
+        _ => Role::Editor,
+    };
+    let mut root = match env::var("KNOWLEDGEOS_MCP_STDIO_ROOT") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            Some(CanonicalPath::parse(raw.trim()).map_err(|_| AppError::UnsupportedCommand)?)
+        }
+        _ => None,
+    };
+
+    while let Some(arg) = arguments.next() {
+        let flag = arg.to_str().ok_or(AppError::UnsupportedCommand)?;
+        match flag {
+            "--role" => {
+                let value = arguments
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .ok_or(AppError::UnsupportedCommand)?;
+                role = parse_role(value.trim())?;
+            }
+            "--root" => {
+                let value = arguments
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .ok_or(AppError::UnsupportedCommand)?;
+                let trimmed = value.trim();
+                root = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(CanonicalPath::parse(trimmed).map_err(|_| AppError::UnsupportedCommand)?)
+                };
+            }
+            _ => return Err(AppError::UnsupportedCommand),
+        }
+    }
+
+    Ok(RunMode::McpStdio { role, root })
+}
+
+fn parse_role(raw: &str) -> Result<Role, AppError> {
+    match raw {
+        "reader" => Ok(Role::Reader),
+        "editor" => Ok(Role::Editor),
         _ => Err(AppError::UnsupportedCommand),
     }
 }
@@ -169,6 +250,18 @@ fn init_tracing(log_filter: &str) -> Result<(), AppError> {
     // `.try_init()`을 통해 로깅 시스템을 가동하며, 실패 시 에러를 AppError 형태로 변환해 반환합니다.
     tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .json()
+        .try_init()
+        .map_err(|error| AppError::LoggingInitialization(error.to_string()))?;
+
+    Ok(())
+}
+
+fn init_tracing_stderr(log_filter: &str) -> Result<(), AppError> {
+    let filter = EnvFilter::try_new(log_filter)?;
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
         .json()
         .try_init()
         .map_err(|error| AppError::LoggingInitialization(error.to_string()))?;
@@ -246,18 +339,49 @@ async fn shutdown_signal(exit_on_stdin_eof: bool) {
 mod tests {
     use std::{ffi::OsString, net::SocketAddr};
 
-    use knowledgeos_backend::config::AppConfig;
+    use knowledgeos_backend::{
+        application::web_access::Role, config::AppConfig, domain::path::CanonicalPath,
+    };
 
     use super::{RunMode, parse_run_mode, resolve_ephemeral_loopback_origin};
 
     #[test]
-    fn defaults_to_server_and_accepts_only_exact_bootstrap_command() {
+    fn defaults_to_server_and_accepts_bootstrap_and_mcp_stdio_commands() {
         assert_eq!(parse_run_mode([]).expect("serve"), RunMode::Serve);
         assert_eq!(
             parse_run_mode([OsString::from("bootstrap-local-auth")]).expect("bootstrap"),
             RunMode::BootstrapLocalAuth
         );
+        assert_eq!(
+            parse_run_mode([OsString::from("mcp-stdio")]).expect("mcp-stdio default"),
+            RunMode::McpStdio {
+                role: Role::Editor,
+                root: None,
+            }
+        );
+        assert_eq!(
+            parse_run_mode([
+                OsString::from("--mcp-stdio"),
+                OsString::from("--role"),
+                OsString::from("reader"),
+                OsString::from("--root"),
+                OsString::from("team/notes"),
+            ])
+            .expect("mcp-stdio reader scoped"),
+            RunMode::McpStdio {
+                role: Role::Reader,
+                root: Some(CanonicalPath::parse("team/notes").expect("root")),
+            }
+        );
         assert!(parse_run_mode([OsString::from("unknown")]).is_err());
+        assert!(
+            parse_run_mode([
+                OsString::from("mcp-stdio"),
+                OsString::from("--role"),
+                OsString::from("admin"),
+            ])
+            .is_err()
+        );
         assert!(
             parse_run_mode([
                 OsString::from("bootstrap-local-auth"),

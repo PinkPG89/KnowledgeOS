@@ -138,6 +138,63 @@ docker run --rm \
 
 생성된 Debug APK(`apps/galaxy/app/build/outputs/apk/debug/app-debug.apk`)는 `adb install -r`로 Galaxy Tab에 설치해 실기기 검증을 수행한다.
 
+## 내장 MCP 실행 및 연결
+
+KnowledgeOS 백엔드는 추가 외부 프로세스 없이 **Streamable HTTP(`POST /mcp`)**와 **로컬 `stdio`(`mcp-stdio`)** 두 가지 MCP 전송을 모두 내장한다. 상세 계약은 [API 명세 · 내장 MCP](../specs/api.md#내장-mcp)를 따른다.
+
+### 1. 로컬 `stdio` 모드 (로그인 없이 로컬 Vault 직접 연결)
+
+```bash
+KNOWLEDGEOS_KNOWLEDGE_ROOT="/path/to/vault" \
+KNOWLEDGEOS_STATE_ROOT="/path/to/state" \
+  knowledgeos-backend mcp-stdio --role editor --root ""
+```
+
+- `--role reader`로 읽기 전용, `--root "team/notes"`로 특정 하위 폴더만 제한할 수 있다(환경 변수 `KNOWLEDGEOS_MCP_STDIO_ROLE`, `KNOWLEDGEOS_MCP_STDIO_ROOT`도 지원).
+- `stdout`은 순수 JSON-RPC 2.0(NDJSON)만 출력하며 모든 로그는 `stderr`로 출력된다.
+
+### 2. Streamable HTTP 모드 (`POST /mcp`, 원격·다중 계정 권한 적용)
+
+기존 Axum 서버가 떠 있는 주소의 `/mcp` 엔드포인트에 `Authorization: Bearer <account_id>:<login_token>` 헤더로 연결한다(`web_accounts`의 `role`·`root` 경계가 그대로 적용됨).
+
+```bash
+curl -sS -X POST http://127.0.0.1:3000/mcp \
+  -H "Authorization: Bearer editor:$(cat "$KNOWLEDGEOS_WEB_TEST_DIR/editor.key")" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+### Codex와 Antigravity의 프로젝트 인계
+
+KnowledgeOS를 프로젝트 결정, 검증 결과, 다음 작업의 공용 기록으로 사용한다. 양쪽 클라이언트가 동일한 `/mcp` 엔드포인트와 Vault의 같은 프로젝트 인계 폴더를 바라본다. 예를 들어 Vault에 `agent-handoffs/knowledgeos/`를 만들고 두 클라이언트의 별도 계정에 그 경로를 `root`로 지정한다. 조회만 하는 클라이언트는 `reader`, 노트를 갱신하는 클라이언트는 `editor`를 사용한다. 아래 URL과 계정 이름은 예시다.
+
+**Codex**에서 프로젝트용 `.codex/config.toml`의 MCP 설정을 추가한다. `KNOWLEDGEOS_CODEX_MCP_TOKEN`은 Codex 실행 환경에 주입하며 값의 형식은 `codex-handoff:<login_token>`이다.
+
+```toml
+[mcp_servers.knowledgeos]
+url = "https://knowledgeos.example/mcp"
+bearer_token_env_var = "KNOWLEDGEOS_CODEX_MCP_TOKEN"
+```
+
+**Antigravity**에서 프로젝트용 `.agents/mcp_config.json`의 MCP 설정을 추가한다. 예시는 두 번째 계정의 헤더 형식을 보여준다. 실제 토큰을 설정한 파일은 로컬에 두고 커밋 대상에서 제외한다.
+
+```json
+{
+  "mcpServers": {
+    "knowledgeos": {
+      "serverUrl": "https://knowledgeos.example/mcp",
+      "headers": {
+        "Authorization": "Bearer antigravity-handoff:<login_token>"
+      }
+    }
+  }
+}
+```
+
+두 클라이언트에서 저장소의 [knowledgeos-handoff 스킬](../../.agents/skills/knowledgeos-handoff/SKILL.md)을 사용한다. Codex에서 `$knowledgeos-handoff`, Antigravity에서 `/knowledgeos-handoff`로 요청하고 작업 식별자를 함께 준다. Codex에서 저장한 노트를 Antigravity가 검색·조회·갱신한 뒤 Codex에서 최신 내용을 읽으면 연결을 확인할 수 있다. 합성 Vault 검증은 [MCP 계약 테스트](../../backend/tests/mcp_contract.rs)에 포함한다.
+
+Context Mode 로컬 플러그인은 큰 명령 출력과 로그를 색인해 필요한 부분만 컨텍스트로 돌려주는 용도다. 공유 인계에는 KnowledgeOS와 위 스킬을 사용한다. Context Mode Gateway의 공유 메모리까지 함께 운영하면 프로젝트 결정과 상태가 두 곳에 저장되므로, 공유 인계의 원본은 KnowledgeOS에 둔다.
+
 ## Docker 실행 및 운영 고려사항
 
 저장소 루트의 `compose.yaml`은 Rust backend 개발용이며, Markdown Vault는 이미지에 복사하지 않고 호스트 디렉터리를 `/data/knowledge`로 bind mount해 Source of Truth 원칙을 유지한다. 데스크톱 독립형은 Docker를 설치 조건으로 두지 않는다.
@@ -159,6 +216,7 @@ docker run --rm \
 | 백엔드 진입·상태 | [`backend/src/main.rs`](../../backend/src/main.rs), [`config.rs`](../../backend/src/config.rs), [`state.rs`](../../backend/src/state.rs), [`api/mod.rs`](../../backend/src/api/mod.rs) | Axum 라우터, 웹·Native 세션, `Arc<dyn KnowledgeObjectStorage>` 조립 |
 | Markdown · Vault | [`backend/src/infrastructure/vault.rs`](../../backend/src/infrastructure/vault.rs), [`markdown_writer.rs`](../../backend/src/infrastructure/markdown_writer.rs), [`vault_ops/`](../../backend/src/infrastructure/vault_ops/) | 경로 격리, atomic write, `links_and_attachments_contract`, `vault_ops_contract` |
 | 웹 세션 · AI | [`backend/tests/web_access_contract.rs`](../../backend/tests/web_access_contract.rs), [`ai_drafts_contract.rs`](../../backend/tests/ai_drafts_contract.rs) | 폴더 경계, 역할, origin, `409` 충돌, AI 근거 초안·채택 |
+| 내장 MCP | [`backend/src/mcp/`](../../backend/src/mcp/), [`backend/tests/mcp_contract.rs`](../../backend/tests/mcp_contract.rs) | Streamable HTTP(`POST /mcp`) Bearer/Origin·`reader`/`editor` 권한, `base_hash` OCC 쓰기·이동·휴지통, `mcp-stdio` 바이너리 E2E |
 | Object 저장 | [`backend/src/infrastructure/object_storage.rs`](../../backend/src/infrastructure/object_storage.rs), [`object_sqlite.rs`](../../backend/src/infrastructure/object_sqlite.rs), [`object_pg.rs`](../../backend/src/infrastructure/object_pg.rs), [`object_storage_contract.rs`](../../backend/tests/object_storage_contract.rs) | `SqliteObjectStorage`·`PgObjectStorage` 공통 계약, Ink 게시·멱등성·reconcile |
 | Key 수명주기 | [`backend/src/infrastructure/key_metadata_store/`](../../backend/src/infrastructure/key_metadata_store/), [`guarded_os_keyring_store.rs`](../../backend/src/infrastructure/guarded_os_keyring_store.rs) | SQLite v5 journal/audit, `CredentialBackend` 주입, macOS fail-closed, Native IPC |
 | Ink 계약 | [`backend/tests/ink_document_contract.rs`](../../backend/tests/ink_document_contract.rs), [`apps/galaxy/ink-contract/`](../../apps/galaxy/ink-contract/) | Kotlin/Rust cross-runtime Ink v1 fixture |
@@ -188,4 +246,4 @@ npm --prefix frontend audit
 
 ## 작업 인계 기록 규칙
 
-작업을 마칠 때는 완료 범위, 기준 커밋, 변경 파일, 합성 fixture 또는 실기기 환경, 실행 명령과 결과, 남은 확인 사항을 기록한다. [TODO](../../TODO.md)의 항목은 해당 완료 기준을 실제로 검증한 뒤 체크한다. 내장 MCP 작업 범위와 완료 기준은 [API 명세](../specs/api.md#내장-mcp-계획)를 따른다.
+작업을 마칠 때는 완료 범위, 기준 커밋, 변경 파일, 합성 fixture 또는 실기기 환경, 실행 명령과 결과, 남은 확인 사항을 기록한다. [TODO](../../TODO.md)의 항목은 해당 완료 기준을 실제로 검증한 뒤 체크한다. 내장 MCP 계약은 [API 명세](../specs/api.md#내장-mcp)를 따른다.

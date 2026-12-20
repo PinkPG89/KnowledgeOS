@@ -5,7 +5,8 @@ mod permissions;
 mod sessions;
 
 pub use accounts::{InvalidWebAccounts, WebAccounts};
-pub(crate) use permissions::{DirectoryAccess, Role, WebAccess};
+pub(crate) use permissions::DirectoryAccess;
+pub use permissions::{Role, WebAccess};
 pub(crate) use sessions::{SESSION_TTL, SessionError, WebSessions};
 
 use sha2::{Digest, Sha256};

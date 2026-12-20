@@ -2,18 +2,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::path::{CanonicalPath, MarkdownPath};
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Role {
+pub enum Role {
     Reader,
     Editor,
 }
 
-#[derive(Clone)]
-pub(crate) struct WebAccess {
+#[derive(Clone, Debug)]
+pub struct WebAccess {
     pub(crate) id: String,
     pub(crate) role: Role,
     pub(crate) root: Option<CanonicalPath>,
+}
+
+impl WebAccess {
+    #[must_use]
+    pub const fn new(id: String, role: Role, root: Option<CanonicalPath>) -> Self {
+        Self { id, role, root }
+    }
 }
 
 pub(crate) enum DirectoryAccess<'a> {
