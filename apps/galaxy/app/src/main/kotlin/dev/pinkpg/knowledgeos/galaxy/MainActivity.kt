@@ -8,11 +8,13 @@ import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.galaxy.capture.PalmRejectionFilter
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalInkRepository
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalNoteState
+import dev.pinkpg.knowledgeos.galaxy.storage.LocalVaultRepository
 import dev.pinkpg.knowledgeos.galaxy.ui.NoteScreen
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: LocalInkRepository
+    private lateinit var vaultRepository: LocalVaultRepository
     private lateinit var controller: InkCanvasController
     private val palmFilter = PalmRejectionFilter(stylusOnlyMode = true)
     private var latestTitle: String = "Galaxy 필기 노트"
@@ -21,6 +23,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         repository = LocalInkRepository(File(filesDir, "ink-notes"))
+        vaultRepository = LocalVaultRepository(File(filesDir, "portable-vault"))
         val restored: LocalNoteState? = runCatching { repository.loadLatest() }.getOrNull()
 
         controller = if (restored != null) {
@@ -41,6 +44,7 @@ class MainActivity : ComponentActivity() {
                     controller = controller,
                     palmFilter = palmFilter,
                     repository = repository,
+                    vaultRepository = vaultRepository,
                     initialState = restored,
                     onNoteSaved = { saved -> latestTitle = saved.title },
                 )

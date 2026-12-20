@@ -43,7 +43,9 @@ import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.galaxy.capture.PalmRejectionFilter
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalInkRepository
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalNoteState
+import dev.pinkpg.knowledgeos.galaxy.storage.LocalVaultRepository
 import dev.pinkpg.knowledgeos.galaxy.sync.KnowledgeOsSyncClient
+import dev.pinkpg.knowledgeos.galaxy.sync.PortableVaultSyncEngine
 import dev.pinkpg.knowledgeos.galaxy.sync.SyncEndpointConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,12 +56,31 @@ fun NoteScreen(
     controller: InkCanvasController,
     palmFilter: PalmRejectionFilter,
     repository: LocalInkRepository,
+    vaultRepository: LocalVaultRepository,
     initialState: LocalNoteState?,
     onNoteSaved: (LocalNoteState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val syncClient = remember {
         KnowledgeOsSyncClient(allowCleartextHttp = BuildConfig.ALLOW_CLEARTEXT_HTTP)
+    }
+    val vaultSyncEngine = remember(vaultRepository) {
+        PortableVaultSyncEngine(
+            repository = vaultRepository,
+            allowCleartextHttp = BuildConfig.ALLOW_CLEARTEXT_HTTP,
+        )
+    }
+
+    var showLibrary by remember { mutableStateOf(false) }
+    var vaultNotes by remember { mutableStateOf(vaultRepository.listNotes()) }
+    var vaultConflicts by remember { mutableStateOf(vaultRepository.listConflicts()) }
+    var vaultOutboxCount by remember { mutableIntStateOf(vaultRepository.listOutbox().size) }
+    var syncModeTwoWay by remember { mutableStateOf(false) }
+
+    fun refreshVaultLibrary() {
+        vaultNotes = vaultRepository.listNotes()
+        vaultConflicts = vaultRepository.listConflicts()
+        vaultOutboxCount = vaultRepository.listOutbox().size
     }
 
     var noteTitle by remember { mutableStateOf(initialState?.title ?: "Galaxy 필기 노트") }
@@ -78,7 +99,16 @@ fun NoteScreen(
     var syncBanner by remember { mutableStateOf<String?>(null) }
 
     fun persistOfflineNow(title: String = noteTitle) {
-        val saved = repository.saveOffline(title = title.ifBlank { "Galaxy 필기 노트" }, document = controller.toDocument())
+        val doc = controller.toDocument()
+        val resolvedTitle = title.ifBlank { "Galaxy 필기 노트" }
+        val saved = repository.saveOffline(title = resolvedTitle, document = doc)
+        vaultRepository.saveInkNoteOffline(
+            path = "galaxy/${doc.id}.ink",
+            title = resolvedTitle,
+            document = doc,
+            entityId = doc.id,
+        )
+        refreshVaultLibrary()
         localState = saved
         onNoteSaved(saved)
     }
@@ -149,6 +179,19 @@ fun NoteScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        FilterChip(
+                            selected = !showLibrary,
+                            onClick = { showLibrary = false },
+                            label = { Text("필기 캔버스") },
+                        )
+                        FilterChip(
+                            selected = showLibrary,
+                            onClick = {
+                                refreshVaultLibrary()
+                                showLibrary = true
+                            },
+                            label = { Text("노트 목록 (${vaultNotes.size})") },
+                        )
                         FilterChip(
                             selected = activeTool == ActiveEditorTool.Pen,
                             onClick = {
@@ -224,10 +267,11 @@ fun NoteScreen(
                             enabled = !isSyncing,
                             onClick = {
                                 syncError = null
+                                syncModeTwoWay = showLibrary
                                 showSyncDialog = true
                             },
                         ) {
-                            Text("서버 동기화")
+                            Text(if (showLibrary) "양방향 동기화" else "서버 동기화")
                         }
                     }
 
@@ -241,41 +285,82 @@ fun NoteScreen(
                 }
             }
 
-            // 필기 캔버스 (A3 가로 비율 420:297 유지)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
+            if (showLibrary) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .aspectRatio(
-                            ratio = controller.canvas.widthUm.toFloat() / controller.canvas.heightUm.toFloat(),
-                            matchHeightConstraintsFirst = false,
-                        )
-                        .background(Color.White, RoundedCornerShape(8.dp))
-                        .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(8.dp)),
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            InkAuthoringHost(
-                                context = ctx,
-                                controller = controller,
-                                palmFilter = palmFilter,
-                                onStrokesChanged = {
-                                    canvasRevision++
-                                    persistOfflineNow()
-                                },
-                            ).also { hostRef = it }
+                    VaultLibraryPanel(
+                        vaultRepository = vaultRepository,
+                        notes = vaultNotes,
+                        conflicts = vaultConflicts,
+                        outboxCount = vaultOutboxCount,
+                        onRefresh = { refreshVaultLibrary() },
+                        onOpenInkNote = { entityId ->
+                            val loaded = vaultRepository.loadNote(entityId)
+                            val doc = loaded?.inkDocument
+                            if (doc != null) {
+                                controller.loadDocument(doc)
+                                noteTitle = loaded.summary.title
+                                canvasRevision++
+                                hostRef?.refreshCommittedCanvas()
+                                showLibrary = false
+                            }
                         },
-                        update = { host ->
-                            hostRef = host
-                            host.refreshCommittedCanvas()
+                        onRequestTwoWaySync = {
+                            syncError = null
+                            syncModeTwoWay = true
+                            showSyncDialog = true
+                        },
+                        onResolveConflict = { entityId, keepLocal ->
+                            vaultRepository.resolveConflict(entityId, keepLocal)
+                            refreshVaultLibrary()
+                            syncBanner = if (keepLocal) {
+                                "로컬 버전을 유지했습니다. 양방향 동기화로 재전송하세요."
+                            } else {
+                                "서버 최신 버전을 적용했습니다."
+                            }
                         },
                     )
+                }
+            } else {
+                // 필기 캔버스 (A3 가로 비율 420:297 유지)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .aspectRatio(
+                                ratio = controller.canvas.widthUm.toFloat() / controller.canvas.heightUm.toFloat(),
+                                matchHeightConstraintsFirst = false,
+                            )
+                            .background(Color.White, RoundedCornerShape(8.dp))
+                            .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(8.dp)),
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                InkAuthoringHost(
+                                    context = ctx,
+                                    controller = controller,
+                                    palmFilter = palmFilter,
+                                    onStrokesChanged = {
+                                        canvasRevision++
+                                        persistOfflineNow()
+                                    },
+                                ).also { hostRef = it }
+                            },
+                            update = { host ->
+                                hostRef = host
+                                host.refreshCommittedCanvas()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -336,6 +421,28 @@ fun NoteScreen(
                         onNoteSaved(saved)
 
                         scope.launch {
+                            if (syncModeTwoWay) {
+                                val twoWay = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        vaultSyncEngine.connectAndSync(
+                                            SyncEndpointConfig(
+                                                baseUrl = serverUrl,
+                                                accountId = accountId,
+                                                loginToken = loginToken,
+                                            ),
+                                        )
+                                    }
+                                }
+                                isSyncing = false
+                                twoWay.onSuccess { outcome ->
+                                    refreshVaultLibrary()
+                                    syncBanner = "양방향 동기화 완료 (수신 ${outcome.pulled} · 전송 ${outcome.pushed} · 충돌 ${outcome.conflicts} · cursor #${outcome.lastSeq})"
+                                    showSyncDialog = false
+                                }.onFailure { err ->
+                                    syncError = err.message ?: "양방향 동기화에 실패했습니다."
+                                }
+                                return@launch
+                            }
                             val result = runCatching {
                                 withContext(Dispatchers.IO) {
                                     syncClient.publishInkIdempotent(
