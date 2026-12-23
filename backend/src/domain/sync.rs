@@ -246,6 +246,22 @@ pub enum SyncOperationPayload {
     },
 }
 
+impl SyncOperationPayload {
+    /// 작업이 직접 참조하는 대표 경로(존재하는 경우)를 반환합니다.
+    #[must_use]
+    pub fn primary_path(&self) -> Option<&str> {
+        match self {
+            Self::Create { path, .. } | Self::UpsertInkObject { path, .. } => Some(path.as_str()),
+            Self::Move { to_path, .. } | Self::MoveWithLinks { to_path, .. } => {
+                Some(to_path.as_str())
+            }
+            Self::Trash { expected_path, .. } => Some(expected_path.as_str()),
+            Self::Restore { target_path, .. } => target_path.as_deref(),
+            Self::Replace { .. } | Self::ReplaceAttachment { .. } => None,
+        }
+    }
+}
+
 /// 서버가 확정한 동기화 작업 영수증(receipt)입니다.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyncOperationReceipt {

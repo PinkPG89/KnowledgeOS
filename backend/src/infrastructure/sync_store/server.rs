@@ -3,6 +3,7 @@ use std::{
     fs,
     io::Cursor,
     sync::Arc,
+    time::SystemTime,
 };
 
 use rusqlite::{TransactionBehavior, params};
@@ -20,13 +21,14 @@ use crate::{
 };
 
 use super::{
-    ChangesPage, SnapshotPage, SyncStore, SyncStoreError, load_meta_tx, now_rfc3339,
-    scope_allows_path,
+    CachedVaultFileStat, ChangesPage, SnapshotPage, SyncPruneReport, SyncStore, SyncStoreError,
+    load_meta_tx, now_rfc3339, scope_allows_path,
     server_apply::{ApplyContext, dispatch_operation},
     server_db::{
-        EntityMutation, compute_operation_digest, extract_change_row, find_receipt_tx,
-        insert_receipt_tx, latest_change_seq_tx, load_all_entities_tx, load_entity_by_id_tx,
-        object_virtual_sync_path, parse_change_row, scan_vault_files, upsert_entity_and_change,
+        EntityMutation, ScannedVaultFile, compute_operation_digest, extract_change_row,
+        find_receipt_tx, insert_receipt_tx, latest_change_seq_tx, load_all_entities_tx,
+        load_entity_by_id_tx, object_virtual_sync_path, parse_change_row,
+        scan_vault_files_incremental, upsert_entity_and_change,
     },
     sha256_prefixed,
 };
@@ -68,18 +70,26 @@ impl SyncStore {
     /// # Errors
     ///
     /// 파일 읽기, Blob 저장 또는 DB 트랜잭션에 실패하면 [`SyncStoreError`]를 반환합니다.
+    #[allow(clippy::too_many_lines)]
     pub fn reconcile_vault_to_log(
         &self,
         vault: &VaultRoot,
         max_markdown_bytes: u64,
         max_attachment_bytes: u64,
     ) -> Result<usize, SyncStoreError> {
-        let mut disk_files: BTreeMap<String, (EntityKind, Vec<u8>)> = BTreeMap::new();
-        scan_vault_files(
+        let cache_snapshot = self
+            .stat_cache
+            .lock()
+            .map_err(|_| SyncStoreError::LockPoisoned)?
+            .clone();
+        let mut disk_files: BTreeMap<String, ScannedVaultFile> = BTreeMap::new();
+        scan_vault_files_incremental(
             vault.canonical_path(),
             &mut Vec::new(),
             max_markdown_bytes,
             max_attachment_bytes,
+            &cache_snapshot,
+            SystemTime::now(),
             &mut disk_files,
         )?;
 
@@ -98,52 +108,134 @@ impl SyncStore {
 
         let now = now_rfc3339();
         let mut recorded = 0usize;
+        let mut next_cache: HashMap<String, CachedVaultFileStat> =
+            HashMap::with_capacity(disk_files.len());
 
-        for (path, (kind, bytes)) in &disk_files {
-            let hash = sha256_prefixed(bytes);
-            let size = bytes.len() as u64;
-            match by_path.remove(path) {
-                Some(rec)
-                    if rec.kind == *kind && rec.content_hash.as_deref() == Some(hash.as_str()) => {}
-                Some(rec) => {
-                    let _ = self.blobs.store(Cursor::new(bytes.as_slice()))?;
-                    upsert_entity_and_change(
-                        &tx,
-                        &EntityMutation {
-                            entity_id: rec.entity_id,
+        for (path, scanned) in &disk_files {
+            match scanned {
+                ScannedVaultFile::Unchanged {
+                    kind,
+                    size_bytes,
+                    modified,
+                    content_hash,
+                } => {
+                    next_cache.insert(
+                        path.clone(),
+                        CachedVaultFileStat {
                             kind: *kind,
-                            path: path.clone(),
-                            revision: rec.revision.saturating_add(1),
-                            content_hash: Some(hash),
-                            size_bytes: size,
-                            deleted: false,
-                            trashed_path: None,
-                            operation_id: None,
-                            device_id: None,
-                            timestamp: now.clone(),
+                            size_bytes: *size_bytes,
+                            modified: *modified,
+                            content_hash: content_hash.clone(),
                         },
-                    )?;
-                    recorded += 1;
+                    );
+                    match by_path.remove(path) {
+                        Some(rec)
+                            if rec.kind == *kind
+                                && rec.content_hash.as_deref() == Some(content_hash.as_str()) => {}
+                        other => {
+                            // DB 상태가 캐시와 어긋난 경우 원본을 읽어 동기화합니다.
+                            let full_path = vault.canonical_path().join(path);
+                            if let Ok(bytes) = fs::read(full_path) {
+                                let hash = sha256_prefixed(&bytes);
+                                let size = bytes.len() as u64;
+                                let _ = self.blobs.store(Cursor::new(bytes.as_slice()))?;
+                                let (entity_id, revision) = match other {
+                                    Some(rec) => (rec.entity_id, rec.revision.saturating_add(1)),
+                                    None => (EntityId::generate(), 1),
+                                };
+                                upsert_entity_and_change(
+                                    &tx,
+                                    &EntityMutation {
+                                        entity_id,
+                                        kind: *kind,
+                                        path: path.clone(),
+                                        revision,
+                                        content_hash: Some(hash.clone()),
+                                        size_bytes: size,
+                                        deleted: false,
+                                        trashed_path: None,
+                                        operation_id: None,
+                                        device_id: None,
+                                        timestamp: now.clone(),
+                                    },
+                                )?;
+                                next_cache.insert(
+                                    path.clone(),
+                                    CachedVaultFileStat {
+                                        kind: *kind,
+                                        size_bytes: size,
+                                        modified: *modified,
+                                        content_hash: hash,
+                                    },
+                                );
+                                recorded += 1;
+                            }
+                        }
+                    }
                 }
-                None => {
-                    let _ = self.blobs.store(Cursor::new(bytes.as_slice()))?;
-                    upsert_entity_and_change(
-                        &tx,
-                        &EntityMutation {
-                            entity_id: EntityId::generate(),
-                            kind: *kind,
-                            path: path.clone(),
-                            revision: 1,
-                            content_hash: Some(hash),
-                            size_bytes: size,
-                            deleted: false,
-                            trashed_path: None,
-                            operation_id: None,
-                            device_id: None,
-                            timestamp: now.clone(),
-                        },
-                    )?;
-                    recorded += 1;
+                ScannedVaultFile::Loaded {
+                    kind,
+                    size_bytes,
+                    modified,
+                    bytes,
+                } => {
+                    let hash = sha256_prefixed(bytes);
+                    if let Some(mod_time) = *modified {
+                        next_cache.insert(
+                            path.clone(),
+                            CachedVaultFileStat {
+                                kind: *kind,
+                                size_bytes: *size_bytes,
+                                modified: mod_time,
+                                content_hash: hash.clone(),
+                            },
+                        );
+                    }
+                    match by_path.remove(path) {
+                        Some(rec)
+                            if rec.kind == *kind
+                                && rec.content_hash.as_deref() == Some(hash.as_str()) => {}
+                        Some(rec) => {
+                            let _ = self.blobs.store(Cursor::new(bytes.as_slice()))?;
+                            upsert_entity_and_change(
+                                &tx,
+                                &EntityMutation {
+                                    entity_id: rec.entity_id,
+                                    kind: *kind,
+                                    path: path.clone(),
+                                    revision: rec.revision.saturating_add(1),
+                                    content_hash: Some(hash),
+                                    size_bytes: *size_bytes,
+                                    deleted: false,
+                                    trashed_path: None,
+                                    operation_id: None,
+                                    device_id: None,
+                                    timestamp: now.clone(),
+                                },
+                            )?;
+                            recorded += 1;
+                        }
+                        None => {
+                            let _ = self.blobs.store(Cursor::new(bytes.as_slice()))?;
+                            upsert_entity_and_change(
+                                &tx,
+                                &EntityMutation {
+                                    entity_id: EntityId::generate(),
+                                    kind: *kind,
+                                    path: path.clone(),
+                                    revision: 1,
+                                    content_hash: Some(hash),
+                                    size_bytes: *size_bytes,
+                                    deleted: false,
+                                    trashed_path: None,
+                                    operation_id: None,
+                                    device_id: None,
+                                    timestamp: now.clone(),
+                                },
+                            )?;
+                            recorded += 1;
+                        }
+                    }
                 }
             }
         }
@@ -170,6 +262,9 @@ impl SyncStore {
 
         tx.commit()
             .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        if let Ok(mut cache) = self.stat_cache.lock() {
+            *cache = next_cache;
+        }
         Ok(recorded)
     }
 
@@ -305,6 +400,18 @@ impl SyncStore {
             });
         }
 
+        let min_seq: Option<i64> = conn
+            .query_row("SELECT MIN(seq) FROM sync_changes", [], |r| r.get(0))
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        if let Some(min_seq) = min_seq
+            && u64::try_from(min_seq).is_ok_and(|min_u64| min_u64 > cursor.saturating_add(1))
+        {
+            return Err(SyncStoreError::ResnapshotRequired {
+                expected_generation: expected_generation.unwrap_or(meta.log_generation),
+                current_generation: meta.log_generation,
+            });
+        }
+
         let cursor_i64 = i64::try_from(cursor)
             .map_err(|_| SyncStoreError::Integrity("cursor overflow".into()))?;
         let mut stmt = conn
@@ -426,7 +533,77 @@ impl SyncStore {
         insert_receipt_tx(&tx, account_id, device_id, &payload_sha256, &receipt)?;
         tx.commit()
             .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        if let Ok(mut cache) = self.stat_cache.lock() {
+            for mutation in &mutations {
+                cache.remove(&mutation.path);
+            }
+        }
         Ok(receipt)
+    }
+
+    /// 오래된 동기화 변경 로그·영수증·완료된 로컬 저널을 보존 상한에 맞춰 정리합니다.
+    ///
+    /// 삭제된 변경 로그 이전의 커서를 가진 기기는 다음 `changes()` 호출에서
+    /// `ResnapshotRequired`를 받아 안전하게 재스냅샷으로 복구됩니다.
+    ///
+    /// # Errors
+    ///
+    /// `SQLite` 삭제 트랜잭션에 실패하면 [`SyncStoreError`]를 반환합니다.
+    pub fn prune_history(
+        &self,
+        max_change_rows: usize,
+        max_receipt_rows: usize,
+        max_completed_journal_rows: usize,
+    ) -> Result<SyncPruneReport, SyncStoreError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        let changes_limit = i64::try_from(max_change_rows).unwrap_or(i64::MAX);
+        let receipts_limit = i64::try_from(max_receipt_rows).unwrap_or(i64::MAX);
+        let journal_limit = i64::try_from(max_completed_journal_rows).unwrap_or(i64::MAX);
+
+        let deleted_changes = tx
+            .execute(
+                "DELETE FROM sync_changes
+                 WHERE seq NOT IN (
+                     SELECT seq FROM sync_changes ORDER BY seq DESC LIMIT ?1
+                 )",
+                params![changes_limit],
+            )
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        let deleted_receipts = tx
+            .execute(
+                "DELETE FROM sync_receipts
+                 WHERE rowid NOT IN (
+                     SELECT rowid FROM sync_receipts ORDER BY rowid DESC LIMIT ?1
+                 )",
+                params![receipts_limit],
+            )
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        let deleted_journal_entries = tx
+            .execute(
+                "DELETE FROM local_journal
+                 WHERE status = 'completed'
+                   AND rowid NOT IN (
+                       SELECT rowid FROM local_journal
+                       WHERE status = 'completed'
+                       ORDER BY rowid DESC LIMIT ?1
+                   )",
+                params![journal_limit],
+            )
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+        tx.commit()
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        Ok(SyncPruneReport {
+            deleted_changes,
+            deleted_receipts,
+            deleted_journal_entries,
+        })
     }
 
     /// 권한 범위 내 엔티티가 참조하는 immutable revision blob 바이트를 무결성 검증 후 읽습니다.

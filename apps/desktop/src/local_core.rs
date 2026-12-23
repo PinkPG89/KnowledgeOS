@@ -135,6 +135,7 @@ impl LocalCore {
             .env("KNOWLEDGEOS_KNOWLEDGE_ROOT", canonical_vault)
             .env("KNOWLEDGEOS_STATE_ROOT", &state_root)
             .env("KNOWLEDGEOS_WEB_ACCOUNTS_FILE", &accounts_file)
+            .env("KNOWLEDGEOS_ENABLE_LOCAL_SYNC_API", "1")
             .env("KNOWLEDGEOS_EXIT_ON_STDIN_EOF", "1")
             .env("KNOWLEDGEOS_LOG", "knowledgeos_backend=info")
             .env_remove("KNOWLEDGEOS_TRUSTED_ORIGIN")

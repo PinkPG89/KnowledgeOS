@@ -119,4 +119,41 @@ impl SyncStore {
             device_name,
         })
     }
+
+    /// 웹 세션 쿠키 인증과 결합된 `X-KnowledgeOS-Device-Id` 기기 소유권과 미폐기 상태를 검증합니다.
+    ///
+    /// 브라우저 PWA가 장기 `device_token`을 `IndexedDB`에 평문 저장하지 않고도
+    /// `HttpOnly` 세션 쿠키와 등록된 `device_id`로 안전하게 동기화할 수 있게 합니다.
+    ///
+    /// # Errors
+    ///
+    /// 기기가 존재하지 않거나 다른 계정 소유이거나 폐기되었으면 [`SyncStoreError::UnauthorizedDevice`]를 반환합니다.
+    pub fn authenticate_session_device(
+        &self,
+        account_id: &str,
+        device_id: DeviceId,
+    ) -> Result<AuthenticatedDevice, SyncStoreError> {
+        let conn = self.lock_conn()?;
+        let row: Option<(String, String, Option<String>)> = conn
+            .query_row(
+                "SELECT account_id, device_name, revoked_at
+                 FROM sync_devices
+                 WHERE device_id = ?1 AND account_id = ?2",
+                params![device_id.to_string(), account_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        let Some((stored_account, device_name, revoked_at)) = row else {
+            return Err(SyncStoreError::UnauthorizedDevice);
+        };
+        if revoked_at.is_some() {
+            return Err(SyncStoreError::UnauthorizedDevice);
+        }
+        Ok(AuthenticatedDevice {
+            device_id,
+            account_id: stored_account,
+            device_name,
+        })
+    }
 }

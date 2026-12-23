@@ -18,6 +18,7 @@ const CATALOG_DB_FILE: &str = "object-catalog.sqlite";
 const INIT_SCHEMA_SQL: &str = r"
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS knowledge_objects (
     object_id TEXT PRIMARY KEY,

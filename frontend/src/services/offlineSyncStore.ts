@@ -184,7 +184,9 @@ export class IndexedDbOfflineSyncStore implements OfflineSyncStore {
   }
 
   async putMeta(meta: OfflineSyncMeta): Promise<void> {
-    await this.execute(STORE_META, 'readwrite', (s) => s.put(meta))
+    // 브라우저 IndexedDB에는 장기 deviceToken을 평문 보관하지 않습니다.
+    const sanitized: OfflineSyncMeta = { ...meta, deviceToken: null }
+    await this.execute(STORE_META, 'readwrite', (s) => s.put(sanitized))
   }
 
   async listDocuments(): Promise<OfflineDocumentRecord[]> {
@@ -370,7 +372,7 @@ export class InMemoryOfflineSyncStore implements OfflineSyncStore {
   }
 
   async putMeta(meta: OfflineSyncMeta): Promise<void> {
-    this.meta = { ...meta }
+    this.meta = { ...meta, deviceToken: null }
   }
 
   async listDocuments(): Promise<OfflineDocumentRecord[]> {

@@ -154,23 +154,24 @@ export async function runPwaSyncCycle(options: {
 }): Promise<PwaSyncOutcome> {
   const { store, client, deviceName = 'KnowledgeOS-PWA', selectedPaths } = options
   let meta = await ensureRegisteredDevice(store, client, deviceName)
-  const deviceToken = meta.deviceToken
-  if (!deviceToken) throw new SyncAuthExpiredError()
+  // 브라우저 PWA는 장기 deviceToken을 IndexedDB에 저장하지 않고 deviceId + HttpOnly 세션 쿠키로 인증합니다.
+  const deviceAuth = meta.deviceId
+  if (!deviceAuth) throw new SyncAuthExpiredError()
 
   let pulled = 0
   let conflicts = 0
   let resnapshotted = false
 
   if (!meta.logGeneration) {
-    const res = await applySnapshot(store, client, deviceToken, meta, selectedPaths)
+    const res = await applySnapshot(store, client, deviceAuth, meta, selectedPaths)
     pulled += res.pulled
     conflicts += res.conflicts
     meta = res.meta
   } else {
-    const changeResult = await client.getChanges(deviceToken, meta.lastSeq, meta.logGeneration)
+    const changeResult = await client.getChanges(deviceAuth, meta.lastSeq, meta.logGeneration)
     if (changeResult.kind === 'resnapshot_required') {
       resnapshotted = true
-      const res = await applySnapshot(store, client, deviceToken, meta, selectedPaths)
+      const res = await applySnapshot(store, client, deviceAuth, meta, selectedPaths)
       pulled += res.pulled
       conflicts += res.conflicts
       meta = res.meta
@@ -178,7 +179,7 @@ export async function runPwaSyncCycle(options: {
       const res = await applyChangesPage(
         store,
         client,
-        deviceToken,
+        deviceAuth,
         meta,
         changeResult.page,
         selectedPaths,
@@ -189,7 +190,7 @@ export async function runPwaSyncCycle(options: {
     }
   }
 
-  const pushResult = await flushPendingOutbox(store, client, deviceToken, meta)
+  const pushResult = await flushPendingOutbox(store, client, deviceAuth, meta)
   return {
     pulled,
     pushed: pushResult.pushed,
@@ -205,7 +206,18 @@ async function ensureRegisteredDevice(
   deviceName: string,
 ): Promise<OfflineSyncMeta> {
   const existing = await store.getMeta()
-  if (existing?.deviceToken && existing.deviceId) return existing
+  if (existing?.deviceId) {
+    if (existing.deviceToken !== null) {
+      const scrubbed: OfflineSyncMeta = {
+        ...existing,
+        deviceToken: null,
+        updatedAt: nowIso(),
+      }
+      await store.putMeta(scrubbed)
+      return scrubbed
+    }
+    return existing
+  }
   const registered = await client.registerDevice(deviceName)
   const next: OfflineSyncMeta = {
     key: 'sync',
@@ -213,7 +225,7 @@ async function ensureRegisteredDevice(
     logGeneration: null,
     lastSeq: 0,
     deviceId: registered.device_id,
-    deviceToken: registered.device_token,
+    deviceToken: null,
     updatedAt: nowIso(),
   }
   await store.putMeta(next)

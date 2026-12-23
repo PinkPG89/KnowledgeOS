@@ -33,6 +33,9 @@ pub struct AppConfig {
     /// 웹 세션과 Native 세션에 사용하는 브라우저 origin입니다.
     pub trusted_origin: String,
     pub web_accounts: WebAccounts,
+    /// 데스크톱 내장 로컬 코어 전용 `/api/sync/v1/local/*` 제어 API 활성화 여부입니다.
+    /// 원격/호스팅 서버에서는 기본 비활성화(`false`)이며 루프백 바인딩에서만 허용됩니다.
+    pub enable_local_sync_api: bool,
 }
 
 impl AppConfig {
@@ -95,6 +98,16 @@ impl AppConfig {
             Err(env::VarError::NotUnicode(_)) => return Err(AppError::InvalidTrustedOrigin),
         };
         validate_trusted_origin_for_bind(bind_address, &trusted_origin)?;
+        let enable_local_sync_api = matches!(
+            env::var("KNOWLEDGEOS_ENABLE_LOCAL_SYNC_API")
+                .ok()
+                .as_deref()
+                .map(str::trim),
+            Some("1" | "true" | "TRUE")
+        );
+        if enable_local_sync_api && !bind_address.ip().is_loopback() {
+            return Err(AppError::LocalSyncRequiresLoopback);
+        }
         let web_accounts = if let Some(path) = env::var_os("KNOWLEDGEOS_WEB_ACCOUNTS_FILE") {
             let source = std::fs::read(path).map_err(|_| AppError::InvalidWebAccounts)?;
             if !trusted_origin.starts_with("https://") && !is_loopback_http_origin(&trusted_origin)
@@ -120,6 +133,7 @@ impl AppConfig {
             max_attachment_bytes,
             trusted_origin,
             web_accounts,
+            enable_local_sync_api,
         })
     }
 
@@ -146,6 +160,7 @@ impl AppConfig {
             max_attachment_bytes: Self::DEFAULT_MAX_ATTACHMENT_BYTES,
             trusted_origin: "http://127.0.0.1:3000".to_owned(),
             web_accounts: WebAccounts::default(),
+            enable_local_sync_api: true,
         }
     }
 

@@ -1,7 +1,8 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,7 +19,24 @@ use crate::{
     infrastructure::{object_storage::ObjectSummary, vault::VaultRoot},
 };
 
-use super::{SyncStoreError, now_rfc3339};
+use super::{CachedVaultFileStat, SyncStoreError, now_rfc3339};
+
+const RACY_MTIME_WINDOW: Duration = Duration::from_secs(2);
+
+pub(super) enum ScannedVaultFile {
+    Unchanged {
+        kind: EntityKind,
+        size_bytes: u64,
+        modified: SystemTime,
+        content_hash: String,
+    },
+    Loaded {
+        kind: EntityKind,
+        size_bytes: u64,
+        modified: Option<SystemTime>,
+        bytes: Vec<u8>,
+    },
+}
 
 pub(super) struct EntityMutation {
     pub entity_id: EntityId,
@@ -119,12 +137,15 @@ pub(super) fn write_atomic_file(target: &Path, bytes: &[u8]) -> Result<(), SyncS
     Ok(())
 }
 
-pub(super) fn scan_vault_files(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scan_vault_files_incremental(
     dir: &Path,
     segments: &mut Vec<String>,
     max_markdown_bytes: u64,
     max_attachment_bytes: u64,
-    out: &mut BTreeMap<String, (EntityKind, Vec<u8>)>,
+    stat_cache: &HashMap<String, CachedVaultFileStat>,
+    now: SystemTime,
+    out: &mut BTreeMap<String, ScannedVaultFile>,
 ) -> Result<(), SyncStoreError> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -140,28 +161,60 @@ pub(super) fn scan_vault_files(
         }
         segments.push(name.clone());
         if meta.is_dir() {
-            scan_vault_files(
+            scan_vault_files_incremental(
                 &entry.path(),
                 segments,
                 max_markdown_bytes,
                 max_attachment_bytes,
+                stat_cache,
+                now,
                 out,
             )?;
         } else if meta.is_file() {
             let rel = segments.join("/");
-            if Path::new(&name).extension().is_some_and(|ext| ext == "md") {
-                if meta.len() <= max_markdown_bytes
-                    && MarkdownPath::parse(&rel).is_ok()
-                    && let Ok(bytes) = fs::read(entry.path())
-                    && std::str::from_utf8(&bytes).is_ok()
+            let file_len = meta.len();
+            let modified = meta.modified().ok();
+            let is_md = Path::new(&name).extension().is_some_and(|ext| ext == "md");
+            let detected_kind = if is_md {
+                (file_len <= max_markdown_bytes && MarkdownPath::parse(&rel).is_ok())
+                    .then_some(EntityKind::Markdown)
+            } else {
+                (file_len <= max_attachment_bytes && AttachmentPath::parse(&rel).is_ok())
+                    .then_some(EntityKind::Attachment)
+            };
+
+            if let Some(kind) = detected_kind {
+                if let Some(mod_time) = modified
+                    && now
+                        .duration_since(mod_time)
+                        .is_ok_and(|elapsed| elapsed >= RACY_MTIME_WINDOW)
+                    && let Some(cached) = stat_cache.get(&rel)
+                    && cached.kind == kind
+                    && cached.size_bytes == file_len
+                    && cached.modified == mod_time
                 {
-                    out.insert(rel, (EntityKind::Markdown, bytes));
+                    out.insert(
+                        rel,
+                        ScannedVaultFile::Unchanged {
+                            kind,
+                            size_bytes: file_len,
+                            modified: mod_time,
+                            content_hash: cached.content_hash.clone(),
+                        },
+                    );
+                } else if let Ok(bytes) = fs::read(entry.path())
+                    && (kind != EntityKind::Markdown || std::str::from_utf8(&bytes).is_ok())
+                {
+                    out.insert(
+                        rel,
+                        ScannedVaultFile::Loaded {
+                            kind,
+                            size_bytes: bytes.len() as u64,
+                            modified,
+                            bytes,
+                        },
+                    );
                 }
-            } else if meta.len() <= max_attachment_bytes
-                && AttachmentPath::parse(&rel).is_ok()
-                && let Ok(bytes) = fs::read(entry.path())
-            {
-                out.insert(rel, (EntityKind::Attachment, bytes));
             }
         }
         segments.pop();

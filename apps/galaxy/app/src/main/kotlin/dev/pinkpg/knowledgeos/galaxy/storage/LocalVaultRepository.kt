@@ -83,7 +83,10 @@ data class LocalNoteSearchHit(
  * 잠금과 원자적 쓰기 순서는 이 클래스에서 단일 관리하며, 코덱([VaultPersistenceCodec])과
  * 검색([VaultLocalSearch])에 하위 처리를 위임합니다.
  */
-class LocalVaultRepository(private val rootDir: File) {
+class LocalVaultRepository(
+    private val rootDir: File,
+    private val tokenProtector: DeviceTokenProtector = DeviceTokenCipher.defaultProtector(),
+) {
     private val notesDir: File get() = File(rootDir, "notes")
     private val indexFile: File get() = File(rootDir, "vault-index.json")
     private val outboxFile: File get() = File(rootDir, "sync-outbox.json")
@@ -489,12 +492,12 @@ class LocalVaultRepository(private val rootDir: File) {
     fun listConflicts(): List<GalaxySyncConflict> = VaultPersistenceCodec.readConflicts(conflictsFile)
 
     @Synchronized
-    fun loadSyncMeta(): GalaxySyncMeta = VaultPersistenceCodec.readSyncMeta(metaFile)
+    fun loadSyncMeta(): GalaxySyncMeta = VaultPersistenceCodec.readSyncMeta(metaFile, tokenProtector)
 
     @Synchronized
     fun saveSyncMeta(meta: GalaxySyncMeta) {
         ensureDirs()
-        VaultPersistenceCodec.writeSyncMeta(metaFile, meta)
+        VaultPersistenceCodec.writeSyncMeta(metaFile, meta, tokenProtector)
     }
 
     private fun ensureDirs() {

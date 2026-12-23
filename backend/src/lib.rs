@@ -46,9 +46,10 @@ pub fn build_router(config: AppConfig) -> Result<Router, VaultError> {
 /// 이미 조립된 state를 HTTP router에 주입합니다. Native IPC와 HTTP가 동일한 session registry를
 /// 공유해야 하는 production composition과 contract test에서 사용합니다.
 pub fn build_router_from_state(state: AppState) -> Router {
+    let enable_local_sync_api = state.config.enable_local_sync_api;
     Router::new()
-        // `/api` 하위 경로로 들어오는 요청을 `health::router()`가 정의한 라우터 모듈로 전달(nesting)합니다.
-        .nest("/api", api::router())
+        // `/api` 하위 경로로 들어오는 요청을 API 라우터로 전달(nesting)합니다.
+        .nest("/api", api::router_with_local_sync(enable_local_sync_api))
         // `/mcp` 경로로 들어오는 Streamable HTTP MCP 요청을 처리합니다.
         .merge(mcp::http::router())
         // 모든 handler가 검증된 Vault와 설정을 공유하도록 `AppState`를 주입합니다.

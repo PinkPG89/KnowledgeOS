@@ -166,29 +166,45 @@ internal object VaultPersistenceCodec {
         atomicWriteBytes(file, arr.toString().encodeToByteArray())
     }
 
-    fun readSyncMeta(file: File): GalaxySyncMeta {
+    fun readSyncMeta(
+        file: File,
+        tokenProtector: DeviceTokenProtector = DeviceTokenCipher.defaultProtector(),
+    ): GalaxySyncMeta {
         if (!file.isFile) return GalaxySyncMeta()
         return runCatching {
             val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+            val encryptedToken = obj["device_token_enc"]?.jsonPrimitive?.content
+            val legacyPlainToken = obj["device_token"]?.jsonPrimitive?.content
+            val resolvedToken = when {
+                !encryptedToken.isNullOrBlank() -> tokenProtector.unprotect(encryptedToken)
+                !legacyPlainToken.isNullOrBlank() -> legacyPlainToken
+                else -> null
+            }
             GalaxySyncMeta(
                 syncVaultId = obj["sync_vault_id"]?.jsonPrimitive?.content,
                 logGeneration = obj["log_generation"]?.jsonPrimitive?.content,
                 lastSeq = obj["last_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
                 deviceId = obj["device_id"]?.jsonPrimitive?.content,
-                deviceToken = obj["device_token"]?.jsonPrimitive?.content,
+                deviceToken = resolvedToken,
                 serverUrl = obj["server_url"]?.jsonPrimitive?.content,
                 accountId = obj["account_id"]?.jsonPrimitive?.content,
             )
         }.getOrDefault(GalaxySyncMeta())
     }
 
-    fun writeSyncMeta(file: File, meta: GalaxySyncMeta) {
+    fun writeSyncMeta(
+        file: File,
+        meta: GalaxySyncMeta,
+        tokenProtector: DeviceTokenProtector = DeviceTokenCipher.defaultProtector(),
+    ) {
         val encoded = buildJsonObject {
             meta.syncVaultId?.let { put("sync_vault_id", it) }
             meta.logGeneration?.let { put("log_generation", it) }
             put("last_seq", meta.lastSeq)
             meta.deviceId?.let { put("device_id", it) }
-            meta.deviceToken?.let { put("device_token", it) }
+            meta.deviceToken?.takeIf { it.isNotBlank() }?.let { token ->
+                put("device_token_enc", tokenProtector.protect(token))
+            }
             meta.serverUrl?.let { put("server_url", it) }
             meta.accountId?.let { put("account_id", it) }
         }.toString().encodeToByteArray()

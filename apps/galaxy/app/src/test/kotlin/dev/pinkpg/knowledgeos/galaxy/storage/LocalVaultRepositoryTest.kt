@@ -2,10 +2,12 @@ package dev.pinkpg.knowledgeos.galaxy.storage
 
 import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.ink.InkSample
+import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -106,6 +108,55 @@ class LocalVaultRepositoryTest {
             assertTrue(repo.listOutbox().none { it.entityId == entityId })
             assertEquals("# 서버 최종본\n", repo.loadNote(entityId)?.markdownContent)
             assertEquals(3L, repo.loadNote(entityId)?.summary?.revision)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun encryptsDeviceTokenAtRestAndSupportsLegacyMigrationAndTamperRejection() {
+        val dir = Files.createTempDirectory("galaxy-vault-token-sec").toFile()
+        try {
+            val protector = AesGcmDeviceTokenProtector.ephemeral()
+            val repo = LocalVaultRepository(dir, protector)
+            val rawSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+            repo.saveSyncMeta(
+                GalaxySyncMeta(
+                    syncVaultId = "01985000-0000-7000-8000-000000000001",
+                    deviceId = "01985000-0000-7000-8000-000000000002",
+                    deviceToken = rawSecret,
+                    serverUrl = "https://kos.example.test",
+                    accountId = "editor",
+                ),
+            )
+
+            val metaFile = File(dir, "sync-meta.json")
+            val onDisk = metaFile.readText(Charsets.UTF_8)
+            assertFalse("plaintext device token must not be written to disk", onDisk.contains(rawSecret))
+            assertFalse("legacy plaintext key must not be written", onDisk.contains("\"device_token\""))
+            assertTrue("encrypted device token key must exist", onDisk.contains("\"device_token_enc\""))
+            assertTrue(onDisk.contains(DeviceTokenCipher.WIRE_PREFIX))
+
+            val loaded = LocalVaultRepository(dir, protector).loadSyncMeta()
+            assertEquals(rawSecret, loaded.deviceToken)
+            assertEquals("editor", loaded.accountId)
+
+            // Tampered ciphertext must fail closed to null (trigger re-auth, never crash).
+            metaFile.writeText(
+                """{"device_id":"d1","device_token_enc":"ks-aesgcm-v1:AAAAAAAAAAAAAAAA:AAAA"}""",
+                Charsets.UTF_8,
+            )
+            val tampered = LocalVaultRepository(dir, protector).loadSyncMeta()
+            assertNull(tampered.deviceToken)
+
+            // Legacy plaintext sync-meta.json remains readable for smooth upgrade.
+            metaFile.writeText(
+                """{"device_id":"d1","device_token":"$rawSecret"}""",
+                Charsets.UTF_8,
+            )
+            val legacyLoaded = LocalVaultRepository(dir, protector).loadSyncMeta()
+            assertEquals(rawSecret, legacyLoaded.deviceToken)
         } finally {
             dir.deleteRecursively()
         }

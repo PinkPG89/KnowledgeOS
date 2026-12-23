@@ -538,11 +538,12 @@ async fn mcp_http_editor_full_read_write_occ_move_and_trash_flow() {
     )
     .await;
     assert_eq!(move_json["result"]["isError"], false);
-    assert!(
-        !move_json["result"]["structuredContent"]["updated_links"]
+    assert_ne!(
+        move_json["result"]["structuredContent"]["updated_links"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
 
     // 6. trash_note -> list_trash -> restore_trash

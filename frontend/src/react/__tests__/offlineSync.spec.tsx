@@ -9,6 +9,7 @@ import {
   OfflineStorageQuotaError,
 } from '@/services/offlineSyncStore'
 import {
+  HttpSyncApiClient,
   resolveOfflineConflict,
   runPwaSyncCycle,
   saveOfflineDocumentEdit,
@@ -188,7 +189,7 @@ describe('PWA 오프라인 저장소 격리·용량 초과·공통 동기화', (
       }),
     }
 
-    // 1. 선택 경로만 오프라인 보관
+    // 1. 선택 경로만 오프라인 보관 (장기 deviceToken은 IndexedDB에 평문 저장하지 않음)
     const initial = await runPwaSyncCycle({
       store,
       client,
@@ -196,6 +197,29 @@ describe('PWA 오프라인 저장소 격리·용량 초과·공통 동기화', (
     })
     expect(initial.pulled).toBe(1)
     expect((await store.listDocuments()).map((d) => d.path)).toEqual(['team/회의.md'])
+    const storedMeta = await store.getMeta()
+    expect(storedMeta?.deviceId).toBe('01985000-0000-7000-8000-000000000020')
+    expect(storedMeta?.deviceToken).toBeNull()
+
+    // HttpSyncApiClient는 deviceId 전달 시 Bearer 대신 X-KnowledgeOS-Device-Id + same-origin 쿠키를 사용한다.
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          sync_vault_id: '01985000-0000-7000-8000-000000000001',
+          log_generation: '01985000-0000-7000-8000-000000000010',
+          snapshot_cursor: 1,
+          entities: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    const httpClient = new HttpSyncApiClient(fetchMock as unknown as typeof fetch)
+    await httpClient.getSnapshot('01985000-0000-7000-8000-000000000020')
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(init.credentials).toBe('same-origin')
+    expect(init.headers).toEqual({
+      'X-KnowledgeOS-Device-Id': '01985000-0000-7000-8000-000000000020',
+    })
 
     // 2. 오프라인 상태에서 로컬 편집 및 한글 검색
     await saveOfflineDocumentEdit(store, entityA, '# 회의\n오프라인 한글 편집')

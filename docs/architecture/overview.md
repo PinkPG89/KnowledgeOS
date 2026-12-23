@@ -1,7 +1,7 @@
 # KnowledgeOS 아키텍처
 
-- 상태: 구현 기준선 및 Local-first 확장 설계
-- 갱신: 2026-12-19
+- 상태: 구현 기준선 및 Local-first 확장 (2026-12-23 아키텍처 진단 반영)
+- 갱신: 2026-12-23
 - 관련 결정: [ADR-011](decisions.md#adr-011-단일-axum-백엔드와-postgresql을-사용한다), [ADR-012](decisions.md#adr-012-local-first-및-공통-데스크톱-구조)
 
 ## 결론
@@ -160,12 +160,13 @@ knowledge/                     # KNOWLEDGEOS_KNOWLEDGE_ROOT (원본)
 
 [데이터 모델과 동기화 계약](data-and-sync.md)이 식별자·revision·로컬 commit·동기화 프로토콜·충돌·복구의 기준이다.
 
-| 데이터 | 로컬 | 중앙 서버 |
+| 데이터 | 로컬 (Desktop / Galaxy / PWA) | 중앙 서버 (현재 k3s 구현 기준선) |
 | --- | --- | --- |
-| 사용자 원본 | 일반 Markdown 파일, 첨부, Object manifest와 immutable blob | 같은 형식의 파일·Object 저장소 |
-| 영속 동기화 상태 | SQLite의 identity·base revision/hash·outbox·cursor·충돌 보존 정보. Galaxy/웹은 플랫폼 영속 저장소 | PostgreSQL의 확정 revision·계정/기기 권한·operation receipt·변경 이력·tombstone |
-| 검색 | SQLite FTS5 및 원본의 파생 projection. 웹은 내려받은 자료의 로컬 검색 | 재구성 가능한 Markdown·Object 검색 인덱스 |
-| 보안 상태 | Vault identity, 로컬 접근·키 메타데이터, OS 보호 자격증명 | 계정 권한·인증·키 메타데이터 |
+| 사용자 원본 | 일반 Markdown 파일, 첨부, Object manifest와 immutable blob | 같은 형식의 파일·Object 저장소 (`/data/knowledge` PVC) |
+| 영속 동기화 상태 | Desktop: `sync-state.sqlite`, Galaxy: app-private 저장소(`AndroidKeyStore` AES-256-GCM 기기 토큰 보호), PWA: 계정·origin·Vault 격리 IndexedDB(장기 기기 토큰 미저장, `HttpOnly` 세션 + `X-KnowledgeOS-Device-Id`) | `/data/state` PVC의 `sync-state.sqlite` (`WAL`, `busy_timeout`, 보존 상한 정리 및 `resnapshot_required` 연동). 다중 노드용 중앙 PostgreSQL 동기화 어댑터는 운영 확장 범위 |
+| Object 카탈로그 | `SqliteObjectStorage` (`object-catalog.sqlite`) | `KNOWLEDGEOS_POSTGRES_URL` 설정 시 `PgObjectStorage`(TLS `SslMode::Require` 필수), 미설정 시 `SqliteObjectStorage` 폴백 |
+| 검색 | SQLite FTS5 및 원본의 파생 projection. 웹은 내려받은 자료의 로컬 검색 | 재구성 가능한 SQLite FTS5 (`index.sqlite`, 증분 갱신 + best-effort) |
+| 보안·계정 상태 | Vault identity, 로컬 접근·키 메타데이터(`key-metadata.sqlite`), OS 보호 자격증명 | 호스팅 모드: PostgreSQL(`SslMode::Require` + TTL 동적 재조회) Argon2id 계정, 독립·리허설 모드: JSON/Secret SHA-256 키. 로컬 제어 API(`/api/sync/v1/local/*`)는 루프백 전용 `KNOWLEDGEOS_ENABLE_LOCAL_SYNC_API=1`에서만 활성화 |
 
 로컬 및 서버에서 영속 DB와 파일에 걸친 작업은 복구 가능한 journal과 idempotent commit으로 조율한다. 검색 데이터는 원본에서 다시 만든다. Git은 별도 version history와 backup으로 사용한다. [Vault·경로·백업 정책](../specs/vault-and-backup-policy.md)
 

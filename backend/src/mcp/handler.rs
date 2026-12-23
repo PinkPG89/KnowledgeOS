@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -8,7 +10,7 @@ use super::{
         ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, JSONRPC_VERSION,
         JsonRpcRequest, JsonRpcResponse, negotiate_protocol_version,
     },
-    tools::{UnknownTool, call_tool, list_tools},
+    tools::{call_tool, list_tools},
 };
 
 #[derive(Debug, Deserialize)]
@@ -120,15 +122,33 @@ async fn handle_tools_call(
     let Ok(params) = serde_json::from_value::<CallToolParams>(raw_params) else {
         return JsonRpcResponse::error(id, ERR_INVALID_PARAMS, "invalid params for tools/call");
     };
-    match call_tool(state, access, &params.name, params.arguments).await {
-        Ok(result) => {
-            let result_json = serde_json::to_value(result).unwrap_or_else(|_| json!({}));
-            JsonRpcResponse::success(id, result_json)
-        }
-        Err(UnknownTool) => JsonRpcResponse::error(
+    let started = Instant::now();
+    if let Ok(result) = call_tool(state, access, &params.name, params.arguments).await {
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(
+            target: "knowledgeos_audit",
+            account = %access.id,
+            role = ?access.role,
+            scope = access.root.as_ref().map_or("", |root| root.as_str()),
+            tool = %params.name,
+            is_error = result.is_error,
+            duration_ms,
+            "mcp tool call completed"
+        );
+        let result_json = serde_json::to_value(result).unwrap_or_else(|_| json!({}));
+        JsonRpcResponse::success(id, result_json)
+    } else {
+        tracing::warn!(
+            target: "knowledgeos_audit",
+            account = %access.id,
+            role = ?access.role,
+            tool = %params.name,
+            "mcp unknown tool call rejected"
+        );
+        JsonRpcResponse::error(
             id,
             ERR_METHOD_NOT_FOUND,
             format!("unknown tool '{}'", params.name),
-        ),
+        )
     }
 }

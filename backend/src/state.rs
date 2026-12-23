@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use crate::{
-    application::{indexed_markdown_writer::IndexedMarkdownWriter, web_access::WebSessions},
+    application::{
+        indexed_markdown_writer::IndexedMarkdownWriter,
+        web_access::{WebAccounts, WebSessions},
+    },
     config::AppConfig,
     infrastructure::{
         attachment::AttachmentReader,
@@ -18,6 +21,7 @@ use crate::{
         tree::TreeReader,
         vault::{VaultError, VaultRoot},
         vault_ops::VaultOrganizer,
+        web_account_pg::LiveWebAccounts,
     },
     native_provisioning::{NativeProvisioningResources, NativeProvisioningResourcesError},
 };
@@ -33,6 +37,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct AppState {
     pub(crate) web_sessions: WebSessions,
+    pub(crate) live_web_accounts: LiveWebAccounts,
     /// 검증 완료된 읽기 전용 전역 설정 정보
     pub config: AppConfig,
     /// 물리적 파일 시스템의 경계와 보안 격리를 관리하는 Vault 리소스를 저장
@@ -96,6 +101,24 @@ impl AppState {
         self
     }
 
+    /// 호스팅 모드에서 TTL 주기로 `PostgreSQL` 계정을 재조회하는 [`LiveWebAccounts`]를 주입합니다.
+    #[must_use]
+    pub fn with_live_web_accounts(mut self, live: LiveWebAccounts) -> Self {
+        self.live_web_accounts = live;
+        self
+    }
+
+    /// 현재 유효한 웹 계정 스냅샷을 반환합니다(호스팅 모드에서 TTL 만료 시 비동기 블로킹 재조회).
+    pub async fn current_web_accounts(&self) -> WebAccounts {
+        if !self.live_web_accounts.is_stale() {
+            return self.live_web_accounts.snapshot();
+        }
+        let live = self.live_web_accounts.clone();
+        tokio::task::spawn_blocking(move || live.reload_if_stale())
+            .await
+            .unwrap_or_else(|_| self.live_web_accounts.snapshot())
+    }
+
     fn initialize_internal(
         config: AppConfig,
         credential_backend: Option<Arc<dyn CredentialBackend>>,
@@ -153,8 +176,10 @@ impl AppState {
             "active Vault initialized"
         );
 
+        let live_web_accounts = LiveWebAccounts::static_only(config.web_accounts.clone());
         Ok(Self {
             web_sessions: WebSessions::default(),
+            live_web_accounts,
             config,
             vault,
             markdown_reader,

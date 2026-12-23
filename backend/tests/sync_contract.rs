@@ -1007,3 +1007,221 @@ async fn local_sync_bridge_resolves_conflicts_keep_local_and_accept_server() {
     assert_eq!(outbox.len(), 1);
     assert_eq!(outbox[0].entity_id, keep_entity);
 }
+
+#[tokio::test]
+async fn hosted_mode_disables_local_sync_routes_and_scoped_accounts_cannot_escape() {
+    // 1. Hosted mode (`enable_local_sync_api = false`) does not mount `/api/sync/v1/local/*`.
+    let root = TempDir::new().expect("tempdir");
+    fs::create_dir_all(root.path().join("team-a")).expect("team-a");
+    fs::create_dir_all(root.path().join("team-b")).expect("team-b");
+    fs::write(root.path().join("team-b/secret.md"), "# 비밀\n").expect("secret");
+
+    let mut hosted_cfg = AppConfig::for_test(root.path());
+    hosted_cfg.enable_local_sync_api = false;
+    hosted_cfg.web_accounts = web::accounts(&[("editor-a", "editor", "team-a", EDITOR_A_TOKEN)]);
+    let hosted_state = AppState::initialize(hosted_cfg).expect("hosted state");
+    let hosted_app = build_router_from_state(hosted_state);
+    let hosted_cookie = web::login(&hosted_app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+
+    let status_resp = hosted_app
+        .clone()
+        .oneshot(
+            Request::get("/api/sync/v1/local/status")
+                .header(header::COOKIE, &hosted_cookie)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(status_resp.status(), StatusCode::NOT_FOUND);
+
+    // 2. Even with `enable_local_sync_api = true`, scoped accounts cannot read/write outside `scope_root`.
+    let (_root2, state, app) = setup_central();
+    let cookie_a = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+
+    let scan_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/sync/v1/local/scan-outbox")
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie_a)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(scan_resp.status(), StatusCode::FORBIDDEN);
+
+    let rogue_id = EntityId::generate();
+    let rogue_content = "# 탈취 덮어쓰기\n";
+    let rogue_hash = sha256_prefixed(rogue_content.as_bytes());
+    let snap_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/sync/v1/local/apply-snapshot")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie_a)
+                .body(Body::from(
+                    json!({
+                        "sync_vault_id": SyncVaultId::generate(),
+                        "log_generation": LogGenerationId::generate(),
+                        "snapshot_cursor": 1,
+                        "entities": [{
+                            "entity_id": rogue_id,
+                            "kind": "markdown",
+                            "path": "team-b/pwned.md",
+                            "revision": 1,
+                            "content_hash": rogue_hash,
+                            "size_bytes": rogue_content.len(),
+                            "deleted": false,
+                            "updated_at": "2026-12-23T00:00:00Z"
+                        }],
+                        "contents": {
+                            rogue_id.to_string(): rogue_content
+                        }
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(snap_resp.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !state
+            .vault
+            .canonical_path()
+            .join("team-b/pwned.md")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn prune_history_bounds_sync_logs_and_triggers_resnapshot_for_stale_cursors() {
+    let (_root, state, app) = setup_central();
+    let cookie_a = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+    let (_, token_a) = register_device(&app, &cookie_a, "Prune-Test").await;
+
+    let snap = get_snapshot(&app, &token_a).await;
+    for idx in 1..=5 {
+        let id = EntityId::generate();
+        let _ = submit_created_receipt(
+            &app,
+            &token_a,
+            &SyncOperationPayload::Create {
+                entity_id: id,
+                kind: EntityKind::Markdown,
+                path: format!("team-a/note-{idx}.md"),
+                content_utf8: Some(format!("# Note {idx}\n")),
+                blob_id: None,
+            },
+        )
+        .await;
+    }
+
+    let store = state.sync_store.as_ref().expect("sync store");
+    let report = store.prune_history(2, 2, 10).expect("prune");
+    assert!(report.deleted_changes >= 3);
+    assert!(report.deleted_receipts >= 3);
+
+    // Cursor before the oldest retained seq must force resnapshot instead of silently skipping events.
+    let stale_resp =
+        get_changes_raw(&app, &token_a, snap.snapshot_cursor, snap.log_generation).await;
+    assert_eq!(stale_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        read_json(stale_resp).await["error"]["code"],
+        "resnapshot_required"
+    );
+}
+
+#[tokio::test]
+async fn pwa_session_cookie_and_device_id_header_authenticate_sync_without_bearer_token() {
+    let (_root, _state, app) = setup_central();
+    let cookie_a = web::login(&app, web::ORIGIN, "editor-a", EDITOR_A_TOKEN).await;
+    let (device_id, _device_token) = register_device(&app, &cookie_a, "PWA-Cookie-Auth").await;
+
+    // 1. Snapshot works with HttpOnly cookie + X-KnowledgeOS-Device-Id (no Authorization header).
+    let snap_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/api/sync/v1/snapshot")
+                .header(header::COOKIE, &cookie_a)
+                .header("x-knowledgeos-device-id", &device_id)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(snap_resp.status(), StatusCode::OK);
+
+    // 2. Write operation requires matching Origin header under cookie auth (CSRF defense).
+    let entity_id = EntityId::generate();
+    let op_body = json!({
+        "operation_id": OperationId::generate(),
+        "operation": SyncOperationPayload::Create {
+            entity_id,
+            kind: EntityKind::Markdown,
+            path: "team-a/pwa-cookie-note.md".into(),
+            content_utf8: Some("# PWA 쿠키 동기화\n".into()),
+            blob_id: None,
+        },
+    })
+    .to_string();
+
+    let missing_origin = app
+        .clone()
+        .oneshot(
+            Request::post("/api/sync/v1/operations")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie_a)
+                .header("x-knowledgeos-device-id", &device_id)
+                .body(Body::from(op_body.clone()))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+
+    let with_origin = app
+        .clone()
+        .oneshot(
+            Request::post("/api/sync/v1/operations")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie_a)
+                .header("x-knowledgeos-device-id", &device_id)
+                .body(Body::from(op_body))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(with_origin.status(), StatusCode::CREATED);
+
+    // 3. Revoking the device immediately rejects subsequent cookie + X-KnowledgeOS-Device-Id calls.
+    let revoke = app
+        .clone()
+        .oneshot(
+            Request::delete(format!("/api/sync/v1/devices/{device_id}"))
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie_a)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(revoke.status(), StatusCode::NO_CONTENT);
+
+    let after_revoke = app
+        .clone()
+        .oneshot(
+            Request::get("/api/sync/v1/snapshot")
+                .header(header::COOKIE, &cookie_a)
+                .header("x-knowledgeos-device-id", &device_id)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(after_revoke.status(), StatusCode::UNAUTHORIZED);
+}

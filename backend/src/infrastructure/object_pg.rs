@@ -1,11 +1,13 @@
 use std::{fmt, path::Path, sync::mpsc, thread};
 
-use postgres::{Client, NoTls};
+use postgres::Client;
 
 use crate::domain::{
     knowledge_object::identity::{BlobId, ObjectId},
     path::CanonicalPath,
 };
+
+use super::pg_tls::connect_object_postgres;
 
 use super::object_storage::{
     CatalogObjectStorage, IdempotencyRecord, ObjectCatalog, ObjectCommitRecord, ObjectStorageError,
@@ -77,7 +79,7 @@ impl PgObjectCatalog {
         thread::Builder::new()
             .name("knowledgeos-pg".into())
             .spawn(move || {
-                let mut client = match Client::connect(&postgres_url, NoTls) {
+                let mut client = match connect_object_postgres(&postgres_url) {
                     Ok(client) => client,
                     Err(err) => {
                         let _ = init_tx.send(Err(ObjectStorageError::Database(err.to_string())));
@@ -91,7 +93,7 @@ impl PgObjectCatalog {
                 let _ = init_tx.send(Ok(()));
                 for job in rx {
                     if client.is_closed()
-                        && let Ok(reconnected) = Client::connect(&postgres_url, NoTls)
+                        && let Ok(reconnected) = connect_object_postgres(&postgres_url)
                     {
                         client = reconnected;
                     }

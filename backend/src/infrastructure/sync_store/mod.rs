@@ -10,9 +10,11 @@ mod server_devices;
 pub use client::ConflictResolution;
 
 use std::{
+    collections::HashMap,
     fmt, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -26,8 +28,8 @@ use crate::domain::{
     knowledge_object::identity::BlobId,
     path::{CanonicalPath, PathError},
     sync::{
-        DeviceId, EntityId, LogGenerationId, OperationId, SyncChangeEvent, SyncConflictDetails,
-        SyncDomainError, SyncEntityRecord, SyncOperationPayload, SyncVaultId,
+        DeviceId, EntityId, EntityKind, LogGenerationId, OperationId, SyncChangeEvent,
+        SyncConflictDetails, SyncDomainError, SyncEntityRecord, SyncOperationPayload, SyncVaultId,
     },
 };
 
@@ -165,12 +167,28 @@ pub struct LocalConflictRecord {
     pub resolved: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CachedVaultFileStat {
+    pub kind: EntityKind,
+    pub size_bytes: u64,
+    pub modified: SystemTime,
+    pub content_hash: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SyncPruneReport {
+    pub deleted_changes: usize,
+    pub deleted_receipts: usize,
+    pub deleted_journal_entries: usize,
+}
+
 /// 중앙 서버와 로컬 데스크톱 양쪽의 Local-first 동기화 영속 상태를 관리하는 `SQLite` 저장소입니다.
 #[derive(Clone)]
 pub struct SyncStore {
     database_path: PathBuf,
     connection: Arc<Mutex<Connection>>,
     blobs: BlobStore,
+    stat_cache: Arc<Mutex<HashMap<String, CachedVaultFileStat>>>,
 }
 
 impl fmt::Debug for SyncStore {
@@ -208,7 +226,22 @@ impl SyncStore {
             database_path,
             connection: Arc::new(Mutex::new(connection)),
             blobs,
+            stat_cache: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// 특정 경로의 파일 stat 캐시를 무효화해 다음 reconciliation에서 원본 바이트를 재검증합니다.
+    pub fn invalidate_stat_cache_path(&self, path: &str) {
+        if let Ok(mut cache) = self.stat_cache.lock() {
+            cache.remove(path);
+        }
+    }
+
+    /// 전체 파일 stat 캐시를 비웁니다.
+    pub fn invalidate_stat_cache(&self) {
+        if let Ok(mut cache) = self.stat_cache.lock() {
+            cache.clear();
+        }
     }
 
     #[must_use]

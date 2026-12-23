@@ -1,7 +1,7 @@
 # 데이터 모델과 Local-first 동기화 계약
 
-- 상태: Markdown·Object·첨부·링크 묶음 양방향 동기화 구현 완료(`sync-state.sqlite`, `/api/sync/v1/*`, `apps/desktop` 동기화 UI·충돌 해결); 중앙 PostgreSQL 동기화 어댑터·Galaxy/PWA 오프라인 클라이언트는 후속
-- 갱신: 2026-12-20
+- 상태: Markdown·Object·첨부·링크 묶음 양방향 동기화 구현 완료(`sync-state.sqlite`, `/api/sync/v1/*`, Desktop·Galaxy·PWA 오프라인 클라이언트, 로컬 제어 API 루프백 격리, PWA 쿠키+기기ID 인증 및 Galaxy Keystore 토큰 암호화); 다중 노드용 중앙 PostgreSQL 동기화 어댑터는 5단계 운영 확장 범위
+- 갱신: 2026-12-23
 - 기준: [아키텍처](overview.md), [Object 저장 계약](../specs/object-storage.md), [API 명세](../specs/api.md)
 
 ## 원본과 영속 상태
@@ -135,7 +135,8 @@ sequenceDiagram
 
 ## 권한과 오프라인 보관
 
-- 중앙 서버의 계정·Vault·scope가 동기화의 기준이며 동기화 device credential과 실제 계정 권한을 매 요청에 검증한다. 비밀번호/로그인 키는 OS 보호 저장소로 관리하고 로그나 command line에 남기지 않는다.
+- 중앙 서버의 계정·Vault·scope가 동기화의 기준이며 동기화 기기 인증(`Authorization: Bearer <device_token>` 또는 브라우저 PWA용 `HttpOnly` 세션 쿠키 + `X-KnowledgeOS-Device-Id`)과 실시간 계정 권한을 매 요청에 검증한다. 호스팅 모드의 계정 테이블은 TTL 주기로 동적 재조회된다. 비밀번호/로그인 키는 OS 보호 저장소(Galaxy는 `AndroidKeyStore` AES-256-GCM)로 관리하고 로그나 command line, 브라우저 IndexedDB에 평문으로 남기지 않는다.
+- 로컬 동기화 제어 경로(`/api/sync/v1/local/*`)는 호스팅 서버에 마운트하지 않으며, 데스크톱 내장 로컬 코어가 루프백 바인딩 + `KNOWLEDGEOS_ENABLE_LOCAL_SYNC_API=1`로 기동할 때만 활성화한다. 활성화 시에도 모든 경로에 계정 `scope_root` 경계를 방어적으로 재검증한다.
 - 기기 로컬 계정 및 중앙 서버 인증 상태는 독립적으로 관리한다. 최초 서버 연동 후 연결을 잃어도 승인된 Portable 사본의 기존 로컬 작업은 계속 가능하다. 중앙 인증 만료 시 전송을 보류하고 재인증을 요구한다.
 - 로컬에서 읽기 전용으로 전달된 사본의 앱 편집을 제한한다. OS 사용자가 직접 파일을 편집할 수 있으므로 모든 서버 writer가 push 권한을 재검증한다.
 - 새 권한이 적용될 때 scope 밖 다운로드·검색 projection·첨부 접근을 정지하고 앱이 관리하는 내려받은 사본은 정책에 따라 접근을 정지하거나 격리한다. 사용자가 관리하는 일반 Vault 파일의 정리·내보내기는 승인 절차를 적용한다. 미전송 편집은 사용자에게 회수/내보내기 선택을 제공하고 중앙에는 전송하지 않는다. 이미 복사된 사용자 파일을 원격에서 완전 삭제할 수 있다는 보장은 없다.

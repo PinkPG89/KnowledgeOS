@@ -26,23 +26,21 @@ pub(super) struct AuthenticatedWebRequest(pub(super) WebAccess);
 impl FromRequestParts<AppState> for AuthenticatedWebRequest {
     type Rejection = ApiError;
 
-    fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> impl std::future::Future<Output = Result<Self, ApiError>> + Send {
-        let result = (|| {
-            let token = session_token(&state.config, &parts.headers)
-                .ok_or_else(ApiError::web_login_required)?;
-            let access = state
-                .web_sessions
-                .resolve(token, expected_account(&parts.headers))
-                .map_err(map_session_error)?;
-            if !matches!(parts.method, Method::GET | Method::HEAD) {
-                require_origin(&state.config, &parts.headers)?;
-            }
-            Ok(Self(access))
-        })();
-        std::future::ready(result)
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let token = session_token(&state.config, &parts.headers)
+            .ok_or_else(ApiError::web_login_required)?;
+        let session_access = state
+            .web_sessions
+            .resolve(token, expected_account(&parts.headers))
+            .map_err(map_session_error)?;
+        if !matches!(parts.method, Method::GET | Method::HEAD) {
+            require_origin(&state.config, &parts.headers)?;
+        }
+        let accounts = state.current_web_accounts().await;
+        let live_access = accounts
+            .resolve_access(&session_access.id)
+            .ok_or_else(ApiError::web_login_required)?;
+        Ok(Self(live_access))
     }
 }
 
@@ -103,7 +101,7 @@ async fn login(
         (None, Some(token)) => (token, false),
         _ => return Err(ApiError::invalid_web_login()),
     };
-    let accounts = state.config.web_accounts.clone();
+    let accounts = state.current_web_accounts().await;
     let id = request.id;
     let access = if accounts.has_password_verifier() {
         let permit = Arc::clone(&LOGIN_PERMITS)

@@ -35,13 +35,17 @@ pub mod vault_ops;
 mod web_session;
 
 pub fn router() -> Router<AppState> {
+    router_with_local_sync(false)
+}
+
+pub fn router_with_local_sync(enable_local_sync_api: bool) -> Router<AppState> {
     let web = Router::new()
         .merge(web_session::router())
         .merge(search::router())
         .merge(tree::router())
         .merge(vault_ops::router())
         .merge(objects::router())
-        .merge(sync::router())
+        .merge(sync::router(enable_local_sync_api))
         .merge(ai_drafts::router())
         .route("/files", post(files::create_file))
         .nest("/files", files::router())

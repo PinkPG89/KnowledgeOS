@@ -12,12 +12,18 @@ use crate::{
     application::web_access::{Role, WebAccess},
     domain::{
         knowledge_object::identity::{BlobId, ObjectId},
+        path::MarkdownPath,
         sync::{
-            DeviceId, EntityId, LogGenerationId, OperationId, SyncOperationPayload,
+            DeviceId, EntityId, EntityKind, LogGenerationId, OperationId, SyncOperationPayload,
             SyncOperationReceipt,
         },
     },
-    infrastructure::sync_store::{ChangesPage, SnapshotPage},
+    infrastructure::{
+        index_sync::SearchIndexSynchronizer,
+        markdown::MarkdownReader,
+        sync_store::{ChangesPage, SnapshotPage},
+        vault::VaultRoot,
+    },
     state::AppState,
 };
 
@@ -26,8 +32,8 @@ use super::{error::ApiError, sync_local, web_session::AuthenticatedWebRequest};
 const DEFAULT_PAGE_LIMIT: usize = 100;
 const BLOB_UPLOAD_BODY_LIMIT: usize = 26 * 1024 * 1024;
 
-pub fn router() -> Router<AppState> {
-    Router::new()
+pub fn router(enable_local_sync_api: bool) -> Router<AppState> {
+    let router = Router::new()
         .route("/sync/v1/devices", post(register_device))
         .route("/sync/v1/devices/{device_id}", delete(revoke_device))
         .route("/sync/v1/snapshot", get(get_snapshot))
@@ -38,8 +44,12 @@ pub fn router() -> Router<AppState> {
             post(upload_blob).layer(DefaultBodyLimit::max(BLOB_UPLOAD_BODY_LIMIT)),
         )
         .route("/sync/v1/blobs/{blob_id}", get(get_blob))
-        .route("/sync/v1/objects/{object_id}", get(get_sync_object))
-        .merge(sync_local::router())
+        .route("/sync/v1/objects/{object_id}", get(get_sync_object));
+    if enable_local_sync_api {
+        router.merge(sync_local::router())
+    } else {
+        router
+    }
 }
 
 struct AuthenticatedSyncDevice {
@@ -47,42 +57,73 @@ struct AuthenticatedSyncDevice {
     access: WebAccess,
 }
 
+const DEVICE_ID_HEADER: &str = "x-knowledgeos-device-id";
+
 impl FromRequestParts<AppState> for AuthenticatedSyncDevice {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let raw_auth = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(ApiError::sync_device_unauthorized)?;
-        let token = raw_auth
-            .strip_prefix("Bearer ")
-            .or_else(|| raw_auth.strip_prefix("bearer "))
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(ApiError::sync_device_unauthorized)?
-            .to_owned();
-
         let store = state
             .sync_store
             .clone()
             .ok_or_else(ApiError::sync_store_unavailable)?;
-        let device = tokio::task::spawn_blocking(move || store.authenticate_device(&token))
+
+        if let Some(raw_auth) = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            let token = raw_auth
+                .strip_prefix("Bearer ")
+                .or_else(|| raw_auth.strip_prefix("bearer "))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(ApiError::sync_device_unauthorized)?
+                .to_owned();
+
+            let device = tokio::task::spawn_blocking(move || store.authenticate_device(&token))
+                .await
+                .map_err(|err| ApiError::task_failure(&err))?
+                .map_err(ApiError::from_sync_store)?;
+
+            let access = state
+                .current_web_accounts()
+                .await
+                .resolve_access(&device.account_id)
+                .ok_or_else(ApiError::sync_device_unauthorized)?;
+
+            return Ok(Self {
+                device_id: device.device_id,
+                access,
+            });
+        }
+
+        // 브라우저 PWA용 HttpOnly 웹 세션 쿠키 + X-KnowledgeOS-Device-Id 인증 경로
+        if let Some(raw_device_id) = parts
+            .headers
+            .get(DEVICE_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            let device_id =
+                DeviceId::parse(raw_device_id).map_err(|_| ApiError::sync_device_unauthorized())?;
+            let AuthenticatedWebRequest(access) =
+                AuthenticatedWebRequest::from_request_parts(parts, state).await?;
+            let account_id = access.id.clone();
+            let device = tokio::task::spawn_blocking(move || {
+                store.authenticate_session_device(&account_id, device_id)
+            })
             .await
             .map_err(|err| ApiError::task_failure(&err))?
             .map_err(ApiError::from_sync_store)?;
+            return Ok(Self {
+                device_id: device.device_id,
+                access,
+            });
+        }
 
-        let access = state
-            .config
-            .web_accounts
-            .resolve_access(&device.account_id)
-            .ok_or_else(ApiError::sync_device_unauthorized)?;
-
-        Ok(Self {
-            device_id: device.device_id,
-            access,
-        })
+        Err(ApiError::sync_device_unauthorized())
     }
 }
 
@@ -293,12 +334,13 @@ async fn submit_operation(
         if !receipt.replayed
             && let Some(index) = search_index
         {
-            let sync = crate::infrastructure::index_sync::SearchIndexSynchronizer::new(
-                vault,
+            update_search_index_for_operation(
+                &vault,
                 max_markdown_bytes,
                 index,
+                &payload.operation,
+                &receipt,
             );
-            let _ = sync.reconcile();
         }
         Ok(receipt)
     })
@@ -312,6 +354,38 @@ async fn submit_operation(
         StatusCode::CREATED
     };
     Ok((status, Json(receipt)))
+}
+
+fn update_search_index_for_operation(
+    vault: &VaultRoot,
+    max_markdown_bytes: u64,
+    index: crate::infrastructure::search_index::SearchIndex,
+    operation: &SyncOperationPayload,
+    receipt: &SyncOperationReceipt,
+) {
+    let sync = SearchIndexSynchronizer::new(vault.clone(), max_markdown_bytes, index);
+    if receipt.kind == EntityKind::Folder
+        || matches!(operation, SyncOperationPayload::MoveWithLinks { .. })
+    {
+        let _ = sync.reconcile();
+        return;
+    }
+    if receipt.kind != EntityKind::Markdown {
+        return;
+    }
+    let reader = MarkdownReader::new(vault.clone(), max_markdown_bytes);
+    if let SyncOperationPayload::Move { from_path, .. } = operation
+        && let Ok(old_md) = MarkdownPath::parse(from_path)
+    {
+        let _ = sync.delete_path(&old_md);
+    }
+    if let Ok(md_path) = MarkdownPath::parse(&receipt.path) {
+        if receipt.deleted {
+            let _ = sync.delete_path(&md_path);
+        } else if let Ok(doc) = reader.read(&md_path) {
+            let _ = sync.upsert_document(&doc);
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

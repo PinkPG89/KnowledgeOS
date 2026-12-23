@@ -9,9 +9,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::sync::{
-        EntityId, LogGenerationId, OperationId, SyncChangeEvent, SyncEntityRecord,
-        SyncOperationReceipt, SyncVaultId,
+    application::web_access::WebAccess,
+    domain::{
+        path::CanonicalPath,
+        sync::{
+            EntityId, LogGenerationId, OperationId, SyncChangeEvent, SyncEntityRecord,
+            SyncOperationReceipt, SyncVaultId,
+        },
     },
     infrastructure::{
         index_sync::SearchIndexSynchronizer,
@@ -53,25 +57,56 @@ struct LocalSyncStatusResponse {
     conflicts: Vec<LocalConflictRecord>,
 }
 
+fn ensure_local_sync_enabled(state: &AppState) -> Result<(), ApiError> {
+    if state.config.enable_local_sync_api {
+        Ok(())
+    } else {
+        Err(ApiError::web_access_denied())
+    }
+}
+
+fn ensure_path_in_scope(access: &WebAccess, raw_path: &str) -> Result<(), ApiError> {
+    let canonical = CanonicalPath::parse(raw_path).map_err(|_| ApiError::invalid_sync_request())?;
+    if access.includes_canonical(&canonical) {
+        Ok(())
+    } else {
+        Err(ApiError::web_access_denied())
+    }
+}
+
+fn path_in_scope(access: &WebAccess, raw_path: &str) -> bool {
+    CanonicalPath::parse(raw_path).is_ok_and(|path| access.includes_canonical(&path))
+}
+
 async fn local_status(
-    AuthenticatedWebRequest(_access): AuthenticatedWebRequest,
+    AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
 ) -> Result<Json<LocalSyncStatusResponse>, ApiError> {
+    ensure_local_sync_enabled(&state)?;
     let store = state
         .sync_store
         .clone()
         .ok_or_else(ApiError::sync_store_unavailable)?;
     let resp = tokio::task::spawn_blocking(move || {
         let cursor = store.load_local_cursor()?;
-        let outbox = store.list_local_outbox()?;
+        let outbox_count = store
+            .list_local_outbox()?
+            .into_iter()
+            .filter(|entry| {
+                entry
+                    .payload
+                    .primary_path()
+                    .is_none_or(|path| path_in_scope(&access, path))
+            })
+            .count();
         let conflicts: Vec<LocalConflictRecord> = store
             .list_local_conflicts()?
             .into_iter()
-            .filter(|c| !c.resolved)
+            .filter(|c| !c.resolved && path_in_scope(&access, &c.path))
             .collect();
         Ok::<_, crate::infrastructure::sync_store::SyncStoreError>(LocalSyncStatusResponse {
             cursor,
-            pending_outbox_count: outbox.len(),
+            pending_outbox_count: outbox_count,
             unresolved_conflicts_count: conflicts.len(),
             conflicts,
         })
@@ -91,7 +126,8 @@ async fn scan_outbox(
     AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
 ) -> Result<Json<ScanOutboxResponse>, ApiError> {
-    if !access.can_edit() {
+    ensure_local_sync_enabled(&state)?;
+    if !access.can_edit() || access.root.is_some() {
         return Err(ApiError::web_access_denied());
     }
     let store = state
@@ -127,6 +163,7 @@ async fn apply_snapshot(
     State(state): State<AppState>,
     body: Result<Json<ApplySnapshotBody>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
+    ensure_local_sync_enabled(&state)?;
     if !access.can_edit() {
         return Err(ApiError::web_access_denied());
     }
@@ -135,6 +172,9 @@ async fn apply_snapshot(
         .clone()
         .ok_or_else(ApiError::sync_store_unavailable)?;
     let Json(payload) = body.map_err(|_| ApiError::invalid_sync_request())?;
+    for entity in &payload.entities {
+        ensure_path_in_scope(&access, &entity.path)?;
+    }
     let vault = state.vault.clone();
     let max_bytes = state.config.max_markdown_bytes;
     let search_index = state.search_index.clone();
@@ -192,6 +232,7 @@ async fn apply_changes(
     State(state): State<AppState>,
     body: Result<Json<ApplyChangesBody>, JsonRejection>,
 ) -> Result<Json<ApplyChangesResponse>, ApiError> {
+    ensure_local_sync_enabled(&state)?;
     if !access.can_edit() {
         return Err(ApiError::web_access_denied());
     }
@@ -200,6 +241,9 @@ async fn apply_changes(
         .clone()
         .ok_or_else(ApiError::sync_store_unavailable)?;
     let Json(payload) = body.map_err(|_| ApiError::invalid_sync_request())?;
+    for event in &payload.events {
+        ensure_path_in_scope(&access, &event.path)?;
+    }
     let vault = state.vault.clone();
     let max_bytes = state.config.max_markdown_bytes;
     let search_index = state.search_index.clone();
@@ -221,8 +265,20 @@ async fn apply_changes(
             },
         )?;
         if let Some(index) = search_index {
-            let sync = SearchIndexSynchronizer::new(vault, max_bytes, index);
-            let _ = sync.reconcile();
+            let sync = SearchIndexSynchronizer::new(vault.clone(), max_bytes, index);
+            let reader = crate::infrastructure::markdown::MarkdownReader::new(vault, max_bytes);
+            for event in &payload.events {
+                if event.kind != crate::domain::sync::EntityKind::Markdown {
+                    continue;
+                }
+                if let Ok(md_path) = crate::domain::path::MarkdownPath::parse(&event.path) {
+                    if event.deleted {
+                        let _ = sync.delete_path(&md_path);
+                    } else if let Ok(doc) = reader.read(&md_path) {
+                        let _ = sync.upsert_document(&doc);
+                    }
+                }
+            }
         }
         Ok::<_, crate::infrastructure::sync_store::SyncStoreError>(conflicts)
     })
@@ -237,6 +293,7 @@ async fn record_receipt(
     State(state): State<AppState>,
     body: Result<Json<SyncOperationReceipt>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
+    ensure_local_sync_enabled(&state)?;
     if !access.can_edit() {
         return Err(ApiError::web_access_denied());
     }
@@ -245,6 +302,7 @@ async fn record_receipt(
         .clone()
         .ok_or_else(ApiError::sync_store_unavailable)?;
     let Json(receipt) = body.map_err(|_| ApiError::invalid_sync_request())?;
+    ensure_path_in_scope(&access, &receipt.path)?;
     tokio::task::spawn_blocking(move || store.record_push_receipt(&receipt))
         .await
         .map_err(|err| ApiError::task_failure(&err))?
@@ -274,6 +332,7 @@ async fn record_conflict(
     State(state): State<AppState>,
     body: Result<Json<RecordConflictBody>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
+    ensure_local_sync_enabled(&state)?;
     if !access.can_edit() {
         return Err(ApiError::web_access_denied());
     }
@@ -282,6 +341,7 @@ async fn record_conflict(
         .clone()
         .ok_or_else(ApiError::sync_store_unavailable)?;
     let Json(payload) = body.map_err(|_| ApiError::invalid_sync_request())?;
+    ensure_path_in_scope(&access, &payload.path)?;
     tokio::task::spawn_blocking(move || {
         store.record_push_conflict(
             payload.operation_id,
@@ -304,7 +364,8 @@ async fn reset_cursor(
     AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
 ) -> Result<StatusCode, ApiError> {
-    if !access.can_edit() {
+    ensure_local_sync_enabled(&state)?;
+    if !access.can_edit() || access.root.is_some() {
         return Err(ApiError::web_access_denied());
     }
     let store = state
@@ -330,6 +391,7 @@ async fn resolve_conflict(
     Path(raw_entity_id): Path<String>,
     body: Result<Json<ResolveConflictBody>, JsonRejection>,
 ) -> Result<Json<LocalConflictRecord>, ApiError> {
+    ensure_local_sync_enabled(&state)?;
     if !access.can_edit() {
         return Err(ApiError::web_access_denied());
     }
@@ -345,10 +407,25 @@ async fn resolve_conflict(
     let search_index = state.search_index.clone();
 
     let resolved = tokio::task::spawn_blocking(move || {
+        let conflicts = store.list_local_conflicts()?;
+        if let Some(target) = conflicts
+            .iter()
+            .find(|item| !item.resolved && item.entity_id == entity_id)
+            && !path_in_scope(&access, &target.path)
+        {
+            return Err(crate::infrastructure::sync_store::SyncStoreError::Forbidden);
+        }
         let record = store.resolve_local_conflict(&vault, entity_id, payload.resolution)?;
         if let Some(index) = search_index {
-            let sync = SearchIndexSynchronizer::new(vault, max_bytes, index);
-            let _ = sync.reconcile();
+            let sync = SearchIndexSynchronizer::new(vault.clone(), max_bytes, index);
+            if let Ok(md_path) = crate::domain::path::MarkdownPath::parse(&record.path) {
+                let reader = crate::infrastructure::markdown::MarkdownReader::new(vault, max_bytes);
+                if let Ok(doc) = reader.read(&md_path) {
+                    let _ = sync.upsert_document(&doc);
+                } else {
+                    let _ = sync.delete_path(&md_path);
+                }
+            }
         }
         Ok::<_, crate::infrastructure::sync_store::SyncStoreError>(record)
     })

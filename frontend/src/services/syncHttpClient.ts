@@ -98,12 +98,22 @@ export class SyncAuthExpiredError extends Error {
   }
 }
 
+const DEVICE_TOKEN_HEX_RE = /^[0-9a-f]{64}$/i
+
 export class HttpSyncApiClient implements SyncApiClient {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
+
+  private authHeaders(deviceAuth: string): Record<string, string> {
+    if (DEVICE_TOKEN_HEX_RE.test(deviceAuth)) {
+      return { Authorization: `Bearer ${deviceAuth}` }
+    }
+    return { 'X-KnowledgeOS-Device-Id': deviceAuth }
+  }
 
   async registerDevice(deviceName: string): Promise<RegisterDeviceDto> {
     const response = await this.fetchImpl('/api/sync/v1/devices', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ device_name: deviceName }),
     })
@@ -116,16 +126,18 @@ export class HttpSyncApiClient implements SyncApiClient {
   async revokeDevice(deviceId: string): Promise<void> {
     const response = await this.fetchImpl(`/api/sync/v1/devices/${encodeURIComponent(deviceId)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
     })
     if (!response.ok && response.status !== 401 && response.status !== 404) {
       throw new Error(`Device revocation failed (HTTP ${response.status})`)
     }
   }
 
-  async getSnapshot(deviceToken: string): Promise<SnapshotPageDto> {
+  async getSnapshot(deviceAuth: string): Promise<SnapshotPageDto> {
     const response = await this.fetchImpl('/api/sync/v1/snapshot', {
       method: 'GET',
-      headers: { Authorization: `Bearer ${deviceToken}` },
+      credentials: 'same-origin',
+      headers: this.authHeaders(deviceAuth),
       cache: 'no-store',
     })
     if (response.status === 401) throw new SyncAuthExpiredError()
@@ -134,7 +146,7 @@ export class HttpSyncApiClient implements SyncApiClient {
   }
 
   async getChanges(
-    deviceToken: string,
+    deviceAuth: string,
     cursor: number,
     logGeneration: string,
   ): Promise<ChangesResult> {
@@ -144,7 +156,8 @@ export class HttpSyncApiClient implements SyncApiClient {
     })
     const response = await this.fetchImpl(`/api/sync/v1/changes?${params.toString()}`, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${deviceToken}` },
+      credentials: 'same-origin',
+      headers: this.authHeaders(deviceAuth),
       cache: 'no-store',
     })
     if (response.status === 401) throw new SyncAuthExpiredError()
@@ -164,15 +177,16 @@ export class HttpSyncApiClient implements SyncApiClient {
   }
 
   async submitOperation(
-    deviceToken: string,
+    deviceAuth: string,
     operationId: string,
     operation: Record<string, unknown>,
   ): Promise<OperationSubmitResult> {
     const response = await this.fetchImpl('/api/sync/v1/operations', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${deviceToken}`,
+        ...this.authHeaders(deviceAuth),
       },
       body: JSON.stringify({ operation_id: operationId, operation }),
     })
@@ -187,13 +201,14 @@ export class HttpSyncApiClient implements SyncApiClient {
     return { kind: 'ok', receipt: (await response.json()) as SyncOperationReceiptDto }
   }
 
-  async getBlobText(deviceToken: string, entityId: string, blobId: string): Promise<string> {
+  async getBlobText(deviceAuth: string, entityId: string, blobId: string): Promise<string> {
     const params = new URLSearchParams({ entity_id: entityId })
     const response = await this.fetchImpl(
       `/api/sync/v1/blobs/${encodeURIComponent(blobId)}?${params.toString()}`,
       {
         method: 'GET',
-        headers: { Authorization: `Bearer ${deviceToken}` },
+        credentials: 'same-origin',
+        headers: this.authHeaders(deviceAuth),
         cache: 'no-store',
       },
     )

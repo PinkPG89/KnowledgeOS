@@ -47,6 +47,7 @@ enum RunMode {
 /// 비동기 함수인 `async fn main()`을 실행할 수 있도록 변환해 줍니다.
 /// 이 함수는 에러 발생 시 `Result` 타입의 에러(`AppError`)를 반환합니다.
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() -> Result<(), AppError> {
     let run_mode = parse_run_mode(env::args_os().skip(1))?;
     if let RunMode::SetWebAccount { id, role, root } = run_mode {
@@ -97,15 +98,21 @@ async fn main() -> Result<(), AppError> {
     let mut config = config;
     resolve_ephemeral_loopback_origin(&mut config, local_address);
     let allow_hosted_accounts = config.secure_session_cookie();
+    let fallback_accounts = config.web_accounts.clone();
     let accounts = config.web_accounts;
     config.web_accounts = tokio::task::spawn_blocking(move || {
         web_account_pg::load_web_accounts(accounts, allow_hosted_accounts)
     })
     .await
     .map_err(|_| AppError::WebAccountStore)??;
+    let live_web_accounts = web_account_pg::LiveWebAccounts::from_hosted(
+        fallback_accounts,
+        config.web_accounts.clone(),
+        allow_hosted_accounts,
+    );
 
     // 5. HTTP/IPC가 공유할 애플리케이션 상태를 조립합니다.
-    let mut state = AppState::initialize(config)?;
+    let mut state = AppState::initialize(config)?.with_live_web_accounts(live_web_accounts);
 
     #[cfg(unix)]
     let local_session_ipc = state

@@ -4,6 +4,7 @@ pub(super) const INIT_SCHEMA_SQL: &str = r"
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS sync_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),

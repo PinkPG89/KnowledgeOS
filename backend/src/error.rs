@@ -48,6 +48,9 @@ pub enum AppError {
         "non-loopback bind addresses require HTTPS or an explicit loopback HTTP trusted origin"
     )]
     InsecureTrustedOrigin,
+    /// 로컬 동기화 제어 API(`/api/sync/v1/local/*`)는 루프백 바인딩에서만 활성화할 수 있습니다.
+    #[error("KNOWLEDGEOS_ENABLE_LOCAL_SYNC_API requires a loopback bind address")]
+    LocalSyncRequiresLoopback,
     #[error("KNOWLEDGEOS_WEB_ACCOUNTS_FILE could not be read or contains invalid accounts")]
     InvalidWebAccounts,
     #[error("hosted web account storage is unavailable or contains invalid accounts")]
