@@ -153,7 +153,7 @@ fn authenticate_bearer(config: &AppConfig, headers: &HeaderMap) -> Option<WebAcc
     };
 
     let secret = Zeroizing::new(raw_token.to_owned());
-    config.web_accounts.authenticate(account_id, &secret)
+    config.web_accounts.authenticate_token(account_id, &secret)
 }
 
 fn unauthorized_response() -> Response {

@@ -6,6 +6,8 @@ use axum::{
     routing::get,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -17,6 +19,7 @@ use crate::{
 use super::error::ApiError;
 
 const ACCOUNT_HEADER: &str = "x-knowledgeos-account";
+static LOGIN_PERMITS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 
 pub(super) struct AuthenticatedWebRequest(pub(super) WebAccess);
 
@@ -49,14 +52,15 @@ pub(super) fn router() -> Router<AppState> {
             "/web/session",
             get(current_session).post(login).delete(logout),
         )
-        .layer(DefaultBodyLimit::max(1024))
+        .layer(DefaultBodyLimit::max(2048))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
     id: String,
-    token: String,
+    password: Option<String>,
+    token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -91,12 +95,30 @@ async fn login(
 ) -> Result<Response, ApiError> {
     require_origin(&state.config, &headers)?;
     let Json(request) = body.map_err(|_| ApiError::invalid_web_login())?;
-    let secret = Zeroizing::new(request.token);
-    let access = state
-        .config
-        .web_accounts
-        .authenticate(&request.id, &secret)
-        .ok_or_else(ApiError::web_login_required)?;
+    let (secret, password_only) = match (
+        request.password.map(Zeroizing::new),
+        request.token.map(Zeroizing::new),
+    ) {
+        (Some(password), None) => (password, true),
+        (None, Some(token)) => (token, false),
+        _ => return Err(ApiError::invalid_web_login()),
+    };
+    let accounts = state.config.web_accounts.clone();
+    let id = request.id;
+    let access = if accounts.has_password_verifier() {
+        let permit = Arc::clone(&LOGIN_PERMITS)
+            .try_acquire_owned()
+            .map_err(|_| ApiError::web_login_busy())?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            accounts.authenticate_login(&id, &secret, password_only)
+        })
+        .await
+        .map_err(|err| ApiError::task_failure(&err))?
+    } else {
+        accounts.authenticate_login(&id, &secret, password_only)
+    }
+    .ok_or_else(ApiError::web_login_required)?;
     let token = state
         .web_sessions
         .issue(access.clone(), session_token(&state.config, &headers))

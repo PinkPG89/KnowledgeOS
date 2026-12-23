@@ -8,7 +8,7 @@
 
 ## 로컬 실행
 
-Rust 1.89+ (`backend/Cargo.toml` MSRV, macOS 앱은 1.97+ 권장)와 `frontend/package.json`의 `engines` 조건을 충족하는 Node.js를 사용한다. 저장소 루트에서 아래 명령으로 합성 Vault와 읽기·편집 계정을 만든다. 실제 계정 파일을 설정할 때도 로그인 키는 무작위 32바이트를 소문자 16진수 64자리로 인코딩해 사용하며 Axum은 SHA-256 digest로 검증한다.
+Rust 1.89+ (`backend/Cargo.toml` MSRV, macOS 앱은 1.97+ 권장)와 `frontend/package.json`의 `engines` 조건을 충족하는 Node.js를 사용한다. 저장소 루트에서 아래 명령으로 합성 Vault와 읽기·편집 계정을 만든다. 독립 실행 및 리허설 계정의 무작위 32바이트 로그인 키는 Axum에서 SHA-256 digest로 검증한다. 호스팅 웹·앱 계정은 [PostgreSQL 계정 설정](../../deploy/k3s/README.md#호스팅-계정-로그인)에서 Argon2id 방식으로 추가한다.
 
 ```bash
 export KNOWLEDGEOS_WEB_TEST_DIR="$(mktemp -d)"

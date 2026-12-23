@@ -32,6 +32,7 @@ pub mod object_sqlite;
 
 /// `PostgreSQL` 메타데이터·멱등성 테이블과 `BlobStore`·`ObjectStore`를 조율하는 어댑터입니다.
 pub mod object_pg;
+pub mod web_account_pg;
 
 /// 권한 범위 내 문서 링크·첨부 후보 해석과 백링크 계산 어댑터입니다.
 pub mod links;

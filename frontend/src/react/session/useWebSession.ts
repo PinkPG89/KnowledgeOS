@@ -124,7 +124,7 @@ export function useWebSession() {
         body: JSON.stringify({ id, token }),
       })
       if (response.status === 401) {
-        setError('계정과 로그인 키를 확인하세요.')
+        setError('계정과 비밀번호 또는 로그인 키를 확인하세요.')
       } else if (response.ok) {
         const result: WebSession = await response.json()
         setSession(result)

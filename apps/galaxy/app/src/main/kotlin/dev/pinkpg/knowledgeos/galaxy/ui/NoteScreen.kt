@@ -537,7 +537,7 @@ fun NoteScreen(
                     OutlinedTextField(
                         value = loginToken,
                         onValueChange = { loginToken = it },
-                        label = { Text("웹 로그인 토큰") },
+                        label = { Text("비밀번호 또는 로그인 키") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

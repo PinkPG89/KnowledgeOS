@@ -331,6 +331,15 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn web_login_busy() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "web_login_busy",
+            "Login verification is busy",
+            None,
+        )
+    }
+
     pub(crate) fn web_access_denied() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,

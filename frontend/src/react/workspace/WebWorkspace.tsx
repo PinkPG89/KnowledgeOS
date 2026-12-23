@@ -39,7 +39,7 @@ export default function WebWorkspace() {
             <input name="account" autoComplete="username" required maxLength={64} />
           </label>
           <label>
-            로그인 키
+            비밀번호 또는 로그인 키
             <input
               name="token"
               type="password"

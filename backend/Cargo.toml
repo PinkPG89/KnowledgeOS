@@ -29,6 +29,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1.18", features = ["v7", "serde"] }
 zeroize = "1.8"
 yaml-rust2 = { version = "0.11.0", default-features = false }
+argon2 = { version = "0.5.3", features = ["zeroize"] }
+native-tls = { version = "0.2.18", features = ["vendored"] }
+postgres-native-tls = "0.5"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["crypto-rust", "sync-secret-service", "vendored", "windows-native"] }

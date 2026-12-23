@@ -18,7 +18,7 @@ API는 원본 파일과 Object 저장소에 인증·권한 및 도메인 조건�
 
 ## 웹 세션과 Markdown 권한
 
-- `POST /api/web/session`은 JSON `{"id":"editor","token":"<로그인 키>"}`를 받는다. 성공 시 계정 `id`, `role`, `root`와 `HttpOnly`, `SameSite=Strict` 쿠키를 반환한다. HTTPS에서는 `Secure`와 `__Host-` 접두사를 적용한다. 세션은 발급 후 8시간 유효하다.
+- `POST /api/web/session`은 호스팅 계정의 JSON `{"id":"person","password":"<비밀번호>"}`를 받는다. 기존 웹·앱 클라이언트의 `token` 필드는 호환되며, 호스팅 모드에서는 그 입력도 PostgreSQL 계정의 Argon2id 비밀번호로 검증한다. 독립 실행·리허설 모드에서는 SHA-256 기반 랜덤 로그인 키를 `token`으로 전달한다. `password`와 `token`을 함께 지정하면 `400`을 반환한다. 성공 시 계정 `id`, `role`, `root`와 `HttpOnly`, `SameSite=Strict` 쿠키를 반환한다. HTTPS에서는 `Secure`와 `__Host-` 접두사를 적용한다. 세션은 발급 후 8시간 유효하다.
 - `GET /api/web/session`은 현재 계정 정보를 반환한다. `DELETE /api/web/session`은 세션을 폐기하고 쿠키를 만료시킨다.
 - `/api/files`, `/api/files/{*path}`, `/api/attachments/{*path}`, `/api/metadata/{*path}`, `/api/tree`, `/api/search`는 웹 세션이 필요하다. `reader`는 계정의 `root` 아래를 조회·검색·링크 해석·첨부 열람할 수 있고 `editor`는 같은 범위에서 생성·수정할 수 있다. Tree는 루트에서 허용 폴더에 이르는 경로를 표시한다. 범위 제한 계정의 검색·메타데이터·첨부 조회는 허용 경로 안에서만 동작한다.
 - 로그인·로그아웃·파일 생성·수정 요청은 설정한 브라우저 origin과 정확히 일치하는 `Origin`을 요구한다. React가 보내는 `X-KnowledgeOS-Account`는 현재 세션과 일치해야 한다.

@@ -1,8 +1,13 @@
-use std::{env, ffi::OsString};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, Read},
+};
 
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
 
 use knowledgeos_backend::{
     application::web_access::{Role, WebAccess},
@@ -10,7 +15,7 @@ use knowledgeos_backend::{
     config::AppConfig,
     domain::path::CanonicalPath,
     error::AppError,
-    infrastructure::vault::VaultRoot,
+    infrastructure::{vault::VaultRoot, web_account_pg},
     mcp,
     native_provisioning::NativeProvisioningResources,
     state::AppState,
@@ -19,11 +24,17 @@ use knowledgeos_backend::{
 const BOOTSTRAP_LOCAL_AUTH_COMMAND: &str = "bootstrap-local-auth";
 const MCP_STDIO_COMMAND: &str = "mcp-stdio";
 const MCP_STDIO_FLAG: &str = "--mcp-stdio";
+const SET_WEB_ACCOUNT_COMMAND: &str = "set-web-account";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum RunMode {
     Serve,
     BootstrapLocalAuth,
+    SetWebAccount {
+        id: String,
+        role: String,
+        root: String,
+    },
     McpStdio {
         role: Role,
         root: Option<CanonicalPath>,
@@ -38,6 +49,20 @@ enum RunMode {
 #[tokio::main]
 async fn main() -> Result<(), AppError> {
     let run_mode = parse_run_mode(env::args_os().skip(1))?;
+    if let RunMode::SetWebAccount { id, role, root } = run_mode {
+        return tokio::task::spawn_blocking(move || {
+            let mut bytes = Zeroizing::new(Vec::new());
+            io::stdin().take(259).read_to_end(&mut bytes)?;
+            let raw = std::str::from_utf8(&bytes).map_err(|_| AppError::WebPassword)?;
+            let password = raw
+                .strip_suffix("\r\n")
+                .or_else(|| raw.strip_suffix('\n'))
+                .unwrap_or(raw);
+            web_account_pg::set_web_account(&id, &role, &root, password)
+        })
+        .await
+        .map_err(|_| AppError::WebAccountStore)?;
+    }
     // 1. 환경 변수로부터 서버 설정을 읽어옵니다. (기본값 설정 제공)
     // `?` 연산자는 에러 발생 시 즉시 에러를 반환(early return)하는 Rust의 문법입니다.
     let config = AppConfig::from_env()?;
@@ -47,6 +72,7 @@ async fn main() -> Result<(), AppError> {
     match &run_mode {
         RunMode::McpStdio { .. } => init_tracing_stderr(&config.log_filter)?,
         RunMode::Serve | RunMode::BootstrapLocalAuth => init_tracing(&config.log_filter)?,
+        RunMode::SetWebAccount { .. } => unreachable!(),
     }
 
     if run_mode == RunMode::BootstrapLocalAuth {
@@ -70,6 +96,13 @@ async fn main() -> Result<(), AppError> {
     // OS가 할당한 임시 루프백 포트(0)를 사용할 때 자동 생성된 trusted_origin을 실제 포트와 일치시킵니다.
     let mut config = config;
     resolve_ephemeral_loopback_origin(&mut config, local_address);
+    let allow_hosted_accounts = config.secure_session_cookie();
+    let accounts = config.web_accounts;
+    config.web_accounts = tokio::task::spawn_blocking(move || {
+        web_account_pg::load_web_accounts(accounts, allow_hosted_accounts)
+    })
+    .await
+    .map_err(|_| AppError::WebAccountStore)??;
 
     // 5. HTTP/IPC가 공유할 애플리케이션 상태를 조립합니다.
     let mut state = AppState::initialize(config)?;
@@ -160,6 +193,21 @@ fn parse_run_mode(arguments: impl IntoIterator<Item = OsString>) -> Result<RunMo
         }
         Some(command) if command == MCP_STDIO_COMMAND || command == MCP_STDIO_FLAG => {
             parse_mcp_stdio_args(arguments)
+        }
+        Some(command) if command == SET_WEB_ACCOUNT_COMMAND => {
+            let [id, role, root]: [OsString; 3] = arguments
+                .collect::<Vec<_>>()
+                .try_into()
+                .map_err(|_| AppError::UnsupportedCommand)?;
+            Ok(RunMode::SetWebAccount {
+                id: id.into_string().map_err(|_| AppError::UnsupportedCommand)?,
+                role: role
+                    .into_string()
+                    .map_err(|_| AppError::UnsupportedCommand)?,
+                root: root
+                    .into_string()
+                    .map_err(|_| AppError::UnsupportedCommand)?,
+            })
         }
         _ => Err(AppError::UnsupportedCommand),
     }
