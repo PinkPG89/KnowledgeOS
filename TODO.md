@@ -39,6 +39,9 @@
 
 ## 5. 운영 전환 및 AI 후속
 
+- [ ] **호스팅 회원가입.** 현재 웹은 로그인·로그아웃을 제공하고, 운영자가 서버 CLI로 PostgreSQL 계정을 등록한다. 웹 가입 방식은 관리자 초대 링크(권고)와 공개 가입 후 관리자 승인 중에서 결정한다. 가입 신청자에게는 초대 수락 또는 승인 전까지 Vault 접근 권한을 부여하지 않는다. 비밀번호는 기존 Argon2id 검증 경로를 사용한다. [웹 세션 API](docs/specs/api.md) · [호스팅 계정 설정](deploy/k3s/README.md#호스팅-계정-로그인)
+- [ ] **호스팅 관리자 페이지.** 최초 관리자 설정 절차와 서버 측 계정 관리 권한을 설계한다. 현재 `reader`와 `editor`는 문서 접근 역할이다. 관리자 화면에서 가입·초대 상태, 계정 활성화·비활성화, 문서 역할과 폴더 범위를 관리한다. 일반 계정의 관리 API 접근 차단, 비활성화 후 기존 세션·기기 권한 처리, 권한 변경 이력 기록을 검증한다.
+- [ ] **호스팅 계정 운영 검증.** 실제 Vault를 연결하기 전에 합성 데이터로 가입 → 권한 부여 → 로그인 → 비활성화 흐름을 HTTPS에서 검증한다. 서버 DB 접속 정보는 기존 Secret 경로를 사용한다. 웹·앱 비밀번호와 MCP 랜덤 토큰은 기존 인증 경로를 각각 사용한다.
 - [ ] **Vault 사본 전환 리허설.** Ubuntu에 호스팅한 사본을 Mac에서 HTTPS로 열어 대표 작업 및 원본 복귀를 확인한다. Windows 파일명 호환성·기기 동기화 및 중앙/로컬 백업 복원을 확인한 뒤 운영 전환을 별도 결정한다. [Obsidian 대체 기준](docs/guides/obsidian-migration.md#obsidian-대체-완료-기준)
 - [x] **내장 MCP 읽기·쓰기 연동.** Axum 내장 Streamable HTTP(`POST /mcp`, Bearer 인증 + Origin 검증)와 로컬 `stdio`(`knowledgeos-backend mcp-stdio [--role] [--root]`)를 구현하고, 합성 Portable Vault에서 권한 제한 검색·조회·트리·생성·`base_hash` OCC 수정·이동(링크 갱신)·휴지통 복원 및 `stdout` 순수 JSON-RPC 바이너리 E2E(`mcp_contract`)를 검증했다. [내장 MCP 명세](docs/specs/api.md#내장-mcp)
 - [x] **Codex·Antigravity 공유 인계 스킬.** 같은 Vault의 프로젝트 폴더에서 인계 노트를 검색·조회·기록한다. 두 계정 간 합성 Vault 계약 검증과 별개로 실클라이언트 연결을 확인한다. [연결 및 인계](docs/guides/development.md#codex와-antigravity의-프로젝트-인계)
