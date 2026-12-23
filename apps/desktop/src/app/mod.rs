@@ -448,13 +448,15 @@ impl Workspace {
 
 fn error_message(error: &Error, logged_in: bool, pending: Option<&Pending>) -> String {
     let detail = match error {
-        Error::Address => "주소는 127.0.0.1:3000처럼 로컬 루프백 IP와 포트로 입력하세요.".into(),
+        Error::Address => {
+            "서버는 HTTPS 주소를, 로컬 실행은 127.0.0.1:3000 형식으로 입력하세요.".into()
+        }
         Error::Connection => {
             "서버에 연결할 수 없습니다. 주소와 Axum 실행 상태를 확인하세요.".into()
         }
         Error::Timeout => "서버 응답 시간이 초과됐습니다. 다시 시도하세요.".into(),
         Error::LoginRequired if logged_in => "세션이 만료됐습니다. 다시 연결하세요.".into(),
-        Error::LoginRequired => "계정과 로그인 키를 확인하세요.".into(),
+        Error::LoginRequired => "계정과 비밀번호 또는 로그인 키를 확인하세요.".into(),
         Error::Forbidden => "계정의 접근 권한과 서버의 trusted origin 설정을 확인하세요.".into(),
         Error::Conflict { .. } => {
             "서버의 문서가 먼저 변경되었습니다. 디스크 원본과 로컬 초안이 모두 보존됩니다.".into()

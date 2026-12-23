@@ -9,7 +9,10 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use tokio::net::TcpStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -270,14 +273,14 @@ pub(crate) enum Error {
 }
 
 pub(crate) struct Api {
-    address: SocketAddr,
+    origin: Url,
     session: Session,
     cookie: HeaderValue,
 }
 
 impl Api {
-    pub(crate) fn socket_address(&self) -> SocketAddr {
-        self.address
+    pub(crate) fn server_origin(&self) -> &Url {
+        &self.origin
     }
 
     pub(crate) fn session_cookie(&self) -> &HeaderValue {
@@ -289,8 +292,8 @@ impl Api {
     }
 
     pub async fn login(address: &str, id: &str, token: &str) -> Result<Self, Error> {
-        let address = loopback_address(address)?;
-        let url = endpoint(address, &["web", "session"]);
+        let origin = server_origin(address)?;
+        let url = endpoint(&origin, &["web", "session"]);
         let mut body = Zeroizing::new(Vec::new());
         serde_json::to_writer(&mut *body, &Credentials { id, token })
             .map_err(|_| Error::Response)?;
@@ -299,18 +302,23 @@ impl Api {
             .header(header::ORIGIN, url.origin().ascii_serialization())
             .body(Full::new(Bytes::from_owner(body)))
             .map_err(|_| Error::Response)?;
-        let (headers, body) = exchange(address, req).await?;
+        let (headers, body) = exchange(&origin, req).await?;
         let session: Session = decode(&body)?;
         if session.id != id {
             return Err(Error::Response);
         }
+        let expected_cookie = if origin.scheme() == "https" {
+            "__Host-knowledgeos-web"
+        } else {
+            SESSION_COOKIE
+        };
         let mut cookies = headers
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok()?.split(';').next())
             .filter(|pair| {
                 pair.split_once('=')
-                    .is_some_and(|(name, value)| name == SESSION_COOKIE && !value.is_empty())
+                    .is_some_and(|(name, value)| name == expected_cookie && !value.is_empty())
             });
         let mut cookie = HeaderValue::from_str(cookies.next().ok_or(Error::Response)?)
             .map_err(|_| Error::Response)?;
@@ -319,14 +327,14 @@ impl Api {
         }
         cookie.set_sensitive(true);
         Ok(Self {
-            address,
+            origin,
             session,
             cookie,
         })
     }
 
     pub fn origin(&self) -> String {
-        format!("http://{}", self.address)
+        self.origin.origin().ascii_serialization()
     }
 
     pub fn account(&self) -> &str {
@@ -342,7 +350,7 @@ impl Api {
     }
 
     pub async fn directory(&self, path: &str) -> Result<Directory, Error> {
-        let mut url = endpoint(self.address, &["tree"]);
+        let mut url = endpoint(&self.origin, &["tree"]);
         url.query_pairs_mut().append_pair("path", path);
         let directory: Directory = self.get(url).await?;
         if directory.path != path {
@@ -352,7 +360,7 @@ impl Api {
     }
 
     pub async fn document(&self, path: &str) -> Result<Document, Error> {
-        let url = document_endpoint(self.address, path)?;
+        let url = document_endpoint(&self.origin, path)?;
         let document: Document = self.get(url).await?;
         if document.path != path || !is_valid_sha256_hash(&document.hash) {
             return Err(Error::Response);
@@ -361,7 +369,7 @@ impl Api {
     }
 
     pub async fn create_document(&self, path: &str, content: &str) -> Result<Document, Error> {
-        let url = endpoint(self.address, &["files"]);
+        let url = endpoint(&self.origin, &["files"]);
         let document: Document = self
             .send_json(Method::POST, &url, &CreateFile { path, content })
             .await?;
@@ -380,7 +388,7 @@ impl Api {
         if !is_valid_sha256_hash(base_hash) {
             return Err(Error::Response);
         }
-        let url = document_endpoint(self.address, path)?;
+        let url = document_endpoint(&self.origin, path)?;
         let document: Document = self
             .send_json(Method::PUT, &url, &UpdateFile { content, base_hash })
             .await?;
@@ -391,13 +399,13 @@ impl Api {
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Match>, Error> {
-        let mut url = endpoint(self.address, &["search"]);
+        let mut url = endpoint(&self.origin, &["search"]);
         url.query_pairs_mut().append_pair("q", query);
         Ok(self.get::<Matches>(url).await?.results)
     }
 
     pub async fn metadata(&self, path: &str) -> Result<DocumentMetadata, Error> {
-        let url = path_endpoint(self.address, "metadata", path)?;
+        let url = path_endpoint(&self.origin, "metadata", path)?;
         let metadata: DocumentMetadata = self.get(url).await?;
         if metadata.path != path {
             return Err(Error::Response);
@@ -406,12 +414,12 @@ impl Api {
     }
 
     pub async fn attachment(&self, path: &str) -> Result<AttachmentData, Error> {
-        let url = path_endpoint(self.address, "attachments", path)?;
+        let url = path_endpoint(&self.origin, "attachments", path)?;
         let req = self
             .authenticated(Method::GET, &url)
             .body(Full::default())
             .map_err(|_| Error::Response)?;
-        let (headers, body) = exchange(self.address, req).await?;
+        let (headers, body) = exchange(&self.origin, req).await?;
         let content_type = headers
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
@@ -435,18 +443,18 @@ impl Api {
     }
 
     pub async fn logout(&self) -> Result<(), Error> {
-        let url = endpoint(self.address, &["web", "session"]);
+        let url = endpoint(&self.origin, &["web", "session"]);
         let req = self
             .authenticated(Method::DELETE, &url)
             .header(header::ORIGIN, url.origin().ascii_serialization())
             .body(Full::default())
             .map_err(|_| Error::Response)?;
-        exchange(self.address, req).await?;
+        exchange(&self.origin, req).await?;
         Ok(())
     }
 
     pub async fn create_directory(&self, path: &str) -> Result<String, Error> {
-        let url = endpoint(self.address, &["directories"]);
+        let url = endpoint(&self.origin, &["directories"]);
         let created: CreateDirectoryResponse = self
             .send_json(Method::POST, &url, &CreateDirectoryRequest { path })
             .await?;
@@ -454,24 +462,24 @@ impl Api {
     }
 
     pub async fn move_entry(&self, from: &str, to: &str) -> Result<MoveResult, Error> {
-        let url = endpoint(self.address, &["move"]);
+        let url = endpoint(&self.origin, &["move"]);
         self.send_json(Method::POST, &url, &MoveRequest { from, to })
             .await
     }
 
     pub async fn trash_document(&self, path: &str) -> Result<TrashResult, Error> {
-        let url = document_endpoint(self.address, path)?;
+        let url = document_endpoint(&self.origin, path)?;
         let req = self
             .authenticated(Method::DELETE, &url)
             .header(header::ORIGIN, url.origin().ascii_serialization())
             .body(Full::default())
             .map_err(|_| Error::Response)?;
-        let (_, body) = exchange(self.address, req).await?;
+        let (_, body) = exchange(&self.origin, req).await?;
         decode(&body)
     }
 
     pub async fn list_trash(&self) -> Result<Vec<TrashEntry>, Error> {
-        let url = endpoint(self.address, &["trash"]);
+        let url = endpoint(&self.origin, &["trash"]);
         Ok(self.get::<TrashListResponse>(url).await?.entries)
     }
 
@@ -480,7 +488,7 @@ impl Api {
         trashed_path: &str,
         target_path: Option<&str>,
     ) -> Result<RestoreResult, Error> {
-        let url = endpoint(self.address, &["trash", "restore"]);
+        let url = endpoint(&self.origin, &["trash", "restore"]);
         self.send_json(
             Method::POST,
             &url,
@@ -497,7 +505,7 @@ impl Api {
             .authenticated(Method::GET, &url)
             .body(Full::default())
             .map_err(|_| Error::Response)?;
-        let (_, body) = exchange(self.address, req).await?;
+        let (_, body) = exchange(&self.origin, req).await?;
         decode(&body)
     }
 
@@ -514,7 +522,7 @@ impl Api {
             .header(header::ORIGIN, url.origin().ascii_serialization())
             .body(Full::new(Bytes::from(body)))
             .map_err(|_| Error::Response)?;
-        let (_, response) = exchange(self.address, req).await?;
+        let (_, response) = exchange(&self.origin, req).await?;
         decode(&response)
     }
 
@@ -596,16 +604,32 @@ pub(crate) fn normalize_new_directory_path(
     Ok(path)
 }
 
-pub(crate) fn loopback_address(address: &str) -> Result<SocketAddr, Error> {
-    let address: SocketAddr = address.trim().parse().map_err(|_| Error::Address)?;
-    if !address.ip().is_loopback() || address.port() == 0 {
+fn server_origin(address: &str) -> Result<Url, Error> {
+    let address = address.trim();
+    if let Ok(socket) = address.parse::<SocketAddr>() {
+        if !socket.ip().is_loopback() || socket.port() == 0 {
+            return Err(Error::Address);
+        }
+        return Url::parse(&format!("http://{socket}/")).map_err(|_| Error::Address);
+    }
+    let origin = Url::parse(address).map_err(|_| Error::Address)?;
+    if origin.scheme() != "https"
+        || origin.host().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.port() == Some(0)
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
         return Err(Error::Address);
     }
-    Ok(address)
+    Ok(origin)
 }
 
-pub(crate) fn endpoint(address: SocketAddr, segments: &[&str]) -> Url {
-    let mut url = Url::parse(&format!("http://{address}/api/")).expect("valid socket address");
+pub(crate) fn endpoint(origin: &Url, segments: &[&str]) -> Url {
+    let mut url = origin.clone();
+    url.set_path("/api/");
     url.path_segments_mut()
         .expect("HTTP URL")
         .pop_if_empty()
@@ -613,11 +637,11 @@ pub(crate) fn endpoint(address: SocketAddr, segments: &[&str]) -> Url {
     url
 }
 
-fn document_endpoint(address: SocketAddr, path: &str) -> Result<Url, Error> {
+fn document_endpoint(address: &Url, path: &str) -> Result<Url, Error> {
     path_endpoint(address, "files", path)
 }
 
-fn path_endpoint(address: SocketAddr, prefix: &str, path: &str) -> Result<Url, Error> {
+fn path_endpoint(address: &Url, prefix: &str, path: &str) -> Result<Url, Error> {
     let segments = path.split('/');
     if segments
         .clone()
@@ -641,77 +665,75 @@ pub(crate) fn request(method: Method, url: &Url) -> hyper::http::request::Builde
 }
 
 pub(crate) async fn exchange_raw(
-    address: SocketAddr,
+    origin: &Url,
     request: Request<Full<Bytes>>,
 ) -> Result<(StatusCode, hyper::HeaderMap, Bytes), Error> {
     tokio::time::timeout(TIMEOUT, async {
-        let stream = TcpStream::connect(address)
-            .await
-            .map_err(|_| Error::Connection)?;
-        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|_| Error::Connection)?;
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(connection);
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|_| Error::Connection)?;
-        let status = response.status();
-        let (parts, body) = response.into_parts();
-        let limit = if status.is_success() {
-            RESPONSE_LIMIT
-        } else {
-            ERROR_RESPONSE_LIMIT
+        let host = origin.host().ok_or(Error::Address)?;
+        let host = match host {
+            url::Host::Domain(host) => host.to_owned(),
+            url::Host::Ipv4(host) => host.to_string(),
+            url::Host::Ipv6(host) => host.to_string(),
         };
-        let bytes = Limited::new(body, limit)
-            .collect()
+        let port = origin.port_or_known_default().ok_or(Error::Address)?;
+        let stream = TcpStream::connect((host.as_str(), port))
             .await
-            .map_err(|_| Error::Response)?
-            .to_bytes();
-        Ok((status, parts.headers, bytes))
+            .map_err(|_| Error::Connection)?;
+        if origin.scheme() == "https" {
+            let connector = native_tls::TlsConnector::new().map_err(|_| Error::Connection)?;
+            let stream = tokio_native_tls::TlsConnector::from(connector)
+                .connect(&host, stream)
+                .await
+                .map_err(|_| Error::Connection)?;
+            exchange_stream(stream, request).await
+        } else {
+            exchange_stream(stream, request).await
+        }
     })
     .await
     .map_err(|_| Error::Timeout)?
 }
 
+async fn exchange_stream(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    request: Request<Full<Bytes>>,
+) -> Result<(StatusCode, hyper::HeaderMap, Bytes), Error> {
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| Error::Connection)?;
+    // Dropping the set also cancels the connection when the request times out.
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(connection);
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(|_| Error::Connection)?;
+    let status = response.status();
+    let (parts, body) = response.into_parts();
+    let limit = if status.is_success() {
+        RESPONSE_LIMIT
+    } else {
+        ERROR_RESPONSE_LIMIT
+    };
+    let body = Limited::new(body, limit).collect().await;
+    let bytes = match body {
+        Ok(body) => body.to_bytes(),
+        Err(_) if !status.is_success() => Bytes::new(),
+        Err(_) => return Err(Error::Response),
+    };
+    Ok((status, parts.headers, bytes))
+}
+
 async fn exchange(
-    address: SocketAddr,
+    origin: &Url,
     request: Request<Full<Bytes>>,
 ) -> Result<(hyper::HeaderMap, Bytes), Error> {
-    tokio::time::timeout(TIMEOUT, async {
-        let stream = TcpStream::connect(address)
-            .await
-            .map_err(|_| Error::Connection)?;
-        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|_| Error::Connection)?;
-        // Dropping the set also cancels the connection when the request times out.
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(connection);
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|_| Error::Connection)?;
-        let status = response.status();
-        let (parts, body) = response.into_parts();
-        if !status.is_success() {
-            let error_body = Limited::new(body, ERROR_RESPONSE_LIMIT)
-                .collect()
-                .await
-                .ok()
-                .map(|collected| collected.to_bytes());
-            return Err(classify_http_error(status, error_body.as_deref()));
-        }
-        let body = Limited::new(body, RESPONSE_LIMIT)
-            .collect()
-            .await
-            .map_err(|_| Error::Response)?
-            .to_bytes();
-        Ok((parts.headers, body))
-    })
-    .await
-    .map_err(|_| Error::Timeout)?
+    let (status, headers, body) = exchange_raw(origin, request).await?;
+    if status.is_success() {
+        Ok((headers, body))
+    } else {
+        Err(classify_http_error(status, Some(&body)))
+    }
 }
 
 fn classify_http_error(status: StatusCode, body: Option<&[u8]>) -> Error {
@@ -752,22 +774,31 @@ mod tests {
 
     #[test]
     fn plaintext_transport_stays_on_a_literal_loopback_address() {
-        assert!(loopback_address("127.0.0.1:3000").is_ok());
-        assert!(loopback_address("[::1]:3000").is_ok());
+        assert!(server_origin("127.0.0.1:3000").is_ok());
+        assert!(server_origin("[::1]:3000").is_ok());
         for address in [
             "0.0.0.0:3000",
             "192.168.1.2:3000",
             "localhost:3000",
             "127.0.0.1:0",
         ] {
-            assert_eq!(loopback_address(address), Err(Error::Address));
+            assert_eq!(server_origin(address), Err(Error::Address));
+        }
+        assert!(server_origin("https://notes.example.com").is_ok());
+        for address in [
+            "http://notes.example.com",
+            "https://user:password@notes.example.com",
+            "https://notes.example.com/prefix",
+            "https://notes.example.com/?query",
+        ] {
+            assert_eq!(server_origin(address), Err(Error::Address));
         }
     }
 
     #[test]
     fn document_path_segments_remain_distinct_from_url_syntax() {
-        let address = loopback_address("127.0.0.1:3000").unwrap();
-        let url = document_endpoint(address, "프로젝트/회의 메모 a?b#c%.md").unwrap();
+        let address = server_origin("127.0.0.1:3000").unwrap();
+        let url = document_endpoint(&address, "프로젝트/회의 메모 a?b#c%.md").unwrap();
         assert_eq!(
             url.path(),
             "/api/files/%ED%94%84%EB%A1%9C%EC%A0%9D%ED%8A%B8/%ED%9A%8C%EC%9D%98%20%EB%A9%94%EB%AA%A8%20a%3Fb%23c%25.md"
@@ -775,7 +806,7 @@ mod tests {
         assert!(url.query().is_none());
         assert!(url.fragment().is_none());
         assert_eq!(
-            document_endpoint(address, "../note.md"),
+            document_endpoint(&address, "../note.md"),
             Err(Error::Response)
         );
     }

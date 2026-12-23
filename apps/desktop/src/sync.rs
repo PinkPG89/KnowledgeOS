@@ -1,16 +1,17 @@
-use std::{collections::HashMap, net::SocketAddr};
+use std::collections::HashMap;
 
 use http_body_util::Full;
 use hyper::{Method, StatusCode, body::Bytes, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use url::Url;
 use zeroize::Zeroizing;
 
-use crate::api::{Api, Error, endpoint, exchange_raw, loopback_address, request};
+use crate::api::{Api, Error, endpoint, exchange_raw, request};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SyncConnection {
-    pub remote_address: SocketAddr,
+    pub remote_address: Url,
     pub device_token: Zeroizing<String>,
     pub device_name: String,
 }
@@ -134,11 +135,10 @@ pub(crate) async fn connect_device(
     login_key: &str,
     device_name: &str,
 ) -> Result<SyncConnection, Error> {
-    let socket = loopback_address(remote_address)?;
     let remote_api = Api::login(remote_address, account, login_key).await?;
     let body = serde_json::to_vec(&json!({ "device_name": device_name.trim() }))
         .map_err(|_| Error::Response)?;
-    let url = endpoint(socket, &["sync", "v1", "devices"]);
+    let url = endpoint(remote_api.server_origin(), &["sync", "v1", "devices"]);
     let req = request(Method::POST, &url)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ORIGIN, url.origin().ascii_serialization())
@@ -146,7 +146,7 @@ pub(crate) async fn connect_device(
         .header("x-knowledgeos-account", remote_api.account_id())
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| Error::Response)?;
-    let (status, _, resp_bytes) = exchange_raw(socket, req).await?;
+    let (status, _, resp_bytes) = exchange_raw(remote_api.server_origin(), req).await?;
     let _ = remote_api.logout().await;
     if !status.is_success() {
         return Err(classify_status(status));
@@ -154,7 +154,7 @@ pub(crate) async fn connect_device(
     let reg: RegisterDeviceResponse =
         serde_json::from_slice(&resp_bytes).map_err(|_| Error::Response)?;
     Ok(SyncConnection {
-        remote_address: socket,
+        remote_address: remote_api.server_origin().clone(),
         device_token: Zeroizing::new(reg.device_token),
         device_name: reg.device_name,
     })
@@ -243,7 +243,7 @@ pub(crate) async fn resolve_conflict(
         "accept_server"
     };
     let url = endpoint(
-        local_api.socket_address(),
+        local_api.server_origin(),
         &["sync", "v1", "local", "conflicts", entity_id, "resolve"],
     );
     post_local_json(local_api, &url, &json!({ "resolution": resolution })).await?;
@@ -255,7 +255,7 @@ pub(crate) async fn resolve_conflict(
 }
 
 async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result<(), Error> {
-    let url = endpoint(conn.remote_address, &["sync", "v1", "snapshot"]);
+    let url = endpoint(&conn.remote_address, &["sync", "v1", "snapshot"]);
     let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
     if !status.is_success() {
         return Err(classify_status(status));
@@ -271,7 +271,7 @@ async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result
         }
     }
     let apply_url = endpoint(
-        local_api.socket_address(),
+        local_api.server_origin(),
         &["sync", "v1", "local", "apply-snapshot"],
     );
     post_local_json(
@@ -294,7 +294,7 @@ async fn pull_changes_or_resnapshot(
     conn: &SyncConnection,
     cursor: &LocalCursor,
 ) -> Result<usize, Error> {
-    let mut url = endpoint(conn.remote_address, &["sync", "v1", "changes"]);
+    let mut url = endpoint(&conn.remote_address, &["sync", "v1", "changes"]);
     url.query_pairs_mut()
         .append_pair("cursor", &cursor.last_seq.to_string())
         .append_pair("log_generation", &cursor.log_generation);
@@ -304,7 +304,7 @@ async fn pull_changes_or_resnapshot(
         && val["error"]["code"].as_str() == Some("resnapshot_required")
     {
         let reset_url = endpoint(
-            local_api.socket_address(),
+            local_api.server_origin(),
             &["sync", "v1", "local", "reset-cursor"],
         );
         post_local_json(local_api, &reset_url, &json!({})).await?;
@@ -326,7 +326,7 @@ async fn pull_changes_or_resnapshot(
         }
     }
     let apply_url = endpoint(
-        local_api.socket_address(),
+        local_api.server_origin(),
         &["sync", "v1", "local", "apply-changes"],
     );
     let resp_bytes = post_local_json(
@@ -351,7 +351,7 @@ async fn push_single_outbox_entry(
     conn: &SyncConnection,
     entry: &LocalOutboxEntry,
 ) -> Result<bool, Error> {
-    let url = endpoint(conn.remote_address, &["sync", "v1", "operations"]);
+    let url = endpoint(&conn.remote_address, &["sync", "v1", "operations"]);
     let body = serde_json::to_vec(&json!({
         "operation_id": entry.operation_id,
         "operation": entry.payload,
@@ -361,7 +361,7 @@ async fn push_single_outbox_entry(
     if status.is_success() {
         let receipt: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Response)?;
         let receipt_url = endpoint(
-            local_api.socket_address(),
+            local_api.server_origin(),
             &["sync", "v1", "local", "record-receipt"],
         );
         post_local_json(local_api, &receipt_url, &receipt).await?;
@@ -384,7 +384,7 @@ async fn push_single_outbox_entry(
             None => None,
         };
         let conflict_url = endpoint(
-            local_api.socket_address(),
+            local_api.server_origin(),
             &["sync", "v1", "local", "record-conflict"],
         );
         post_local_json(
@@ -412,7 +412,7 @@ async fn fetch_remote_blob_text(
     entity_id: &str,
     blob_id: &str,
 ) -> Result<String, Error> {
-    let mut url = endpoint(conn.remote_address, &["sync", "v1", "blobs", blob_id]);
+    let mut url = endpoint(&conn.remote_address, &["sync", "v1", "blobs", blob_id]);
     url.query_pairs_mut().append_pair("entity_id", entity_id);
     let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
     if !status.is_success() {
@@ -423,7 +423,7 @@ async fn fetch_remote_blob_text(
 
 async fn get_local_status(local_api: &Api) -> Result<LocalStatusResponse, Error> {
     let url = endpoint(
-        local_api.socket_address(),
+        local_api.server_origin(),
         &["sync", "v1", "local", "status"],
     );
     let req = request(Method::GET, &url)
@@ -431,7 +431,7 @@ async fn get_local_status(local_api: &Api) -> Result<LocalStatusResponse, Error>
         .header("x-knowledgeos-account", local_api.account_id())
         .body(Full::new(Bytes::new()))
         .map_err(|_| Error::Response)?;
-    let (status, _, bytes) = exchange_raw(local_api.socket_address(), req).await?;
+    let (status, _, bytes) = exchange_raw(local_api.server_origin(), req).await?;
     if !status.is_success() {
         return Err(classify_status(status));
     }
@@ -440,7 +440,7 @@ async fn get_local_status(local_api: &Api) -> Result<LocalStatusResponse, Error>
 
 async fn scan_local_outbox(local_api: &Api) -> Result<Vec<LocalOutboxEntry>, Error> {
     let url = endpoint(
-        local_api.socket_address(),
+        local_api.server_origin(),
         &["sync", "v1", "local", "scan-outbox"],
     );
     let bytes = post_local_json(local_api, &url, &json!({})).await?;
@@ -457,7 +457,7 @@ async fn post_local_json(local_api: &Api, url: &url::Url, payload: &Value) -> Re
         .header("x-knowledgeos-account", local_api.account_id())
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| Error::Response)?;
-    let (status, _, bytes) = exchange_raw(local_api.socket_address(), req).await?;
+    let (status, _, bytes) = exchange_raw(local_api.server_origin(), req).await?;
     if !status.is_success() {
         return Err(classify_status(status));
     }
@@ -483,7 +483,7 @@ async fn send_bearer(
     let req = builder
         .body(Full::new(payload))
         .map_err(|_| Error::Response)?;
-    exchange_raw(conn.remote_address, req).await
+    exchange_raw(&conn.remote_address, req).await
 }
 
 fn classify_status(status: StatusCode) -> Error {

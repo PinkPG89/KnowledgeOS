@@ -93,7 +93,7 @@ impl App {
                         LoginTab::Server => {
                             login_field(ui, "서버 주소", &mut self.address, false);
                             login_field(ui, "계정", &mut self.account, false);
-                            let key = login_field(ui, "로그인 키", &mut self.key, true);
+                            let key = login_field(ui, "비밀번호 또는 로그인 키", &mut self.key, true);
                             let enter = key.lost_focus()
                                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
                             let ready =

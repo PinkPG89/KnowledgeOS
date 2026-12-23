@@ -49,7 +49,7 @@ impl Workspace {
                             ui.add(
                                 TextEdit::singleline(&mut self.sync_account).desired_width(90.0),
                             );
-                            ui.label("키:");
+                            ui.label("비밀번호 또는 로그인 키:");
                             ui.add(
                                 TextEdit::singleline(&mut *self.sync_key)
                                     .password(true)
