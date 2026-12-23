@@ -1,7 +1,7 @@
 # Obsidian Vault 전환 가이드
 
 - 상태: Initial Copy Completed · Production Cutover Pending
-- 갱신: 2026-12-19
+- 갱신: 2026-12-23
 - Source: `/data/AppData/obsidian` · Target: `/data/AppData/knowledgeos/vault`
 
 ## 원칙
@@ -47,6 +47,8 @@ KnowledgeOS application source repository에 사용자 문서를 복사하지 �
 
 - 초기 복제 결과: 활성 콘텐츠 43개(`imports/obsidian/`), 기존 휴지통 7개(`_trash/obsidian/`), hidden entry 0개, source·target checksum 일치 확인. source `/data/AppData/obsidian`은 무손실 유지.
 - 2026-12-13 Mac mini(arm64) 합성 Vault 검증: 한글·공백 경로, 동명 노트, YAML, 링크, PNG, PDF, Canvas·Bases·Excalidraw 파일 8개 SHA-256 일치 확인.
+- 2026-12-23 현재 원본 재검증에서 기존 이전본에 빠진 파일 2개를 확인했다. 별도 임시 경로에 다시 복제한 52개 파일은 체크섬이 일치했다. 활성 콘텐츠는 Markdown 44개와 Obsidian Bases(`.base`) 1개다. Markdown 파일명 1개에 Windows 금지 문자 `>`가 있으므로 다음 사본에서 이식 가능한 이름과 참조 링크를 함께 검토한다. `.base` 원본은 파일 사본에 보존되며, KnowledgeOS 동기화 스냅샷의 지원 범위는 Markdown과 지원 첨부 형식이다. Bases 문서의 일상 사용 여부와 전환 방법을 확인한 뒤 운영 Vault를 전환한다.
+- 같은 날 합성 Vault와 SQLite 상태를 백엔드 종료 후 별도 디렉터리에 복구했다. 백엔드를 다시 실행한 뒤 Vault ID, Markdown·PDF의 엔티티 ID·리비전·해시·원본 바이트, reader 계정의 폴더 범위가 보존됨을 동기화 API로 확인했다.
 
 ### Phase 2: Content Review
 
@@ -68,7 +70,7 @@ Mac에서 기존 Vault 사본을 열고 일상적인 노트 작업을 이어갈 
 
 1. Obsidian, Syncthing과 AI writer를 일시 중지한다(SilverBullet은 2026-08-15 퇴역 완료).
 2. source Vault snapshot 생성 → migration script 재실행 및 checksum 검증 → application state archive 생성.
-3. 운영 Compose bind mount를 `/data/AppData/knowledgeos/vault`로 전환한다.
+3. k3s 정식 배포 정의에서 검증한 Vault 저장소와 영속 상태를 연결한다. 운영 계정의 Vaultwarden·ExternalSecret 연결, 모니터링 등록, 중앙 DB와 파일의 일관된 백업 및 격리 복원을 확인한다. 합성 Vault 리허설 절차는 [k3s 가이드](../../deploy/k3s/README.md)를 따른다.
 
 ### Phase 4: Cutover Validation
 
@@ -83,6 +85,6 @@ Mac에서 기존 Vault 사본을 열고 일상적인 노트 작업을 이어갈 
 
 ## Rollback 및 데이터 안전 규칙
 
-- KnowledgeOS write를 중지하고 Compose mount를 `/data/AppData/obsidian`으로 되돌리면 즉시 원복된다.
+- KnowledgeOS writer를 중지하고 전환 이후 작성 및 미동기화 작업을 먼저 보존한다. 원본 Vault와 기존 writer의 복귀를 확인한 뒤 Obsidian 및 관련 동기화를 재개한다.
 - migration script는 source를 수정하거나 target 파일을 삭제하지 않는다(copy → checksum → cutover).
 - archive에 인증 파일이 포함될 수 있으므로 권한을 `0700/0600`으로 제한한다.

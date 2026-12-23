@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: knowledgeos-config
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: knowledgeos
+data:
+  # NPM HTTPS 도메인 Origin (내부 port-forward 전용으로 돌릴 때는 http://127.0.0.1:8080 사용)
+  KNOWLEDGEOS_TRUSTED_ORIGIN: "https://kos.laevateinn.duckdns.org"
+  KNOWLEDGEOS_LOG: "knowledgeos_backend=info"
+  KNOWLEDGEOS_MAX_MARKDOWN_BYTES: "5242880"
+  KNOWLEDGEOS_MAX_ATTACHMENT_BYTES: "26214400"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: knowledgeos-frontend-nginx
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: knowledgeos
+    app.kubernetes.io/component: frontend
+data:
+  default.conf: |
+    server {
+        listen 8080;
+        server_name _;
+
+        root /usr/share/nginx/html;
+        index index.html;
+
+        resolver 10.43.0.10 valid=30s ipv6=off;
+        set $backend_upstream http://knowledgeos-backend.apps.svc.cluster.local:3000;
+
+        location = /healthz {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok\n";
+        }
+
+        location /api/ {
+            proxy_pass $backend_upstream;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_read_timeout 60s;
+            client_max_body_size 32m;
+        }
+
+        location = /mcp {
+            proxy_pass $backend_upstream;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_buffering off;
+            proxy_read_timeout 300s;
+            client_max_body_size 32m;
+        }
+
+        location ~* \.(?:css|js|ico|png|svg)$ {
+            try_files $uri =404;
+            expires 7d;
+            add_header Cache-Control "public, immutable";
+        }
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }

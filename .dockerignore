@@ -4,6 +4,9 @@
 .rustup-home
 .venv
 backend/target
+apps/desktop/target
+apps/galaxy/app/build
+.knowledgeos
 frontend/node_modules
 frontend/dist
 knowledge

@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: knowledgeos-rehearsal-vault
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: knowledgeos
+    app.kubernetes.io/component: vault
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: knowledgeos-rehearsal-state
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: knowledgeos
+    app.kubernetes.io/component: state
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi

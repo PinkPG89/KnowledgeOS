@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG RUST_VERSION=1.85
+ARG RUST_VERSION=1.97
 
 FROM rust:${RUST_VERSION}-bookworm AS builder
 

@@ -1,0 +1,156 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: knowledgeos-backend
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: knowledgeos
+    app.kubernetes.io/component: backend
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: knowledgeos
+    app.kubernetes.io/component: backend
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: knowledgeos-backend
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: knowledgeos
+    app.kubernetes.io/component: backend
+spec:
+  # Vault 파일과 SQLite 상태(/data/state)는 단일 writer만 허용한다.
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: knowledgeos
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: knowledgeos
+        app.kubernetes.io/component: backend
+        # 리허설 단계에서는 PinkPG 운영 모니터 알림에서 제외한다.
+        # 운영 전환 승인 후 이 라벨을 제거한다.
+        monitoring.pinkpg.hs/exclude: "true"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: pinkpg.hs
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: seed-rehearsal-vault
+          image: localhost/pinkpg/knowledgeos-backend:0.1.0-k3s
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              if [ -z "$(ls -A /data/knowledge 2>/dev/null || true)" ]; then
+                mkdir -p /data/knowledge/team/notes /data/knowledge/team/private
+                printf '# 공유 문서\nKnowledgeOS k3s 리허설 합성 Vault입니다.\n' > /data/knowledge/team/notes/welcome.md
+                printf '# 비공개 문서\n권한 경계 검증용 비공개 노트입니다.\n' > /data/knowledge/team/private/secret-note.md
+              fi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: vault
+              mountPath: /data/knowledge
+      containers:
+        - name: backend
+          image: localhost/pinkpg/knowledgeos-backend:0.1.0-k3s
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: knowledgeos-config
+          env:
+            - name: KNOWLEDGEOS_BIND_ADDRESS
+              value: "0.0.0.0:3000"
+            - name: KNOWLEDGEOS_KNOWLEDGE_ROOT
+              value: "/data/knowledge"
+            - name: KNOWLEDGEOS_STATE_ROOT
+              value: "/data/state"
+            - name: KNOWLEDGEOS_WEB_ACCOUNTS_FILE
+              value: "/etc/knowledgeos/accounts/accounts.json"
+            - name: TZ
+              value: "Asia/Seoul"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts:
+            - name: vault
+              mountPath: /data/knowledge
+            - name: state
+              mountPath: /data/state
+            - name: accounts
+              mountPath: /etc/knowledgeos/accounts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: vault
+          persistentVolumeClaim:
+            claimName: knowledgeos-rehearsal-vault
+        - name: state
+          persistentVolumeClaim:
+            claimName: knowledgeos-rehearsal-state
+        - name: accounts
+          secret:
+            secretName: knowledgeos-web-accounts
+            defaultMode: 0400
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
