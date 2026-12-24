@@ -1,0 +1,723 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "KnowledgeOS 전체 시스템 아키텍처",
+    "locale": "ko",
+    "output": ".archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/PinkPG89/KnowledgeOS",
+      "revision": "4b17daea31c3945aa27f591487ebbd753042df95"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "web_pwa",
+      "type": "frontend",
+      "icon": "globe",
+      "label": "React Web PWA",
+      "sublabel": "IndexedDB 캐시 · 쿠키+기기ID",
+      "detail": "React Router SPA로 문서를 편집하고 IndexedDB에 오프라인 캐시와 outbox를 격리 보관합니다. 장기 deviceToken을 저장하지 않고 HttpOnly 쿠키와 X-KnowledgeOS-Device-Id로 동기화합니다. 운영 관리자는 계정·초대·토큰을 관리할 수 있습니다.",
+      "sources": [
+        {
+          "path": "frontend/src/services/offlineSyncStore.ts",
+          "line": 180,
+          "end_line": 195
+        },
+        {
+          "path": "frontend/src/services/syncHttpClient.ts",
+          "line": 100,
+          "end_line": 145
+        },
+        {
+          "path": "frontend/src/react/workspace/Workspace.tsx",
+          "line": 116,
+          "end_line": 156
+        }
+      ]
+    },
+    {
+      "id": "desktop_app",
+      "type": "frontend",
+      "label": "Desktop 앱",
+      "sublabel": "egui/Rust · 로컬/원격 이중 모드",
+      "detail": "egui 기반 네이티브 데스크톱 앱으로 원격 HTTPS 서버 또는 내장 로컬 백엔드 코어를 통해 Markdown과 양방향 동기화를 처리합니다.",
+      "sources": [
+        {
+          "path": "apps/desktop/src/main.rs",
+          "line": 18,
+          "end_line": 53
+        },
+        {
+          "path": "apps/desktop/src/api.rs",
+          "line": 275,
+          "end_line": 336
+        },
+        {
+          "path": "apps/desktop/src/sync.rs",
+          "line": 12,
+          "end_line": 41
+        }
+      ]
+    },
+    {
+      "id": "local_core",
+      "type": "backend",
+      "icon": "server",
+      "label": "내장 Local Core",
+      "sublabel": "127.0.0.1:0 · /sync/v1/local/*",
+      "detail": "Desktop 앱이 자식 프로세스로 기동하는 루프백 전용 코어입니다. CSPRNG 임시 키, writer.lock, stdin EOF 정상 종료와 로컬 동기화 제어 API를 담당합니다.",
+      "sources": [
+        {
+          "path": "apps/desktop/src/local_core.rs",
+          "line": 102,
+          "end_line": 160
+        },
+        {
+          "path": "backend/src/config.rs",
+          "line": 94,
+          "end_line": 115
+        },
+        {
+          "path": "backend/src/api/sync_local.rs",
+          "line": 46,
+          "end_line": 80
+        }
+      ]
+    },
+    {
+      "id": "galaxy_app",
+      "type": "frontend",
+      "icon": "mobile",
+      "label": "Galaxy Tab 앱",
+      "sublabel": "S-Pen · Keystore AES-GCM",
+      "detail": "S-Pen 필기와 다중 노트를 로컬 Vault에 저장하며 기기 토큰을 AndroidKeyStore AES-256-GCM으로 암호화해 /api/sync/v1 양방향 동기화와 멱등 Ink 게시를 수행합니다.",
+      "sources": [
+        {
+          "path": "apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/storage/DeviceTokenCipher.kt",
+          "line": 1,
+          "end_line": 65
+        },
+        {
+          "path": "apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/storage/VaultPersistenceCodec.kt",
+          "line": 165,
+          "end_line": 212
+        },
+        {
+          "path": "apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/sync/PortableVaultSyncEngine.kt",
+          "line": 36,
+          "end_line": 85
+        }
+      ]
+    },
+    {
+      "id": "ai_client",
+      "type": "external",
+      "icon": "ai",
+      "label": "AI / MCP 클라이언트",
+      "sublabel": "원격 HTTP · 로컬 stdio",
+      "detail": "외부 에이전트는 Bearer 토큰으로 /mcp에 접속하거나 로컬에서 --mcp-stdio 서브커맨드로 NDJSON JSON-RPC 2.0 통신을 수행합니다.",
+      "sources": [
+        {
+          "path": "backend/src/mcp/http.rs",
+          "line": 133,
+          "end_line": 165
+        },
+        {
+          "path": "backend/src/mcp/stdio.rs",
+          "line": 17,
+          "end_line": 70
+        }
+      ]
+    },
+    {
+      "id": "nginx_edge",
+      "type": "cloud",
+      "icon": "gateway",
+      "label": "Nginx 게이트웨이",
+      "sublabel": "Rate Limit · sw.js no-cache",
+      "detail": "상위 TLS 프록시의 X-Forwarded-Proto를 보존하고 /api/web/session·/mcp에 IP Rate Limit을 적용하며, sw.js는 no-cache, /assets/만 immutable로 서빙합니다.",
+      "sources": [
+        {
+          "path": "docker/nginx.conf",
+          "line": 1,
+          "end_line": 82
+        },
+        {
+          "path": "deploy/k3s/configmap.yaml",
+          "line": 20,
+          "end_line": 95
+        }
+      ]
+    },
+    {
+      "id": "axum_api",
+      "type": "backend",
+      "icon": "server",
+      "label": "Axum API & Sync",
+      "sublabel": "REST · /sync/v1 · 로컬 API 차단",
+      "tag": "core",
+      "emphasis": true,
+      "detail": "호스팅 모드에서는 /api/sync/v1/local/*를 미마운트하고, stat 캐시 기반 차분 스캔·증분 FTS5 갱신·로그 보존 정리(resnapshot 연동)를 제공합니다.",
+      "sources": [
+        {
+          "path": "backend/src/lib.rs",
+          "line": 46,
+          "end_line": 57
+        },
+        {
+          "path": "backend/src/api/sync.rs",
+          "line": 29,
+          "end_line": 50
+        },
+        {
+          "path": "backend/src/infrastructure/sync_store/server.rs",
+          "line": 72,
+          "end_line": 130
+        }
+      ]
+    },
+    {
+      "id": "auth_guard",
+      "type": "security",
+      "icon": "lock",
+      "label": "인증 · 권한 가드",
+      "sublabel": "세션 · 운영 관리자 · Scope",
+      "detail": "호스팅 세션에서 역할과 scope_root를 조회합니다. 관리 API는 ops_admin 역할을 확인하고 쓰기 요청에 Origin 검사를 적용합니다.",
+      "sources": [
+        {
+          "path": "backend/src/api/web_session.rs",
+          "line": 31,
+          "end_line": 54
+        },
+        {
+          "path": "backend/src/api/admin.rs",
+          "line": 25,
+          "end_line": 60
+        },
+        {
+          "path": "backend/src/api/sync.rs",
+          "line": 60,
+          "end_line": 122
+        }
+      ]
+    },
+    {
+      "id": "mcp_server",
+      "type": "backend",
+      "icon": "tool",
+      "label": "내장 MCP 서버",
+      "sublabel": "/mcp Bearer · 감사 로그 · stdio",
+      "detail": "Axum 라우터에 통합된 /mcp 엔드포인트와 CLI mcp-stdio 모드를 제공하며 계정의 최신 권한에 따라 도구를 제한하고 구조화 감사 로그를 남깁니다.",
+      "sources": [
+        {
+          "path": "backend/src/mcp/http.rs",
+          "line": 53,
+          "end_line": 70
+        },
+        {
+          "path": "backend/src/mcp/handler.rs",
+          "line": 115,
+          "end_line": 154
+        },
+        {
+          "path": "backend/src/mcp/tools.rs",
+          "line": 30,
+          "end_line": 55
+        }
+      ]
+    },
+    {
+      "id": "vault_engine",
+      "type": "backend",
+      "icon": "edit",
+      "label": "Vault · Object 엔진",
+      "sublabel": "Markdown · 증분 FTS5 · 불변 Object",
+      "detail": "심볼릭 링크와 NTFS reparse point를 차단한 VaultRoot에서 원본 Markdown을 원자적으로 기록하고 FTS5 색인을 증분·best-effort 갱신합니다.",
+      "sources": [
+        {
+          "path": "backend/src/application/indexed_markdown_writer.rs",
+          "line": 14,
+          "end_line": 60
+        },
+        {
+          "path": "backend/src/infrastructure/vault.rs",
+          "line": 18,
+          "end_line": 69
+        },
+        {
+          "path": "backend/src/infrastructure/object_store.rs",
+          "line": 21,
+          "end_line": 64
+        }
+      ]
+    },
+    {
+      "id": "vault_pvc",
+      "type": "database",
+      "icon": "doc",
+      "label": "Vault 파일시스템",
+      "sublabel": "원본 .md · 첨부 (/data/knowledge)",
+      "tag": "SoT",
+      "detail": "local-path ReadWriteOnce PVC에 마운트된 단일 진실 공급원으로, 모든 원본 Markdown과 첨부 파일이 일반 파일로 저장됩니다.",
+      "sources": [
+        {
+          "path": "deploy/k3s/pvc.yaml",
+          "line": 1,
+          "end_line": 15
+        },
+        {
+          "path": "deploy/k3s/backend.yaml",
+          "line": 143,
+          "end_line": 150
+        }
+      ]
+    },
+    {
+      "id": "state_sqlite",
+      "type": "database",
+      "icon": "database",
+      "label": "SQLite 상태 · 색인",
+      "sublabel": "WAL · busy_timeout · Sync · FTS5",
+      "detail": "상태 PVC(/data/state)에 index.sqlite, object-catalog.sqlite, sync-state.sqlite, key-metadata.sqlite를 WAL 모드와 busy_timeout으로 분리 보관합니다.",
+      "sources": [
+        {
+          "path": "backend/src/infrastructure/sync_store/schema.rs",
+          "line": 1,
+          "end_line": 25
+        },
+        {
+          "path": "backend/src/infrastructure/object_sqlite.rs",
+          "line": 16,
+          "end_line": 30
+        },
+        {
+          "path": "deploy/k3s/pvc.yaml",
+          "line": 16,
+          "end_line": 29
+        }
+      ]
+    },
+    {
+      "id": "pg_db",
+      "type": "database",
+      "icon": "key",
+      "label": "PostgreSQL (TLS 필수)",
+      "sublabel": "SslMode::Require · 계정 · Object PG",
+      "detail": "PostgreSQL에 호스팅 계정, 웹 세션, 초대 및 API 토큰 정보를 저장합니다. Object 카탈로그도 선택적으로 PostgreSQL에 연결합니다.",
+      "sources": [
+        {
+          "path": "backend/src/infrastructure/pg_tls.rs",
+          "line": 1,
+          "end_line": 78
+        },
+        {
+          "path": "backend/src/infrastructure/web_account_pg.rs",
+          "line": 14,
+          "end_line": 65
+        },
+        {
+          "path": "backend/src/infrastructure/object_pg.rs",
+          "line": 68,
+          "end_line": 98
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "k3s 클러스터 (apps 네임스페이스)",
+      "wraps": [
+        "nginx_edge",
+        "axum_api",
+        "auth_guard",
+        "mcp_server",
+        "vault_engine",
+        "vault_pvc",
+        "state_sqlite"
+      ]
+    },
+    {
+      "kind": "security-group",
+      "label": "Rust Backend Pod (단일 Writer · Recreate)",
+      "wraps": [
+        "axum_api",
+        "auth_guard",
+        "mcp_server",
+        "vault_engine"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "pwa_to_edge",
+      "from": "web_pwa",
+      "to": "nginx_edge",
+      "label": "HTTPS 쿠키 + 기기ID",
+      "variant": "emphasis",
+      "detail": "동일 Origin에서 SPA 자산을 로드하고 HttpOnly 세션 쿠키와 X-KnowledgeOS-Device-Id 헤더로 파일 CRUD 및 /api/sync/v1 동기화를 호출합니다.",
+      "citations": [
+        {
+          "path": "frontend/src/services/syncHttpClient.ts",
+          "line": 100,
+          "end_line": 145
+        },
+        {
+          "path": "frontend/src/services/syncClient.ts",
+          "line": 155,
+          "end_line": 225
+        }
+      ]
+    },
+    {
+      "id": "desktop_to_local",
+      "from": "desktop_app",
+      "to": "local_core",
+      "label": "127.0.0.1:0 임시 키",
+      "variant": "dashed",
+      "detail": "독립 실행·오프라인 동기화 모드에서 내장 로컬 코어를 루프백 포트로 구동해 /api/sync/v1/local/*와 로컬 Vault를 제어합니다.",
+      "citations": [
+        {
+          "path": "apps/desktop/src/local_core.rs",
+          "line": 125,
+          "end_line": 165
+        }
+      ]
+    },
+    {
+      "id": "desktop_to_edge",
+      "from": "desktop_app",
+      "to": "nginx_edge",
+      "label": "HTTPS API · /sync",
+      "variant": "emphasis",
+      "detail": "원격 연결 및 동기화 시 HTTPS origin으로 로그인해 세션 쿠키와 기기 Bearer 토큰으로 중앙 서버와 변경을 교환합니다.",
+      "citations": [
+        {
+          "path": "apps/desktop/src/api.rs",
+          "line": 292,
+          "end_line": 335
+        },
+        {
+          "path": "apps/desktop/src/sync.rs",
+          "line": 12,
+          "end_line": 41
+        }
+      ]
+    },
+    {
+      "id": "galaxy_to_edge",
+      "from": "galaxy_app",
+      "to": "nginx_edge",
+      "label": "HTTPS Bearer · Ink",
+      "variant": "emphasis",
+      "detail": "릴리즈 빌드에서 평문 HTTP를 차단하고 Keystore로 복호화한 기기 토큰으로 /api/sync/v1 양방향 동기화 및 /api/objects/ink 게시를 수행합니다.",
+      "citations": [
+        {
+          "path": "apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/storage/DeviceTokenCipher.kt",
+          "line": 20,
+          "end_line": 65
+        },
+        {
+          "path": "apps/galaxy/app/src/main/kotlin/dev/pinkpg/knowledgeos/galaxy/sync/PortableVaultSyncEngine.kt",
+          "line": 49,
+          "end_line": 74
+        }
+      ]
+    },
+    {
+      "id": "ai_to_edge",
+      "from": "ai_client",
+      "to": "nginx_edge",
+      "label": "POST /mcp (Bearer)",
+      "variant": "security",
+      "detail": "Authorization Bearer 자격 증명으로 Rate Limit이 적용된 Streamable HTTP MCP 엔드포인트에 요청합니다.",
+      "citations": [
+        {
+          "path": "backend/src/mcp/http.rs",
+          "line": 53,
+          "end_line": 70
+        },
+        {
+          "path": "docker/nginx.conf",
+          "line": 48,
+          "end_line": 59
+        }
+      ]
+    },
+    {
+      "id": "ai_to_stdio",
+      "from": "ai_client",
+      "to": "mcp_server",
+      "label": "로컬 stdio NDJSON",
+      "variant": "dashed",
+      "detail": "HTTP 서버 없이 mcp-stdio 실행 시 stdin/stdout 줄 단위 JSON-RPC 2.0으로 로컬 Vault에 직접 접근합니다.",
+      "citations": [
+        {
+          "path": "backend/src/main.rs",
+          "line": 82,
+          "end_line": 87
+        },
+        {
+          "path": "backend/src/mcp/stdio.rs",
+          "line": 17,
+          "end_line": 69
+        }
+      ]
+    },
+    {
+      "id": "edge_to_api",
+      "from": "nginx_edge",
+      "to": "axum_api",
+      "label": "/api/ 프록시 · Rate Limit",
+      "variant": "emphasis",
+      "detail": "Nginx가 X-Forwarded-Proto를 보존해 /api/ 트래픽을 백엔드 포트 3000으로 전달하며 /api/web/session에 IP당 요청 제한을 적용합니다.",
+      "citations": [
+        {
+          "path": "docker/nginx.conf",
+          "line": 24,
+          "end_line": 46
+        },
+        {
+          "path": "deploy/k3s/configmap.yaml",
+          "line": 45,
+          "end_line": 75
+        }
+      ]
+    },
+    {
+      "id": "edge_to_mcp",
+      "from": "nginx_edge",
+      "to": "mcp_server",
+      "label": "/mcp 무버퍼 프록시",
+      "variant": "security",
+      "detail": "proxy_buffering off와 300초 타임아웃, IP Rate Limit으로 Streamable HTTP MCP 요청을 백엔드에 전달합니다.",
+      "citations": [
+        {
+          "path": "docker/nginx.conf",
+          "line": 48,
+          "end_line": 59
+        },
+        {
+          "path": "backend/src/lib.rs",
+          "line": 50,
+          "end_line": 57
+        }
+      ]
+    },
+    {
+      "id": "api_to_auth",
+      "from": "axum_api",
+      "to": "auth_guard",
+      "label": "세션 · 기기ID · Origin",
+      "variant": "security",
+      "detail": "웹 세션과 동기화 기기 자격 증명을 검사합니다. 관리 API는 세션 인증 후 운영 관리자 권한을 확인합니다.",
+      "citations": [
+        {
+          "path": "backend/src/api/admin.rs",
+          "line": 25,
+          "end_line": 40
+        },
+        {
+          "path": "backend/src/api/sync.rs",
+          "line": 60,
+          "end_line": 122
+        }
+      ]
+    },
+    {
+      "id": "auth_reject_api",
+      "from": "auth_guard",
+      "to": "axum_api",
+      "label": "불일치 · 스코프 밖 → 401/403",
+      "variant": "dashed",
+      "detail": "미인증, 폐기된 기기, scope_root 이탈, 호스팅 모드 로컬 API 접근 시 요청을 fail-closed 차단합니다.",
+      "citations": [
+        {
+          "path": "backend/src/api/sync_local.rs",
+          "line": 46,
+          "end_line": 80
+        },
+        {
+          "path": "backend/src/api/web_session.rs",
+          "line": 100,
+          "end_line": 125
+        }
+      ]
+    },
+    {
+      "id": "mcp_to_auth",
+      "from": "mcp_server",
+      "to": "auth_guard",
+      "label": "실시간 Bearer 검증",
+      "variant": "security",
+      "detail": "호스팅 모드에서 범위가 지정된 API 토큰을 먼저 확인하고 계정 ID가 있으면 정적 토큰 검증 경로도 사용합니다.",
+      "citations": [
+        {
+          "path": "backend/src/mcp/http.rs",
+          "line": 130,
+          "end_line": 165
+        },
+        {
+          "path": "backend/src/state.rs",
+          "line": 149,
+          "end_line": 172
+        }
+      ]
+    },
+    {
+      "id": "auth_to_pg",
+      "from": "auth_guard",
+      "to": "pg_db",
+      "label": "세션 · 계정 조회",
+      "variant": "security",
+      "detail": "호스팅 세션 검증 시 PostgreSQL에서 세션과 계정을 함께 조회합니다. 폐기·만료된 세션과 비활성 계정을 거부합니다.",
+      "citations": [
+        {
+          "path": "backend/src/infrastructure/web_account_pg.rs",
+          "line": 402,
+          "end_line": 427
+        },
+        {
+          "path": "backend/src/main.rs",
+          "line": 108,
+          "end_line": 118
+        }
+      ]
+    },
+    {
+      "id": "api_to_vault",
+      "from": "axum_api",
+      "to": "vault_engine",
+      "label": "문서 · 차분 Sync · 증분 FTS5",
+      "variant": "emphasis",
+      "detail": "인가된 요청을 Vault 읽기/쓰기, racy-safe stat 캐시 기반 Sync, 증분 FTS5 색인 및 Knowledge Object 저장으로 전달합니다.",
+      "citations": [
+        {
+          "path": "backend/src/api/sync.rs",
+          "line": 310,
+          "end_line": 370
+        },
+        {
+          "path": "backend/src/infrastructure/sync_store/server_db.rs",
+          "line": 125,
+          "end_line": 205
+        }
+      ]
+    },
+    {
+      "id": "mcp_to_vault",
+      "from": "mcp_server",
+      "to": "vault_engine",
+      "label": "허용 범위 Tool + 감사 로그",
+      "detail": "계정의 reader/editor 권한과 scope_root 안에서 검색·편집 도구를 실행하고 knowledgeos_audit 타깃으로 호출 이력을 기록합니다.",
+      "citations": [
+        {
+          "path": "backend/src/mcp/handler.rs",
+          "line": 120,
+          "end_line": 154
+        },
+        {
+          "path": "backend/src/mcp/tools.rs",
+          "line": 30,
+          "end_line": 55
+        }
+      ]
+    },
+    {
+      "id": "vault_to_pvc",
+      "from": "vault_engine",
+      "to": "vault_pvc",
+      "label": "원본 .md 원자적 쓰기",
+      "variant": "emphasis",
+      "detail": "정규화된 VaultRoot 아래에서 심볼릭 링크를 차단하고 원본 Markdown과 첨부 파일을 원자적으로 읽고 씁니다.",
+      "citations": [
+        {
+          "path": "backend/src/infrastructure/vault.rs",
+          "line": 18,
+          "end_line": 69
+        },
+        {
+          "path": "backend/src/application/indexed_markdown_writer.rs",
+          "line": 30,
+          "end_line": 54
+        }
+      ]
+    },
+    {
+      "id": "vault_to_sqlite",
+      "from": "vault_engine",
+      "to": "state_sqlite",
+      "label": "FTS5 · Sync · Object (WAL)",
+      "variant": "emphasis",
+      "detail": "index.sqlite, object-catalog.sqlite, sync-state.sqlite를 WAL 및 busy_timeout(5s)으로 기록하고 보존 상한 정리 시 오래된 커서에 재스냅샷을 유도합니다.",
+      "citations": [
+        {
+          "path": "backend/src/infrastructure/sync_store/schema.rs",
+          "line": 1,
+          "end_line": 25
+        },
+        {
+          "path": "backend/src/infrastructure/sync_store/server.rs",
+          "line": 400,
+          "end_line": 430
+        },
+        {
+          "path": "backend/src/infrastructure/sync_store/server.rs",
+          "line": 510,
+          "end_line": 575
+        }
+      ]
+    },
+    {
+      "id": "vault_to_pg",
+      "from": "vault_engine",
+      "to": "pg_db",
+      "label": "선택적 Object PG (TLS)",
+      "variant": "dashed",
+      "detail": "KNOWLEDGEOS_POSTGRES_URL 설정 시 PgObjectStorage가 SslMode::Require TLS로 Object 카탈로그를 기록합니다.",
+      "citations": [
+        {
+          "path": "backend/src/infrastructure/pg_tls.rs",
+          "line": 44,
+          "end_line": 78
+        },
+        {
+          "path": "backend/src/infrastructure/object_pg.rs",
+          "line": 68,
+          "end_line": 98
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "원본 우선 & 차분 동기화",
+      "items": [
+        "Vault 파일시스템(.md · 첨부)이 단일 진실 공급원이며, racy-safe stat 캐시와 증분 FTS5 갱신으로 대규모 Vault 풀 스캔을 제거했습니다.",
+        "sync_changes·sync_receipts 정리 시 삭제된 구간 이전 커서에는 409 resnapshot_required를 반환해 무손실 복구를 보장합니다."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "이중 격리 & 무중단 권한 경계",
+      "items": [
+        "/api/sync/v1/local/*는 루프백 Local Core 전용으로 격리하고 스코프 검증을 이중 적용했으며, PostgreSQL(계정·Object)은 공통 SslMode::Require TLS를 강제합니다.",
+        "호스팅 웹 세션은 요청마다 활성 계정을 확인하고, Web PWA는 IndexedDB에 기기 토큰을 저장하지 않으며 Galaxy는 AndroidKeyStore AES-GCM으로 암호화합니다."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "엣지 하드닝 & 단일 Writer",
+      "items": [
+        "Nginx는 sw.js·index.html을 no-cache로 분리하고 /assets/만 immutable 캐시하며 로그인·MCP Rate Limit과 X-Forwarded-Proto 보존을 적용합니다.",
+        "k3s 백엔드는 replicas: 1 · Recreate · readOnlyRootFilesystem으로 단일 Writer를 유지하고 SQLite WAL + busy_timeout으로 일관성을 지킵니다."
+      ]
+    }
+  ]
+}
