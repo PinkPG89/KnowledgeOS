@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "skipped",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/candidate.json",
+    "sha256": "59930dd83e0080e1b6791263d13bbc831391290cedfd609e6630221388ac4327",
+    "bytes": 22707
+  },
+  "artifact": {
+    "path": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+    "sha256": "31d8f220cde8b9432ab44b0a00e3b44c3b927e8d2965546f5bc31355b2f3a8b5",
+    "bytes": 1301029
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "skipped"
+  },
+  "failedStage": "browser-check",
+  "diagnostics": [
+    {
+      "code": "viewer/chrome-unavailable",
+      "severity": "warning",
+      "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+      "subject": {
+        "artifact": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html"
+      },
+      "evidence": {
+        "executable": null
+      },
+      "supportedFixes": [
+        "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.finalize.json",
+    "summaryReceipt": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.finalize-summary.json",
+    "browserCheckReceipt": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.4.0",
+    "availableVersion": "3.4.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-24T13:54:38.966Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2892,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  }
+}

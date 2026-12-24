@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "24e92b98-ce79-4147-adbb-535105908c35",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/candidate.json",
+  "output": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+  "specification": {
+    "sha256": "59930dd83e0080e1b6791263d13bbc831391290cedfd609e6630221388ac4327",
+    "bytes": 22707
+  },
+  "artifact": {
+    "sha256": "31d8f220cde8b9432ab44b0a00e3b44c3b927e8d2965546f5bc31355b2f3a8b5",
+    "bytes": 1301029
+  }
+}

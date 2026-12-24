@@ -1,0 +1,520 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "skipped",
+  "type": "architecture",
+  "quality": "showcase",
+  "startedAt": "2026-12-24T13:58:00.080Z",
+  "specification": {
+    "path": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/candidate.json",
+    "sha256": "59930dd83e0080e1b6791263d13bbc831391290cedfd609e6630221388ac4327",
+    "bytes": 22707
+  },
+  "artifact": {
+    "path": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+    "sha256": "31d8f220cde8b9432ab44b0a00e3b44c3b927e8d2965546f5bc31355b2f3a8b5",
+    "bytes": 1301029
+  },
+  "stages": {
+    "validate": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": null,
+      "execution": "embedded-in-deliver",
+      "command": [
+        "/usr/bin/node",
+        "/data/Ai-Workspace/KnowledgeOS/.agents/skills/archify/bin/archify.mjs",
+        "deliver",
+        "architecture",
+        "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/candidate.json",
+        "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/data/Ai-Workspace/KnowledgeOS",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": true,
+        "command": "validate",
+        "specification": {
+          "sha256": "59930dd83e0080e1b6791263d13bbc831391290cedfd609e6630221388ac4327",
+          "bytes": 22707
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        }
+      }
+    },
+    "deliver": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 2624,
+      "command": [
+        "/usr/bin/node",
+        "/data/Ai-Workspace/KnowledgeOS/.agents/skills/archify/bin/archify.mjs",
+        "deliver",
+        "architecture",
+        "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/candidate.json",
+        "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/data/Ai-Workspace/KnowledgeOS",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "receiptId": "24e92b98-ce79-4147-adbb-535105908c35",
+        "ok": true,
+        "command": "deliver",
+        "type": "architecture",
+        "input": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/candidate.json",
+        "output": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+        "specification": {
+          "sha256": "59930dd83e0080e1b6791263d13bbc831391290cedfd609e6630221388ac4327",
+          "bytes": 22707
+        },
+        "artifact": {
+          "sha256": "31d8f220cde8b9432ab44b0a00e3b44c3b927e8d2965546f5bc31355b2f3a8b5",
+          "bytes": 1301029
+        },
+        "validation": {
+          "checksPassed": 9,
+          "checkCount": 9,
+          "compositionProfile": "showcase",
+          "compositionStatus": "pass",
+          "errors": 0,
+          "warnings": 0
+        },
+        "evidence": {
+          "verified": true,
+          "repository": "https://github.com/PinkPG89/KnowledgeOS",
+          "revision": "4b17daea31c3945aa27f591487ebbd753042df95",
+          "references": 70
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      }
+    },
+    "check": {
+      "status": "pass",
+      "exitCode": 0,
+      "durationMs": 170,
+      "command": [
+        "/usr/bin/node",
+        "/data/Ai-Workspace/KnowledgeOS/.agents/skills/archify/bin/archify.mjs",
+        "check",
+        "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+        "--require-provenance"
+      ],
+      "receipt": {
+        "ok": true,
+        "file": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+        "artifact": {
+          "sha256": "31d8f220cde8b9432ab44b0a00e3b44c3b927e8d2965546f5bc31355b2f3a8b5",
+          "bytes": 1301029
+        },
+        "checks": [
+          {
+            "name": "single_svg",
+            "ok": true,
+            "details": [
+              "found 1 <svg> block(s)"
+            ]
+          },
+          {
+            "name": "finite_svg",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "orthogonal_arrows",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "label_route_clearance",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "relationship_crossings",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "relationship_corridors",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "container_border_runs",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "route_rhythm",
+            "ok": true,
+            "details": []
+          },
+          {
+            "name": "legend_clearance",
+            "ok": true,
+            "details": []
+          }
+        ],
+        "composition": {
+          "schemaVersion": 1,
+          "profile": "showcase",
+          "status": "pass",
+          "summary": {
+            "errors": 0,
+            "warnings": 0
+          },
+          "metrics": {
+            "properCrossings": 0,
+            "resolvedCrossovers": 4,
+            "ambiguousCorridors": 0,
+            "arrowheadCollisions": 0,
+            "containerBorderRuns": 0,
+            "labelRouteClearanceIssues": 0,
+            "labelCanvasOverflowIssues": 0,
+            "minLabelRouteClearance": 9,
+            "desktopReadabilityIssues": 0,
+            "viewportHeightIssues": 0,
+            "minProjectedNodeTextPx": 10,
+            "maxBends": 4,
+            "routesOverSuggestedBends": 2,
+            "maxStretch": 1.545,
+            "routesOverSuggestedStretch": 1,
+            "minSegmentPx": 20,
+            "minInteriorSegmentPx": 36,
+            "shortSegmentCount": 0,
+            "shortEndpointSegmentCount": 0,
+            "shortInteriorSegmentCount": 0,
+            "microSegmentCount": 0
+          },
+          "suggestedLimits": {
+            "bendsPerRelationship": 2,
+            "stretch": 1.35,
+            "segmentPx": 16,
+            "microSegmentPx": 8
+          },
+          "routeReview": {
+            "crossings": [
+              {
+                "left": {
+                  "id": "galaxy_to_edge",
+                  "from": "galaxy_app",
+                  "to": "nginx_edge",
+                  "label": "HTTPS Bearer · Ink",
+                  "collectionIndex": 3,
+                  "artifactIndex": 4
+                },
+                "right": {
+                  "id": "vault_to_sqlite",
+                  "from": "vault_engine",
+                  "to": "state_sqlite",
+                  "label": "FTS5 · Sync · Object (WAL)",
+                  "collectionIndex": 15,
+                  "artifactIndex": 16
+                },
+                "point": [
+                  1030,
+                  603
+                ]
+              },
+              {
+                "left": {
+                  "id": "edge_to_api",
+                  "from": "nginx_edge",
+                  "to": "axum_api",
+                  "label": "/api/ 프록시 · Rate Limit",
+                  "collectionIndex": 6,
+                  "artifactIndex": 7
+                },
+                "right": {
+                  "id": "mcp_to_auth",
+                  "from": "mcp_server",
+                  "to": "auth_guard",
+                  "label": "실시간 Bearer 검증",
+                  "collectionIndex": 10,
+                  "artifactIndex": 11
+                },
+                "point": [
+                  604,
+                  232
+                ]
+              },
+              {
+                "left": {
+                  "id": "edge_to_api",
+                  "from": "nginx_edge",
+                  "to": "axum_api",
+                  "label": "/api/ 프록시 · Rate Limit",
+                  "collectionIndex": 6,
+                  "artifactIndex": 7
+                },
+                "right": {
+                  "id": "mcp_to_vault",
+                  "from": "mcp_server",
+                  "to": "vault_engine",
+                  "label": "허용 범위 Tool + 감사 로그",
+                  "collectionIndex": 13,
+                  "artifactIndex": 14
+                },
+                "point": [
+                  638,
+                  403
+                ]
+              },
+              {
+                "left": {
+                  "id": "mcp_to_auth",
+                  "from": "mcp_server",
+                  "to": "auth_guard",
+                  "label": "실시간 Bearer 검증",
+                  "collectionIndex": 10,
+                  "artifactIndex": 11
+                },
+                "right": {
+                  "id": "api_to_vault",
+                  "from": "axum_api",
+                  "to": "vault_engine",
+                  "label": "문서 · 차분 Sync · 증분 FTS5",
+                  "collectionIndex": 12,
+                  "artifactIndex": 13
+                },
+                "point": [
+                  788,
+                  187
+                ]
+              }
+            ],
+            "detours": [
+              {
+                "relationship": {
+                  "id": "ai_to_edge",
+                  "from": "ai_client",
+                  "to": "nginx_edge",
+                  "label": "POST /mcp (Bearer)",
+                  "collectionIndex": 4,
+                  "artifactIndex": 5
+                },
+                "bends": 4,
+                "stretch": 1
+              },
+              {
+                "relationship": {
+                  "id": "edge_to_api",
+                  "from": "nginx_edge",
+                  "to": "axum_api",
+                  "label": "/api/ 프록시 · Rate Limit",
+                  "collectionIndex": 6,
+                  "artifactIndex": 7
+                },
+                "bends": 3,
+                "stretch": 1.086,
+                "directCorridorBlockers": [
+                  {
+                    "id": "mcp_server",
+                    "label": "내장 MCP 서버",
+                    "box": [
+                      416,
+                      271,
+                      202,
+                      72
+                    ]
+                  }
+                ]
+              },
+              {
+                "relationship": {
+                  "id": "mcp_to_vault",
+                  "from": "mcp_server",
+                  "to": "vault_engine",
+                  "label": "허용 범위 Tool + 감사 로그",
+                  "collectionIndex": 13,
+                  "artifactIndex": 14
+                },
+                "bends": 2,
+                "stretch": 1.545
+              }
+            ]
+          },
+          "leadingSpace": {
+            "measured": true,
+            "emptyTopPx": 20,
+            "emptyTopRatio": 0.024,
+            "occupiedTop": 20,
+            "viewBoxTop": 0,
+            "canvasHeight": 828,
+            "typicalNodeHeight": 72,
+            "reviewSuggested": false
+          },
+          "desktopReadability": {
+            "budgetBasis": "recognized-declared-wide",
+            "readerContract": "declared-wide-v1",
+            "availableDiagramWidth": 1295.3703703703702,
+            "actualBudgetPx": 1295.3703703703702,
+            "actualReaderWidth": 1325.3703703703702,
+            "desiredReaderWidth": 1325.3703703703702,
+            "viewportCap": 1376,
+            "limit": "source-size",
+            "requestedTargetPx": 10,
+            "requestedTargetMet": true,
+            "hardFloorPx": 6,
+            "hardFloorMet": true,
+            "minimumOwner": {
+              "kind": "boundary",
+              "id": null
+            },
+            "minimumSourceTextPx": 10.8,
+            "minimumProjectedTextPx": 10,
+            "semanticTextCount": 45
+          },
+          "issues": []
+        },
+        "provenance": "current",
+        "deliveryReceiptId": "24e92b98-ce79-4147-adbb-535105908c35"
+      }
+    },
+    "browser-check": {
+      "status": "skipped",
+      "exitCode": 2,
+      "durationMs": 18,
+      "command": [
+        "/usr/bin/node",
+        "/data/Ai-Workspace/KnowledgeOS/.agents/skills/archify/bin/archify.mjs",
+        "browser-check",
+        "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+        "--json",
+        "--require-provenance"
+      ],
+      "execution": "in-process",
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "browser-check",
+        "evidenceKind": "automated-browser",
+        "status": "skipped",
+        "visualReview": "not-requested",
+        "provenance": "current",
+        "deliveryReceiptId": "24e92b98-ce79-4147-adbb-535105908c35",
+        "artifact": {
+          "path": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html",
+          "sha256": "31d8f220cde8b9432ab44b0a00e3b44c3b927e8d2965546f5bc31355b2f3a8b5",
+          "bytes": 1301029
+        },
+        "state": {
+          "detail": "read",
+          "motion": "still"
+        },
+        "chrome": {
+          "status": "unavailable",
+          "executable": null
+        },
+        "diagnostics": [
+          {
+            "code": "viewer/chrome-unavailable",
+            "severity": "warning",
+            "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+            "subject": {
+              "artifact": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html"
+            },
+            "evidence": {
+              "executable": null
+            },
+            "supportedFixes": [
+              "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+            ]
+          }
+        ],
+        "containment": {
+          "status": "skipped",
+          "policy": "fit-or-reader-declared-readable-vertical-scroll",
+          "viewports": []
+        },
+        "themeStates": {
+          "status": "skipped",
+          "viewports": []
+        },
+        "readability": {
+          "status": "skipped",
+          "minimumProjectedNodeTextPx": 6,
+          "viewports": []
+        },
+        "viewerChrome": {
+          "status": "skipped",
+          "viewports": []
+        },
+        "captures": {
+          "status": "not-requested",
+          "screenshots": [],
+          "contactSheet": null
+        },
+        "sidecars": {
+          "receipt": "knowledgeos-architecture.browser-check.json",
+          "files": []
+        },
+        "error": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path."
+      }
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "viewer/chrome-unavailable",
+      "severity": "warning",
+      "message": "No supported browser found. Install Chrome/Chromium (or Microsoft Edge), or set ARCHIFY_CHROME to its executable path.",
+      "subject": {
+        "artifact": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.html"
+      },
+      "evidence": {
+        "executable": null
+      },
+      "supportedFixes": [
+        "set ARCHIFY_CHROME to a Chrome/Chromium executable (or Microsoft Edge) and rerun browser-check"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.finalize.json",
+    "summaryReceipt": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.finalize-summary.json",
+    "browserCheckReceipt": "/data/Ai-Workspace/KnowledgeOS/.archify/architecture-knowledgeos-overview-20261224-225258/knowledgeos-architecture.browser-check.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "browser-check",
+  "finishedAt": "2026-12-24T13:58:02.973Z",
+  "durationMs": 2892,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.4.0",
+    "availableVersion": "3.4.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-24T13:54:38.966Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}
