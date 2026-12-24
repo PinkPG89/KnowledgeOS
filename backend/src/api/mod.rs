@@ -18,6 +18,7 @@ use axum::{
 
 use crate::state::AppState;
 
+mod admin;
 pub mod ai_drafts;
 pub mod attachments;
 pub mod error;
@@ -41,6 +42,7 @@ pub fn router() -> Router<AppState> {
 pub fn router_with_local_sync(enable_local_sync_api: bool) -> Router<AppState> {
     let web = Router::new()
         .merge(web_session::router())
+        .merge(admin::router())
         .merge(search::router())
         .merge(tree::router())
         .merge(vault_ops::router())

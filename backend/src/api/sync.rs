@@ -87,9 +87,8 @@ impl FromRequestParts<AppState> for AuthenticatedSyncDevice {
                 .map_err(ApiError::from_sync_store)?;
 
             let access = state
-                .current_web_accounts()
+                .resolve_active_access(&device.account_id)
                 .await
-                .resolve_access(&device.account_id)
                 .ok_or_else(ApiError::sync_device_unauthorized)?;
 
             return Ok(Self {

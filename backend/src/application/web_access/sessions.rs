@@ -123,11 +123,7 @@ mod tests {
     use crate::application::web_access::Role;
 
     fn editor() -> WebAccess {
-        WebAccess {
-            id: "editor".to_owned(),
-            role: Role::Editor,
-            root: None,
-        }
+        WebAccess::new("editor".to_owned(), Role::Editor, None)
     }
 
     #[test]

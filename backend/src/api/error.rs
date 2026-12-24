@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
+    application::web_access::HostedAuthError,
     domain::path::PathError,
     infrastructure::{
         attachment::AttachmentReadError, markdown::MarkdownReadError,
@@ -338,6 +339,103 @@ impl ApiError {
             "Login verification is busy",
             None,
         )
+    }
+
+    pub(crate) fn web_login_rate_limited(retry_after_secs: u64) -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "web_login_rate_limited",
+            "Too many failed login attempts; retry later",
+            Some(json!({ "retry_after_secs": retry_after_secs })),
+        )
+    }
+
+    pub(crate) fn hosted_auth_unavailable() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "hosted_accounts_disabled",
+            "Hosted account management is not enabled on this server",
+            None,
+        )
+    }
+
+    pub(crate) fn invalid_registration_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_registration_request",
+            "Registration payload is invalid",
+            None,
+        )
+    }
+
+    pub(crate) fn invalid_admin_request() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_admin_request",
+            "Admin request payload or query parameter is invalid",
+            None,
+        )
+    }
+
+    pub(crate) fn from_hosted_auth(error: HostedAuthError) -> Self {
+        match error {
+            HostedAuthError::InvalidInput(reason) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_hosted_account_input",
+                reason,
+                None,
+            ),
+            HostedAuthError::InvalidPassword => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_web_password",
+                "Password must be at least 15 characters and at most 256 UTF-8 bytes on one line",
+                None,
+            ),
+            HostedAuthError::AccountAlreadyExists => Self::new(
+                StatusCode::CONFLICT,
+                "account_already_exists",
+                "An account with this ID already exists",
+                None,
+            ),
+            HostedAuthError::InvalidInvite => Self::new(
+                StatusCode::NOT_FOUND,
+                "invalid_invite",
+                "Invitation token is invalid, expired, revoked, or already consumed",
+                None,
+            ),
+            HostedAuthError::UserNotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "user_not_found",
+                "Target user account was not found",
+                None,
+            ),
+            HostedAuthError::InviteNotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "invite_not_found",
+                "Target invitation was not found or is no longer active",
+                None,
+            ),
+            HostedAuthError::TokenNotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "api_token_not_found",
+                "Target API token was not found or is already revoked",
+                None,
+            ),
+            HostedAuthError::LastAdminProtected => Self::new(
+                StatusCode::CONFLICT,
+                "last_admin_protected",
+                "Cannot disable or demote the last active ops_admin account",
+                None,
+            ),
+            HostedAuthError::TokenExceedsUserScope => Self::new(
+                StatusCode::FORBIDDEN,
+                "token_exceeds_user_scope",
+                "Scoped API token cannot exceed the owner account role or folder scope",
+                None,
+            ),
+            HostedAuthError::InvalidSession => Self::web_login_required(),
+            HostedAuthError::Unavailable => Self::internal(),
+        }
     }
 
     pub(crate) fn web_access_denied() -> Self {

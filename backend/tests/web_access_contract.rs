@@ -131,7 +131,7 @@ async fn rejects_anonymous_requests_and_enforces_reader_scope_before_tree_search
     .await;
     assert_eq!(
         session,
-        json!({"id":"reader", "role":"reader", "root":"team/notes"})
+        json!({"id":"reader", "role":"reader", "root":"team/notes", "platform_role":"user"})
     );
     let tree = payload(
         fixture

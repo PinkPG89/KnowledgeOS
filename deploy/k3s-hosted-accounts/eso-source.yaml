@@ -1,0 +1,39 @@
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: bw-knowledgeos-store
+  namespace: apps
+spec:
+  provider:
+    webhook:
+      url: 'http://bitwarden-cli-data.data.svc.cluster.local:8087/object/item/{{ .remoteRef.key }}'
+      headers:
+        Content-Type: application/json
+      result:
+        jsonPath: '$.data.login.{{ .remoteRef.property }}'
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: knowledgeos-postgres
+  namespace: apps
+spec:
+  refreshPolicy: OnChange
+  secretStoreRef:
+    name: bw-knowledgeos-store
+    kind: SecretStore
+  target:
+    name: knowledgeos-postgres
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      engineVersion: v2
+      mergePolicy: Replace
+      data:
+        accounts-url: 'postgresql://knowledgeos_runtime:{{ .dbPassword | urlquery | replace "+" "%20" }}@postgres-main.data.svc.cluster.local:5432/knowledgeos?sslmode=require'
+  data:
+    - secretKey: dbPassword
+      remoteRef:
+        key: db162bbd-c40d-4174-af97-ca62dff230d5
+        property: password

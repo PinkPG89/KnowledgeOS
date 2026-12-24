@@ -2,6 +2,7 @@ use std::{
     env,
     ffi::OsString,
     io::{self, Read},
+    sync::Arc,
 };
 
 use tokio::net::TcpListener;
@@ -34,6 +35,7 @@ enum RunMode {
         id: String,
         role: String,
         root: String,
+        is_admin: bool,
     },
     McpStdio {
         role: Role,
@@ -50,7 +52,13 @@ enum RunMode {
 #[allow(clippy::too_many_lines)]
 async fn main() -> Result<(), AppError> {
     let run_mode = parse_run_mode(env::args_os().skip(1))?;
-    if let RunMode::SetWebAccount { id, role, root } = run_mode {
+    if let RunMode::SetWebAccount {
+        id,
+        role,
+        root,
+        is_admin,
+    } = run_mode
+    {
         return tokio::task::spawn_blocking(move || {
             let mut bytes = Zeroizing::new(Vec::new());
             io::stdin().take(259).read_to_end(&mut bytes)?;
@@ -59,7 +67,7 @@ async fn main() -> Result<(), AppError> {
                 .strip_suffix("\r\n")
                 .or_else(|| raw.strip_suffix('\n'))
                 .unwrap_or(raw);
-            web_account_pg::set_web_account(&id, &role, &root, password)
+            web_account_pg::set_web_account(&id, &role, &root, password, is_admin)
         })
         .await
         .map_err(|_| AppError::WebAccountStore)?;
@@ -98,21 +106,17 @@ async fn main() -> Result<(), AppError> {
     let mut config = config;
     resolve_ephemeral_loopback_origin(&mut config, local_address);
     let allow_hosted_accounts = config.secure_session_cookie();
-    let fallback_accounts = config.web_accounts.clone();
-    let accounts = config.web_accounts;
-    config.web_accounts = tokio::task::spawn_blocking(move || {
-        web_account_pg::load_web_accounts(accounts, allow_hosted_accounts)
+    let hosted_auth = tokio::task::spawn_blocking(move || {
+        web_account_pg::PgAuthStore::from_env(allow_hosted_accounts)
     })
     .await
     .map_err(|_| AppError::WebAccountStore)??;
-    let live_web_accounts = web_account_pg::LiveWebAccounts::from_hosted(
-        fallback_accounts,
-        config.web_accounts.clone(),
-        allow_hosted_accounts,
-    );
 
     // 5. HTTP/IPC가 공유할 애플리케이션 상태를 조립합니다.
-    let mut state = AppState::initialize(config)?.with_live_web_accounts(live_web_accounts);
+    let mut state = AppState::initialize(config)?;
+    if let Some(pg_auth) = hosted_auth {
+        state = state.with_hosted_auth(Arc::new(pg_auth));
+    }
 
     #[cfg(unix)]
     let local_session_ipc = state
@@ -202,18 +206,29 @@ fn parse_run_mode(arguments: impl IntoIterator<Item = OsString>) -> Result<RunMo
             parse_mcp_stdio_args(arguments)
         }
         Some(command) if command == SET_WEB_ACCOUNT_COMMAND => {
-            let [id, role, root]: [OsString; 3] = arguments
-                .collect::<Vec<_>>()
+            let mut is_admin = false;
+            let mut positional = Vec::new();
+            for arg in arguments {
+                let text = arg
+                    .into_string()
+                    .map_err(|_| AppError::UnsupportedCommand)?;
+                if text == "--admin" {
+                    if is_admin {
+                        return Err(AppError::UnsupportedCommand);
+                    }
+                    is_admin = true;
+                } else {
+                    positional.push(text);
+                }
+            }
+            let [id, role, root]: [String; 3] = positional
                 .try_into()
                 .map_err(|_| AppError::UnsupportedCommand)?;
             Ok(RunMode::SetWebAccount {
-                id: id.into_string().map_err(|_| AppError::UnsupportedCommand)?,
-                role: role
-                    .into_string()
-                    .map_err(|_| AppError::UnsupportedCommand)?,
-                root: root
-                    .into_string()
-                    .map_err(|_| AppError::UnsupportedCommand)?,
+                id,
+                role,
+                root,
+                is_admin,
             })
         }
         _ => Err(AppError::UnsupportedCommand),
@@ -426,6 +441,37 @@ mod tests {
             RunMode::McpStdio {
                 role: Role::Reader,
                 root: Some(CanonicalPath::parse("team/notes").expect("root")),
+            }
+        );
+        assert_eq!(
+            parse_run_mode([
+                OsString::from("set-web-account"),
+                OsString::from("--admin"),
+                OsString::from("ops"),
+                OsString::from("editor"),
+                OsString::from(""),
+            ])
+            .expect("set-web-account admin"),
+            RunMode::SetWebAccount {
+                id: "ops".into(),
+                role: "editor".into(),
+                root: String::new(),
+                is_admin: true,
+            }
+        );
+        assert_eq!(
+            parse_run_mode([
+                OsString::from("set-web-account"),
+                OsString::from("alice"),
+                OsString::from("reader"),
+                OsString::from("users/alice"),
+            ])
+            .expect("set-web-account user"),
+            RunMode::SetWebAccount {
+                id: "alice".into(),
+                role: "reader".into(),
+                root: "users/alice".into(),
+                is_admin: false,
             }
         );
         assert!(parse_run_mode([OsString::from("unknown")]).is_err());

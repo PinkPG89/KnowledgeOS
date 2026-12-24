@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Link, useBlocker, useLocation, useNavigate } from 'react-router'
 
 import Navigation, { type NavigationMode } from '../navigation/Navigation'
+import AdminPanel from '../admin/AdminPanel'
 import PwaNotice from './PwaNotice'
 import { documentUrl, readWorkspaceRoute } from '../route'
 import type { WorkspaceAccess } from '../session/webSession'
@@ -46,6 +47,7 @@ export default function Workspace({
   const activePath = route.kind === 'document' ? route.path : null
   const online = useOnlineStatus()
   const [dirty, setDirty] = useState(false)
+  const [adminOpen, setAdminOpen] = useState(false)
   const [mode, setMode] = useState<NavigationMode>('files')
   const [navigationPath, setNavigationPath] = useState<string | null>(null)
   const navigationVisible = navigationPath === pathname || route.kind === 'workspace'
@@ -72,6 +74,7 @@ export default function Workspace({
 
   const openDocument = useCallback(
     (path: string) => {
+      setAdminOpen(false)
       if (path === activePath) {
         setNavigationPath(null)
       } else {
@@ -110,6 +113,16 @@ export default function Workspace({
           <span className="workspace-account" title={account}>
             {account}
           </span>
+          {access.isOpsAdmin && access.adminClient && (
+            <button
+              className="workspace-admin-toggle"
+              type="button"
+              aria-pressed={adminOpen}
+              onClick={() => setAdminOpen((open) => !open)}
+            >
+              관리자
+            </button>
+          )}
           <button
             className="workspace-logout"
             type="button"
@@ -138,7 +151,13 @@ export default function Workspace({
           />
         </aside>
         <main id="workspace-document" className="workspace-document" tabIndex={-1}>
-          {route.kind === 'not-found' ? (
+          {adminOpen && access.isOpsAdmin && access.adminClient ? (
+            <AdminPanel
+              client={access.adminClient}
+              currentAccount={account}
+              onClose={() => setAdminOpen(false)}
+            />
+          ) : route.kind === 'not-found' ? (
             <div className="workspace-empty">
               <h1>문서를 찾을 수 없습니다</h1>
               <Link to="/">파일 목록으로 돌아가기</Link>

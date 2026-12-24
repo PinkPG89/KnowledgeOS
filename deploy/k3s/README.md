@@ -81,19 +81,24 @@ kubectl -n apps delete secret knowledgeos-web-accounts
 
 ## 호스팅 계정 로그인
 
-`deploy/k3s-hosted-accounts`는 기존 k3s 배포에 계정 DB용 Secret 참조를 추가한다. 이 overlay로 합성 Vault에서 계정 로그인을 검증할 수 있다. Vaultwarden의 로그인 항목 `KnowledgeOS-DB-PW`에는 비밀번호 필드에 전체 PostgreSQL 접속 URL을 저장한다. ExternalSecret은 항목 UUID와 `password` 속성을 참조해 `apps/knowledgeos-postgres`의 `accounts-url`로 공급한다. 값은 Vaultwarden에서 관리한다.
+`deploy/k3s-hosted-accounts`는 새 Vault·상태 PVC와 계정 DB를 사용하는 호스팅 배포다. Vaultwarden의 로그인 항목 `KnowledgeOS-DB-PW`에는 PostgreSQL의 `knowledgeos_runtime` 계정 비밀번호를 저장한다. [ESO 매핑](../k3s-hosted-accounts/eso-source.yaml)이 비밀번호를 URL 인코딩하고 전체 접속 URL을 `apps/knowledgeos-postgres`의 `accounts-url`로 공급한다.
 
-1. 계정 DB에 [스키마](../../backend/schemas/web-accounts.sql)를 설치한다. 서비스 역할에 `knowledgeos_auth` 스키마의 `USAGE`와 `knowledgeos_auth.knowledgeos_web_accounts` 테이블의 `SELECT` 권한을 부여한다. 계정 작성은 스키마 `USAGE`와 테이블 쓰기 권한을 가진 별도 관리자 자격 증명으로 실행한다. 이전 스키마 파일로 `public`에 테이블을 만든 경우 같은 SQL이 기존 테이블을 옮긴다. 서비스 역할에 새 스키마의 `USAGE`를 부여한 뒤 새 백엔드를 기동한다.
-2. 관리자 DB URL을 `KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL`로 주입한 Bash에서 다음 명령으로 계정을 만든다. 비밀번호는 15자 이상, UTF-8 256바이트 이하다.
+PinkPG에서 아래 명령으로 ESO 계정 캐시에 들어 있는 항목의 UUID를 확인한다. 항목이 검색되지 않으면 [k3s 요청형 동기화 절차](/data/k3s/ops/VAULTWARDEN_SYNC.md#2026-11-23-요청형-동기화)에 따라 캐시 갱신 여부와 컬렉션 접근 권한을 확인한다.
+
+```bash
+python3 -B /data/k3s/ops/secrets/refresh-vaultwarden-secret.py --lookup 'KnowledgeOS-DB-PW'
+```
+
+1. `knowledgeos` DB에 [스키마 v2](../../backend/schemas/web-accounts.sql)를 설치하고 서비스 역할(`knowledgeos_runtime`)에 DB `CONNECT`, `knowledgeos_auth` 스키마 `USAGE`, `users`/`invitations`/`web_sessions`/`api_tokens` 테이블 `SELECT, INSERT, UPDATE` 및 `audit_events` 테이블 `SELECT, INSERT`(시퀀스 `USAGE, SELECT` 포함, `UPDATE/DELETE` 제외)를 부여한다. ESO 매핑을 선행 적용해 SecretStore와 ExternalSecret의 Ready 상태를 확인한다. 이전 스키마로 `public.knowledgeos_web_accounts` 또는 `knowledgeos_auth.knowledgeos_web_accounts`에 계정이 있는 환경에서는 같은 SQL이 `knowledgeos_auth.users`로 무손실 자동 이관한다.
+2. PinkPG에 현재 백엔드 CLI를 빌드한 뒤 운영자 터미널에서 최초 운영 관리자(`--admin`, `platform_role = 'ops_admin'`)를 부트스트랩한다. 비밀번호는 15자 이상, UTF-8 256바이트 이하이며 숨김 입력으로 전달한다.
 
    ```bash
-   read -rs -p 'KnowledgeOS 비밀번호: ' knowledgeos_password
-   printf '\n'
-   printf '%s' "$knowledgeos_password" | knowledgeos-backend set-web-account pink editor ''
-   unset knowledgeos_password
+   python3 deploy/k3s-hosted-accounts/set-web-account.py --admin pink editor ''
    ```
 
-3. 백엔드는 PostgreSQL 연결에 TLS를 요구하고 시스템 신뢰 저장소로 서버 이름과 인증서를 검증한다. 사설 CA를 사용하는 경우 CA PEM을 마운트하고 `KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE`에 파일 경로를 지정한다.
-4. HTTPS Origin을 설정한 배포에서 overlay를 적용한다. 백엔드는 시작 시 계정을 읽으므로 계정 추가·비밀번호 변경·권한 변경 후 재시작한다. 재시작하면 기존 웹 세션이 만료된다.
+   이후 추가 사용자는 웹 관리자 화면(`관리자` 버튼 → 1회용 초대 링크 발급) 또는 선택적 가입 신청(`KNOWLEDGEOS_ALLOW_SELF_REGISTRATION=1` 설정 시 `pending_approval` → 관리자 승인)으로 생성·관리한다.
 
-사용자 비밀번호는 Argon2id 해시만 계정 DB에 저장한다. DB 모드에서는 기존 계정 파일의 랜덤 키를 MCP 인증에 사용하며 웹 비밀번호로 받아들이지 않는다. PostgreSQL 계정과 파일 계정의 ID는 서로 달라야 한다. 기존 독립 실행 앱과 리허설에서는 설정된 랜덤 키로 기존 로그인 흐름을 사용할 수 있다.
+3. 백엔드가 `knowledgeos-postgres-ca` ConfigMap의 공개 CA로 PostgreSQL 서버 이름과 인증서를 검증한다. 공유 PostgreSQL 인증서가 교체되면 이 CA를 함께 갱신한다.
+4. 새 태그의 이미지를 k3s에 적재하고, 기존 HTTPS 경로를 사용하는 호스팅 overlay를 적용한다. 새 Vault와 상태 PVC가 Bound인지, 웹 로그인과 API가 동작하는지 확인한다. 검증 뒤 리허설 전용 PVC·계정 Secret을 정리한다.
+
+사용자 비밀번호는 Argon2id 해시만 계정 DB(`knowledgeos_auth.users`)에 저장하며, 웹 세션은 `knowledgeos_auth.web_sessions`에 영속 저장된다. 계정 비활성화(`disabled`) 시 해당 사용자의 웹 세션·동기화 기기·Scoped MCP 토큰(`knowledgeos_auth.api_tokens`)이 즉시 일괄 폐기되며 모든 권한 변경 이력은 `knowledgeos_auth.audit_events`에 불변 기록된다. 호스팅 overlay에서는 리허설용 키를 제거한다. 기존 독립 실행 앱과 리허설 정의는 설정된 랜덤 로그인 키를 사용할 수 있다.

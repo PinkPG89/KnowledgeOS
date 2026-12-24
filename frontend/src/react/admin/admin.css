@@ -1,0 +1,217 @@
+.admin-panel {
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem 2.5rem;
+}
+
+.admin-panel__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.admin-panel__header h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.45rem;
+}
+
+.admin-panel__subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.admin-panel__header-actions,
+.admin-panel__tabs,
+.admin-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.admin-panel__tabs {
+  margin-bottom: 1rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.admin-panel__tabs button,
+.admin-panel button {
+  padding: 0.42rem 0.78rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  color: var(--ink);
+  background: var(--surface-raised);
+  font-size: 0.88rem;
+}
+
+.admin-panel__tabs button[aria-selected='true'],
+.admin-btn-primary {
+  border-color: var(--accent) !important;
+  color: #fff !important;
+  background: var(--accent) !important;
+}
+
+.admin-btn-danger {
+  border-color: var(--danger) !important;
+  color: var(--danger) !important;
+}
+
+.admin-panel__notice {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 0.9rem;
+}
+
+.admin-panel__error {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: #fdf2f0;
+  color: var(--danger);
+  font-size: 0.9rem;
+}
+
+.admin-panel__section {
+  overflow-x: auto;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.admin-table th,
+.admin-table td {
+  padding: 0.6rem 0.55rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.admin-table th {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-table input,
+.admin-table select,
+.admin-invite-form input,
+.admin-invite-form select {
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+
+.admin-scope-editor {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 12rem;
+}
+
+.admin-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.admin-badge {
+  display: inline-block;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-badge--active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.admin-badge--pending_approval {
+  background: #f7eed6;
+  color: #7c5600;
+}
+
+.admin-badge--disabled,
+.admin-badge--revoked,
+.admin-badge--expired {
+  background: #f6e4e1;
+  color: var(--danger);
+}
+
+.admin-badge--consumed {
+  background: #e7ece8;
+  color: var(--muted);
+}
+
+.admin-muted {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.admin-invite-form {
+  display: grid;
+  gap: 0.85rem;
+  margin-bottom: 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.admin-invite-form h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.admin-invite-form label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.86rem;
+}
+
+.admin-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+}
+
+.admin-created-invite {
+  display: grid;
+  gap: 0.55rem;
+  margin-bottom: 1.25rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.admin-created-invite code {
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.35rem;
+  background: var(--surface-raised);
+  word-break: break-all;
+  font-size: 0.82rem;
+}
+
+.admin-audit-details {
+  display: inline-block;
+  max-width: 24rem;
+  word-break: break-word;
+  font-size: 0.78rem;
+  color: var(--muted);
+}

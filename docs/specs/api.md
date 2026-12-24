@@ -1,8 +1,8 @@
 # API 명세
 
 - 상태: Active (구현 기준선 + 계획 계약)
-- 갱신: 2026-12-20
-- 구현 상태: Health, 웹 세션, Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), Knowledge Object API(`KnowledgeObjectStorage`: PostgreSQL·SQLite 지원, Ink 게시·CAS 수정·조회·reconcile), AI 근거 초안·채택, Local-first Portable Markdown 동기화 API(`/api/sync/v1/*`), 내장 MCP 서버(Streamable HTTP `POST /mcp` + 로컬 `mcp-stdio`, 읽기·쓰기)
+- 갱신: 2026-12-24
+- 구현 상태: Health, 웹 세션(독립·리허설 JSON + 호스팅 PostgreSQL 영속 세션), Tailscale 폐쇄망 호스팅 회원가입·초대·관리자 API(`/api/web/{auth-config,invites,register,tokens}`, `/api/admin/{users,invites,audit}`), Markdown 파일 읽기·생성·수정·휴지통 이동/복원, 폴더 생성·이동(링크 갱신), Tree, Search, Metadata(링크·백링크), Attachments(이미지·PDF 읽기), Knowledge Object API(`KnowledgeObjectStorage`: PostgreSQL·SQLite 지원, Ink 게시·CAS 수정·조회·reconcile), AI 근거 초안·채택, Local-first Portable Markdown 동기화 API(`/api/sync/v1/*`), 내장 MCP 서버(Streamable HTTP `POST /mcp` + 호스팅 Scoped MCP 토큰 + 로컬 `mcp-stdio`, 읽기·쓰기)
 
 ## 원칙
 
@@ -18,11 +18,28 @@ API는 원본 파일과 Object 저장소에 인증·권한 및 도메인 조건�
 
 ## 웹 세션과 Markdown 권한
 
-- `POST /api/web/session`은 호스팅 계정의 JSON `{"id":"person","password":"<비밀번호>"}`를 받는다. 기존 웹·앱 클라이언트의 `token` 필드는 호환되며, 호스팅 모드에서는 그 입력도 PostgreSQL 계정의 Argon2id 비밀번호로 검증한다. 독립 실행·리허설 모드에서는 SHA-256 기반 랜덤 로그인 키를 `token`으로 전달한다. `password`와 `token`을 함께 지정하면 `400`을 반환한다. 성공 시 계정 `id`, `role`, `root`와 `HttpOnly`, `SameSite=Strict` 쿠키를 반환한다. HTTPS에서는 `Secure`와 `__Host-` 접두사를 적용한다. 세션은 발급 후 8시간 유효하다.
-- `GET /api/web/session`은 현재 계정 정보를 반환한다. `DELETE /api/web/session`은 세션을 폐기하고 쿠키를 만료시킨다.
+- `POST /api/web/session`은 호스팅 계정의 JSON `{"id":"person","password":"<비밀번호>"}`를 받는다. 기존 웹·앱 클라이언트의 `token` 필드는 호환되며, 호스팅 모드에서는 그 입력도 PostgreSQL 계정의 Argon2id 비밀번호로 검증한다. 독립 실행·리허설 모드에서는 SHA-256 기반 랜덤 로그인 키를 `token`으로 전달한다. `password`와 `token`을 함께 지정하면 `400`을 반환한다. 성공 시 계정 `id`, `role`, `root`, `platform_role`(`"user" | "ops_admin"`)과 `HttpOnly`, `SameSite=Strict` 쿠키를 반환한다. HTTPS에서는 `Secure`와 `__Host-` 접두사를 적용한다. 세션은 발급 후 8시간 유효하며, 호스팅 모드(`KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL`)에서는 `knowledgeos_auth.web_sessions`에 영속 저장된다.
+- `(계정 ID, 클라이언트 IP)`별 실패 Rate Limiter가 반복 로그인 실패 시 `429 web_login_rate_limited`로 제한하며, 코어 비례 bounded concurrency pool로 타 계정의 정상 로그인 가용성을 보호한다.
+- `GET /api/web/session`은 현재 계정 정보(`id`, `role`, `root`, `platform_role`)를 반환한다. `DELETE /api/web/session`은 세션을 폐기하고 쿠키를 만료시킨다.
+- `GET /api/web/auth-config`는 호스팅 계정 모드 활성화 여부(`hosted_accounts`)와 초대 없는 가입 신청 토글(`allow_self_registration`)을 반환한다.
 - `/api/files`, `/api/files/{*path}`, `/api/attachments/{*path}`, `/api/metadata/{*path}`, `/api/tree`, `/api/search`는 웹 세션이 필요하다. `reader`는 계정의 `root` 아래를 조회·검색·링크 해석·첨부 열람할 수 있고 `editor`는 같은 범위에서 생성·수정할 수 있다. Tree는 루트에서 허용 폴더에 이르는 경로를 표시한다. 범위 제한 계정의 검색·메타데이터·첨부 조회는 허용 경로 안에서만 동작한다.
-- 로그인·로그아웃·파일 생성·수정 요청은 설정한 브라우저 origin과 정확히 일치하는 `Origin`을 요구한다. React가 보내는 `X-KnowledgeOS-Account`는 현재 세션과 일치해야 한다.
-- 인증이 없거나 만료되면 `401 web_login_required`, 권한 또는 origin 검증이 실패하면 `403 web_access_denied`를 반환한다. 웹 세션과 보호된 Markdown 응답은 `Cache-Control: no-store`를 사용한다.
+- 로그인·로그아웃·회원가입·관리자 변경·파일 생성·수정 요청은 설정한 브라우저 origin과 정확히 일치하는 `Origin`을 요구한다. React가 보내는 `X-KnowledgeOS-Account`는 현재 세션과 일치해야 한다.
+- 인증이 없거나 만료되면 `401 web_login_required`, 권한 또는 origin 검증이 실패하거나 `pending_approval`/`disabled` 상태면 `403 web_access_denied`를 반환한다. 웹 세션과 보호된 응답은 `Cache-Control: no-store`를 사용한다.
+
+### 호스팅 회원가입 · Scoped MCP 토큰 · 관리자 API (Tailscale 폐쇄망)
+
+상태: Implemented (`KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL` 설정 시 활성화, 미설정 시 독립 실행·로컬 JSON 모드 100% 하위 호환)
+
+- `GET /api/web/invites/{token}`: 1회용 초대 토큰의 비밀이 아닌 메타데이터(`suggested_user_id`, `display_name`, `doc_role`, `scope_root`, `auto_create_user_folder`, `expires_at`)를 미리 확인한다. 만료·폐기·사용 완료 시 `404 invalid_invite`.
+- `POST /api/web/register`: `Origin` 검증 필수.
+  - `invite_token` 제공 시: 1회용 초대를 원자적으로 소비해 `active` 계정을 생성하고(`201 Created`), `auto_create_user_folder=true`이면 Vault 내부 `users/<id>` 개인 폴더를 안전하게 생성·바인딩한다.
+  - `invite_token` 미제공 시: `KNOWLEDGEOS_ALLOW_SELF_REGISTRATION=1`일 때만 `pending_approval` 계정을 등록한다(`202 Accepted`). 승인 전까지 모든 API는 `403 web_access_denied`(Zero-Access)로 차단된다.
+- `GET /api/web/tokens`, `POST /api/web/tokens`, `DELETE /api/web/tokens/{token_id}`: 활성 호스팅 사용자가 본인 권한(`role`, `root`) 이내의 Scoped MCP 토큰(`kos_pat_...`, DB에는 도메인 분리 SHA-256만 저장)을 발급·조회·폐기한다.
+- `/api/admin/*`: `AuthenticatedWebRequest`에서 `platform_role == "ops_admin"` 및 `Origin` 검증을 통과한 운영 관리자만 접근할 수 있다(일반 `reader`/`editor` 접근 시 `403 web_access_denied`).
+  - `GET /api/admin/invites`, `POST /api/admin/invites`, `DELETE /api/admin/invites/{invite_id}`: 1회용 초대 링크 발급(원문 토큰 1회만 반환)·목록·폐기.
+  - `GET /api/admin/users`, `PATCH /api/admin/users/{id}`: 계정 목록, 가입 승인(`pending_approval` → `active`), 문서 역할(`reader`/`editor`)·폴더 범위(`scope_root` 또는 `auto_create_user_folder`) 수정, 계정 비활성화(`disabled`)/재활성화. 비활성화 트랜잭션에서 해당 계정의 `web_sessions`, `api_tokens`, `sync_devices`를 즉시 일괄 폐기한다. 마지막 활성 `ops_admin`은 보호(`409 last_admin_protected`)된다.
+  - `GET /api/admin/users/{id}/tokens`, `POST /api/admin/users/{id}/tokens`, `DELETE /api/admin/users/{id}/tokens/{token_id}`: 관리자용 사용자 Scoped MCP 토큰 관리.
+  - `GET /api/admin/audit?limit=50&before_seq=<seq>`: 불변 권한·계정 감사 로그(`knowledgeos_auth.audit_events`) 조회.
 
 [로컬 계정 구성 및 재현](../guides/development.md#로컬-실행)
 
@@ -260,7 +277,7 @@ GET /api/attachments/{*path}
 
 - **프로토콜 버전**: JSON-RPC 2.0 기반 MCP `2025-06-18`, `2025-03-26`, `2024-11-05` 협상(`initialize` → `notifications/initialized` → `tools/list` / `tools/call` / `ping`).
 - **Streamable HTTP (`POST /mcp`)**: 기존 Axum 서버에 내장한다.
-  - **인증**: `Authorization: Bearer <account_id>:<login_token>` 또는 `Authorization: Bearer <login_token>` + `X-KnowledgeOS-Account: <account_id>`를 기존 `KNOWLEDGEOS_WEB_ACCOUNTS_FILE`로 constant-time 검증한다. 미인증/오류 시 `401 Unauthorized` + `WWW-Authenticate: Bearer realm="knowledgeos-mcp"`.
+  - **인증**: 호스팅 모드에서는 `Authorization: Bearer kos_pat_<64hex>`(또는 `<account_id>:kos_pat_<64hex>`) Scoped MCP 토큰을 `knowledgeos_auth.api_tokens`와 소유자 활성 권한의 교집합(`intersection(user_access, token_access)`)으로 실시간 검증한다. 독립·리허설 모드에서는 기존 `Authorization: Bearer <account_id>:<login_token>` 또는 `Authorization: Bearer <login_token>` + `X-KnowledgeOS-Account: <account_id>`를 `KNOWLEDGEOS_WEB_ACCOUNTS_FILE`로 constant-time 검증한다. 미인증/오류 시 `401 Unauthorized` + `WWW-Authenticate: Bearer realm="knowledgeos-mcp"`.
   - **Origin 보호**: 브라우저 `Origin` 헤더가 있으면 `KNOWLEDGEOS_TRUSTED_ORIGIN`과 정확히 일치해야 하며, 불일치 시 `403 forbidden_origin`을 반환한다(비-브라우저 MCP 클라이언트가 `Origin`을 생략한 경우는 허용).
   - **응답**: JSON-RPC 요청은 `200 OK`, notification(`id` 없음)은 `202 Accepted`, `GET /mcp`는 `405 Method Not Allowed`, `DELETE /mcp`는 `204 No Content`, 모든 응답에 `Cache-Control: no-store`를 적용한다.
 - **로컬 `stdio` (`knowledgeos-backend mcp-stdio`)**:

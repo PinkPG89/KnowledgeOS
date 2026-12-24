@@ -42,6 +42,42 @@ pub fn connect_tls_required(url: &str, ca_env_vars: &[&str]) -> Result<Client, P
         .map_err(|err| PgConnectError::Connect(err.to_string()))
 }
 
+/// 호스팅 계정·세션·감사 저장소(`PgAuthStore`)용 `PostgreSQL` 연결을 생성합니다.
+///
+/// 기본적으로 모든 호스트에 `SslMode::Require` TLS + `KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE` 검증을 강제합니다.
+/// 로컬 개발/통합 테스트에서 루프백 전용 `PostgreSQL`에 연결할 때만
+/// `KNOWLEDGEOS_POSTGRES_ALLOW_INSECURE_LOOPBACK=1`로 평문 연결을 명시적으로 허용합니다.
+///
+/// # Errors
+///
+/// 연결 문자열·CA 인증서·TLS 초기화·네트워크 연결에 실패하면 [`PgConnectError`]를 반환합니다.
+pub fn connect_accounts_postgres(url: &str) -> Result<Client, PgConnectError> {
+    let mut config: Config = url.parse().map_err(|_| PgConnectError::InvalidConfig)?;
+    config.connect_timeout(CONNECT_TIMEOUT);
+
+    let allow_insecure_loopback = matches!(
+        env::var(ALLOW_INSECURE_LOOPBACK_ENV)
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "true" | "TRUE")
+    );
+    if allow_insecure_loopback && is_loopback_only_pg(&config) {
+        return config
+            .connect(NoTls)
+            .map_err(|err| PgConnectError::Connect(err.to_string()));
+    }
+
+    config.ssl_mode(SslMode::Require);
+    let tls = build_tls_connector(&[
+        "KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE",
+        "KNOWLEDGEOS_POSTGRES_CA_FILE",
+    ])?;
+    config
+        .connect(MakeTlsConnector::new(tls))
+        .map_err(|err| PgConnectError::Connect(err.to_string()))
+}
+
 /// `PgObjectStorage`용 `PostgreSQL` 연결을 생성합니다.
 ///
 /// 기본적으로 모든 호스트에 `SslMode::Require` TLS를 강제합니다. 로컬 개발/통합 테스트에서

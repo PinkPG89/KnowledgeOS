@@ -9,11 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::{
-    application::web_access::{WebAccess, WebAccounts},
-    config::AppConfig,
-    state::AppState,
-};
+use crate::{application::web_access::WebAccess, config::AppConfig, state::AppState};
 
 use super::{
     handler::handle_message,
@@ -58,8 +54,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: Bo
         return forbidden_origin_response();
     }
 
-    let accounts = state.current_web_accounts().await;
-    let Some(access) = authenticate_bearer(&accounts, &headers) else {
+    let Some(access) = authenticate_bearer(&state, &headers).await else {
         return unauthorized_response();
     };
 
@@ -132,9 +127,9 @@ fn validate_optional_origin(config: &AppConfig, headers: &HeaderMap) -> bool {
     }
 }
 
-/// `Authorization: Bearer <account_id>:<login_token>` 또는
-/// `Authorization: Bearer <login_token>` + `X-KnowledgeOS-Account: <account_id>`를 검증합니다.
-fn authenticate_bearer(accounts: &WebAccounts, headers: &HeaderMap) -> Option<WebAccess> {
+/// `Authorization: Bearer <account_id>:<token>`, `Authorization: Bearer <kos_pat_...>`,
+/// 또는 `Authorization: Bearer <token>` + `X-KnowledgeOS-Account: <account_id>`를 검증합니다.
+async fn authenticate_bearer(state: &AppState, headers: &HeaderMap) -> Option<WebAccess> {
     let raw_auth = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let bearer = raw_auth
         .strip_prefix("Bearer ")
@@ -151,14 +146,14 @@ fn authenticate_bearer(accounts: &WebAccounts, headers: &HeaderMap) -> Option<We
         {
             return None;
         }
-        (id, token)
+        (Some(id), token)
     } else {
-        let id = headers.get(ACCOUNT_HEADER)?.to_str().ok()?;
+        let id = headers.get(ACCOUNT_HEADER).and_then(|v| v.to_str().ok());
         (id, bearer)
     };
 
     let secret = Zeroizing::new(raw_token.to_owned());
-    accounts.authenticate_token(account_id, &secret)
+    state.authenticate_mcp_bearer(account_id, &secret).await
 }
 
 fn unauthorized_response() -> Response {

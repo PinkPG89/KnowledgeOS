@@ -82,6 +82,29 @@ impl SyncStore {
         Ok(())
     }
 
+    /// 특정 계정에 등록된 모든 활성 동기화 기기의 접근 자격을 즉시 일괄 폐기합니다.
+    ///
+    /// 계정 비활성화(`disabled`) 시 기존 동기화 기기가 추가 요청을 수행하지 못하도록 차단합니다.
+    ///
+    /// # Errors
+    ///
+    /// DB 업데이트에 실패하면 [`SyncStoreError::Database`]를 반환합니다.
+    pub fn revoke_all_devices_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<usize, SyncStoreError> {
+        let conn = self.lock_conn()?;
+        let changed = conn
+            .execute(
+                "UPDATE sync_devices
+                 SET revoked_at = ?1
+                 WHERE account_id = ?2 AND revoked_at IS NULL",
+                params![now_rfc3339(), account_id],
+            )
+            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        Ok(changed)
+    }
+
     /// Bearer 기기 토큰을 검증하고 활성(미폐기) 기기 정보를 반환합니다.
     ///
     /// # Errors

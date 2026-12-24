@@ -136,6 +136,38 @@ impl VaultOrganizer {
         Ok(path.clone())
     }
 
+    /// 호스팅 사용자의 개인 전용 폴더(`users/<user_id>`)를 symlink/경로 탈출 검증과 함께 멱등 생성합니다.
+    ///
+    /// # Errors
+    ///
+    /// 사용자 ID가 유효한 경로 세그먼트가 아니거나 Vault 경계 정책 위반 또는 I/O 오류가 발생하면 [`VaultOpError`]를 반환합니다.
+    pub fn ensure_user_folder(&self, user_id: &str) -> Result<CanonicalPath, VaultOpError> {
+        let path = CanonicalPath::parse(&format!("users/{user_id}"))
+            .map_err(|_| VaultOpError::InvalidRequest("invalid user folder path"))?;
+        let _guard = self
+            .op_lock
+            .lock()
+            .map_err(|_| VaultOpError::LockPoisoned)?;
+        ensure_parent_directories_safe(&self.vault, &path)?;
+        let absolute = self.vault.resolve_parent_for_create(&path)?;
+        match fs::symlink_metadata(&absolute) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(VaultOpError::Vault(
+                VaultError::SymlinkNotAllowed(path.to_string()),
+            )),
+            Ok(meta) if meta.is_dir() => Ok(path),
+            Ok(_) => Err(VaultOpError::AlreadyExists(path.to_string())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&absolute)
+                    .map_err(|source| map_create_dir_error(path.as_str(), source))?;
+                Ok(path)
+            }
+            Err(source) => Err(VaultOpError::Io {
+                path: path.to_string(),
+                source,
+            }),
+        }
+    }
+
     fn scan_scoped_notes(&self, scope: Option<&CanonicalPath>) -> Vec<MarkdownPath> {
         let (start_dir, mut segments) = match scope {
             Some(scope_path) => match self.vault.resolve_existing(scope_path) {

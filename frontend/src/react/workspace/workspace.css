@@ -263,7 +263,8 @@ button:enabled {
 
 .workspace-sign-in input,
 .workspace-sign-in button,
-.workspace-logout {
+.workspace-logout,
+.workspace-admin-toggle {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -271,7 +272,41 @@ button:enabled {
   background: var(--surface-raised);
 }
 
-.workspace-sign-in button {
+.workspace-admin-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: #fff;
+  background: var(--accent);
+}
+
+.workspace-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.workspace-auth-tabs button {
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.workspace-auth-tabs button[aria-selected='true'] {
+  border-color: var(--accent);
+  color: #fff;
+  background: var(--accent);
+}
+
+.workspace-invite-preview,
+.workspace-auth-notice {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 0.88rem;
+}
+
+.workspace-sign-in form button[type='submit'] {
   color: white;
   background: var(--accent);
 }

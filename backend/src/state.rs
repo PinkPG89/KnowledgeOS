@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::{
     application::{
         indexed_markdown_writer::IndexedMarkdownWriter,
-        web_access::{WebAccounts, WebSessions},
+        web_access::{HostedAuthStore, LoginRateLimiter, WebAccess, WebAccounts, WebSessions},
     },
     config::AppConfig,
     infrastructure::{
@@ -38,6 +38,10 @@ use crate::{
 pub struct AppState {
     pub(crate) web_sessions: WebSessions,
     pub(crate) live_web_accounts: LiveWebAccounts,
+    /// 호스팅 모드(`KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL`)에서 단건 DB 조회·영속 세션·초대·감사 저장소
+    pub hosted_auth: Option<Arc<dyn HostedAuthStore>>,
+    /// `(계정 ID, IP)`별 로그인 실패 Rate Limiter 및 코어 비례 Argon2id 동시성 제한기
+    pub(crate) login_rate_limiter: LoginRateLimiter,
     /// 검증 완료된 읽기 전용 전역 설정 정보
     pub config: AppConfig,
     /// 물리적 파일 시스템의 경계와 보안 격리를 관리하는 Vault 리소스를 저장
@@ -108,7 +112,14 @@ impl AppState {
         self
     }
 
-    /// 현재 유효한 웹 계정 스냅샷을 반환합니다(호스팅 모드에서 TTL 만료 시 비동기 블로킹 재조회).
+    /// 호스팅 모드용 영속 인증·계정·초대·감사 저장소([`HostedAuthStore`])를 주입합니다.
+    #[must_use]
+    pub fn with_hosted_auth(mut self, store: Arc<dyn HostedAuthStore>) -> Self {
+        self.hosted_auth = Some(store);
+        self
+    }
+
+    /// 현재 유효한 웹 계정 스냅샷을 반환합니다(독립/리허설 모드).
     pub async fn current_web_accounts(&self) -> WebAccounts {
         if !self.live_web_accounts.is_stale() {
             return self.live_web_accounts.snapshot();
@@ -117,6 +128,48 @@ impl AppState {
         tokio::task::spawn_blocking(move || live.reload_if_stale())
             .await
             .unwrap_or_else(|_| self.live_web_accounts.snapshot())
+    }
+
+    /// 계정 ID의 실시간 활성 권한을 조회합니다.
+    ///
+    /// 호스팅 모드에서는 30초 캐시 없이 DB 단건 조회로 즉시 비활성화/권한 변경을 반영합니다.
+    pub async fn resolve_active_access(&self, account_id: &str) -> Option<WebAccess> {
+        if let Some(store) = self.hosted_auth.clone() {
+            let id = account_id.to_owned();
+            if let Ok(Ok(Some(access))) =
+                tokio::task::spawn_blocking(move || store.resolve_active_access(&id)).await
+            {
+                return Some(access);
+            }
+            return None;
+        }
+        self.current_web_accounts().await.resolve_access(account_id)
+    }
+
+    /// Streamable HTTP `/mcp`의 Bearer 자격증명을 검증합니다.
+    ///
+    /// 호스팅 모드에서는 `api_tokens` 테이블의 Scoped MCP 토큰(`kos_pat_...`)을 우선 검증하고,
+    /// 별도 구성된 정적 `WebAccounts` 토큰이 있으면 하위 호환 경로로도 검증합니다.
+    pub async fn authenticate_mcp_bearer(
+        &self,
+        account_id: Option<&str>,
+        raw_token: &str,
+    ) -> Option<WebAccess> {
+        if let Some(store) = self.hosted_auth.clone() {
+            let expected = account_id.map(str::to_owned);
+            let token = raw_token.to_owned();
+            if let Ok(Ok(Some(access))) = tokio::task::spawn_blocking(move || {
+                store.authenticate_api_token(expected.as_deref(), &token)
+            })
+            .await
+            {
+                return Some(access);
+            }
+        }
+        let id = account_id?;
+        self.current_web_accounts()
+            .await
+            .authenticate_token(id, raw_token)
     }
 
     fn initialize_internal(
@@ -180,6 +233,8 @@ impl AppState {
         Ok(Self {
             web_sessions: WebSessions::default(),
             live_web_accounts,
+            hosted_auth: None,
+            login_rate_limiter: LoginRateLimiter::default(),
             config,
             vault,
             markdown_reader,

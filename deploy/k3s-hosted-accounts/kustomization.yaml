@@ -2,7 +2,26 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../k3s
+images:
+  - name: localhost/pinkpg/knowledgeos-backend
+    newTag: 84370fba1153
+  - name: localhost/pinkpg/knowledgeos-frontend
+    newTag: 84370fba1153
 patches:
+  - target:
+      kind: PersistentVolumeClaim
+      name: knowledgeos-rehearsal-vault
+    patch: |
+      - op: replace
+        path: /metadata/name
+        value: knowledgeos-vault
+  - target:
+      kind: PersistentVolumeClaim
+      name: knowledgeos-rehearsal-state
+    patch: |
+      - op: replace
+        path: /metadata/name
+        value: knowledgeos-state
   - patch: |
       apiVersion: apps/v1
       kind: Deployment
@@ -11,12 +30,51 @@ patches:
         namespace: apps
       spec:
         template:
+          metadata:
+            labels:
+              monitoring.pinkpg.hs/exclude: null
           spec:
+            initContainers:
+              - name: seed-rehearsal-vault
+                $patch: delete
             containers:
               - name: backend
                 env:
+                  - name: KNOWLEDGEOS_WEB_ACCOUNTS_FILE
+                    $patch: delete
                   - name: KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL
                     valueFrom:
                       secretKeyRef:
                         name: knowledgeos-postgres
                         key: accounts-url
+                  - name: KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE
+                    value: /etc/knowledgeos/postgres-ca/ca.crt
+                volumeMounts:
+                  - name: accounts
+                    $patch: delete
+                  - name: postgres-ca
+                    mountPath: /etc/knowledgeos/postgres-ca
+                    readOnly: true
+            volumes:
+              - name: accounts
+                $patch: delete
+              - name: vault
+                persistentVolumeClaim:
+                  claimName: knowledgeos-vault
+              - name: state
+                persistentVolumeClaim:
+                  claimName: knowledgeos-state
+              - name: postgres-ca
+                configMap:
+                  name: knowledgeos-postgres-ca
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: knowledgeos-frontend
+        namespace: apps
+      spec:
+        template:
+          metadata:
+            labels:
+              monitoring.pinkpg.hs/exclude: null
