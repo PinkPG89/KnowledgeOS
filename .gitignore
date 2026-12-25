@@ -1,5 +1,6 @@
 .venv/
-graphify-out/cache/
+.archify/
+graphify-out/
 .cargo-home/
 .rustup-home/
 backend/target/
