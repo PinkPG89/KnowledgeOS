@@ -59,6 +59,7 @@ pub struct NativeProvisioningResources {
     trusted_bootstrap: TrustedLocalProvisioningBootstrap<LocalProvisioningTokenStore>,
     runtime: OsNativeProvisioningRuntime,
     key_lifecycle_runtime: OsNativeKeyLifecycleRuntime,
+    #[cfg_attr(not(unix), allow(dead_code))]
     trusted_session_issuer: OsTrustedLocalSessionHandoffIssuer,
     session_gateway: OsLocalSessionGateway,
 }

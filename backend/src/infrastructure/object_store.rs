@@ -579,6 +579,7 @@ fn sync_directory(path: &Path) -> Result<(), ObjectStoreError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn sync_directory(_path: &Path) -> Result<(), ObjectStoreError> {
     Ok(())
 }

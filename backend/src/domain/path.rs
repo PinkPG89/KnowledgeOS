@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use thiserror::Error;
 
@@ -80,6 +80,14 @@ impl fmt::Display for CanonicalPath {
     }
 }
 
+impl FromStr for CanonicalPath {
+    type Err = PathError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
 /// 문자열 슬라이스로부터 `CanonicalPath` 구조체 생성을 시도할 수 있도록 `TryFrom` 트레이트를 구현합니다.
 /// `try_from`을 호출하면 내부적으로 `parse` 함수가 자동 구동됩니다.
 impl TryFrom<&str> for CanonicalPath {
@@ -155,6 +163,14 @@ impl AsRef<str> for MarkdownPath {
 impl fmt::Display for MarkdownPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for MarkdownPath {
+    type Err = PathError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
     }
 }
 
@@ -260,6 +276,14 @@ impl AsRef<str> for AttachmentPath {
 impl fmt::Display for AttachmentPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.canonical.fmt(formatter)
+    }
+}
+
+impl FromStr for AttachmentPath {
+    type Err = PathError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
     }
 }
 

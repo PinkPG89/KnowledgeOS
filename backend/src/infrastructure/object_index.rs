@@ -753,6 +753,7 @@ fn reject_symlink_if_present(path: &Path) -> Result<(), ObjectIndexError> {
     }
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn set_private_permissions(path: &Path) -> Result<(), ObjectIndexError> {
     #[cfg(unix)]
     {

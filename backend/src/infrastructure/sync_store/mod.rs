@@ -401,6 +401,7 @@ fn reject_symlink_file(path: &Path) -> Result<(), SyncStoreError> {
     }
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn restrict_file_permissions(path: &Path) -> Result<(), SyncStoreError> {
     #[cfg(unix)]
     {

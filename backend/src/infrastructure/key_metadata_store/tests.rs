@@ -1,4 +1,6 @@
-use std::{fs, thread};
+#[cfg(unix)]
+use std::fs;
+use std::thread;
 
 use rusqlite::Connection;
 use tempfile::TempDir;

@@ -295,6 +295,7 @@ fn open_lock_file(path: &Path) -> Result<File, VaultIdentityStoreError> {
     Ok(file)
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn set_private_permissions(path: &Path, file: &File) -> Result<(), VaultIdentityStoreError> {
     #[cfg(unix)]
     {
@@ -336,6 +337,7 @@ fn sync_directory(path: &Path) -> Result<(), VaultIdentityStoreError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn sync_directory(_path: &Path) -> Result<(), VaultIdentityStoreError> {
     Ok(())
 }

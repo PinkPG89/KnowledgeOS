@@ -581,6 +581,7 @@ fn reject_symlink_if_present(path: &Path) -> Result<(), GuardedOsKeyringStoreErr
     }
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn set_private_permissions(path: &Path, file: &File) -> Result<(), GuardedOsKeyringStoreError> {
     #[cfg(unix)]
     {
@@ -659,9 +660,10 @@ pub type GuardedOsSecretStoreError = GuardedOsKeyringStoreError;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::fs;
     use std::{
         collections::HashMap,
-        fs,
         sync::{Arc, Barrier, Mutex},
         thread,
         time::Duration,

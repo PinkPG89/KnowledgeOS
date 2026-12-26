@@ -404,6 +404,7 @@ fn sync_directory(path: &Path) -> Result<(), BlobStoreError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn sync_directory(_path: &Path) -> Result<(), BlobStoreError> {
     Ok(())
 }
@@ -460,6 +461,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{BlobStore, BlobStoreError, BlobWriteDisposition};
+    #[cfg(unix)]
     use crate::domain::knowledge_object::identity::BlobId;
 
     const MAX_BYTES: u64 = 1024 * 1024;

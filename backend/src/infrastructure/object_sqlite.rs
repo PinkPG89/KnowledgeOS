@@ -388,6 +388,7 @@ fn reject_symlink_database(path: &Path) -> Result<(), ObjectStorageError> {
     }
 }
 
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn restrict_database_permissions(path: &Path) -> Result<(), ObjectStorageError> {
     #[cfg(unix)]
     {
