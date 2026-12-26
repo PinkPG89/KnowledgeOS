@@ -41,16 +41,17 @@ async fn search(
         .search_root(query.path_prefix.as_ref())
         .map_err(|_| ApiError::web_access_denied())?
         .cloned();
-    let index = state
-        .search_index
-        .clone()
-        .ok_or_else(ApiError::search_unavailable)?;
+    if state.search_index.is_none() {
+        return Err(ApiError::search_unavailable());
+    }
     let search_query = query.clone();
-    let results =
-        tokio::task::spawn_blocking(move || index.search_scoped(&search_query, root.as_ref()))
-            .await
-            .map_err(|error| ApiError::task_failure(&error))?
-            .map_err(|error| ApiError::from_search(&error))?;
+    let state_for_search = state.clone();
+    let results = tokio::task::spawn_blocking(move || {
+        state_for_search.search_scoped_fresh(&search_query, root.as_ref())
+    })
+    .await
+    .map_err(|error| ApiError::task_failure(&error))?
+    .map_err(|error| ApiError::from_search(&error))?;
     Ok(Json(SearchResponse::from_query(query, results)))
 }
 

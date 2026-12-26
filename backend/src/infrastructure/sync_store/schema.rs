@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS local_journal (
     journal_id TEXT PRIMARY KEY,
     operation_kind TEXT NOT NULL,
     entity_id TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
     expected_hash TEXT,
     target_hash TEXT,
     backup_content TEXT,

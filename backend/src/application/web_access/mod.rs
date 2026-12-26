@@ -7,13 +7,12 @@ pub(crate) mod rate_limit;
 mod sessions;
 
 pub use accounts::{InvalidWebAccounts, WebAccounts};
-pub(crate) use accounts::{PasswordAccount, validate_account};
+pub(crate) use accounts::validate_account;
 pub use hosted::{
     ApiTokenRecord, AuditEventRecord, CreateApiTokenRequest, CreateInviteRequest, CreatedApiToken,
     CreatedInvite, DEFAULT_INVITE_TTL_HOURS, HostedAuthError, HostedAuthOutcome, HostedAuthStore,
-    HostedUserRecord, InMemoryHostedAuthStore, InvitePreview, InviteRecord, MAX_INVITE_TTL_HOURS,
-    QuotaPatch, RegisterPendingRequest, RegisterWithInviteRequest, UpdateUserOutcome,
-    UpdateUserRequest,
+    HostedUserRecord, InvitePreview, InviteRecord, MAX_INVITE_TTL_HOURS, QuotaPatch,
+    RegisterPendingRequest, RegisterWithInviteRequest, UpdateUserOutcome, UpdateUserRequest,
 };
 pub(crate) mod passwords;
 pub(crate) use permissions::DirectoryAccess;

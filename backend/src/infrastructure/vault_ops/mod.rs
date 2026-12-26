@@ -142,6 +142,19 @@ impl VaultOrganizer {
     ///
     /// 사용자 ID가 유효한 경로 세그먼트가 아니거나 Vault 경계 정책 위반 또는 I/O 오류가 발생하면 [`VaultOpError`]를 반환합니다.
     pub fn ensure_user_folder(&self, user_id: &str) -> Result<CanonicalPath, VaultOpError> {
+        self.ensure_user_folder_checked(user_id)
+            .map(|(path, _)| path)
+    }
+
+    /// 호스팅 사용자의 개인 전용 폴더(`users/<user_id>`)를 생성하고, 이번에 새로 생성되었는지 여부도 반환합니다.
+    ///
+    /// # Errors
+    ///
+    /// 사용자 ID가 유효한 경로 세그먼트가 아니거나 Vault 경계 정책 위반 또는 I/O 오류가 발생하면 [`VaultOpError`]를 반환합니다.
+    pub fn ensure_user_folder_checked(
+        &self,
+        user_id: &str,
+    ) -> Result<(CanonicalPath, bool), VaultOpError> {
         let path = CanonicalPath::parse(&format!("users/{user_id}"))
             .map_err(|_| VaultOpError::InvalidRequest("invalid user folder path"))?;
         let _guard = self
@@ -154,17 +167,31 @@ impl VaultOrganizer {
             Ok(meta) if meta.file_type().is_symlink() => Err(VaultOpError::Vault(
                 VaultError::SymlinkNotAllowed(path.to_string()),
             )),
-            Ok(meta) if meta.is_dir() => Ok(path),
+            Ok(meta) if meta.is_dir() => Ok((path, false)),
             Ok(_) => Err(VaultOpError::AlreadyExists(path.to_string())),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 fs::create_dir(&absolute)
                     .map_err(|source| map_create_dir_error(path.as_str(), source))?;
-                Ok(path)
+                Ok((path, true))
             }
             Err(source) => Err(VaultOpError::Io {
                 path: path.to_string(),
                 source,
             }),
+        }
+    }
+
+    /// 초대 가입 트랜잭션이 실패했을 때 방금 만든 빈 `users/<user_id>` 폴더만 안전하게 정리합니다.
+    /// 비어 있지 않은 폴더는 `fs::remove_dir`가 거부하므로 기존 사용자 데이터는 절대 삭제되지 않습니다.
+    pub fn rollback_empty_user_folder(&self, user_id: &str) {
+        let Ok(path) = CanonicalPath::parse(&format!("users/{user_id}")) else {
+            return;
+        };
+        let Ok(_guard) = self.op_lock.lock() else {
+            return;
+        };
+        if let Ok(absolute) = self.vault.resolve_existing(&path) {
+            let _ = fs::remove_dir(&absolute);
         }
     }
 

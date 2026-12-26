@@ -43,11 +43,7 @@ enum RunMode {
     },
 }
 
-/// `KnowledgeOS` 백엔드 서버의 메인 진입점(Entry Point)입니다.
-///
-/// `#[tokio::main]` 매크로는 Rust의 표준 비동기 런타임인 `tokio`를 활성화하여
-/// 비동기 함수인 `async fn main()`을 실행할 수 있도록 변환해 줍니다.
-/// 이 함수는 에러 발생 시 `Result` 타입의 에러(`AppError`)를 반환합니다.
+/// `KnowledgeOS` 백엔드 진입점입니다.
 #[tokio::main]
 #[allow(clippy::too_many_lines)]
 async fn main() -> Result<(), AppError> {
@@ -72,12 +68,9 @@ async fn main() -> Result<(), AppError> {
         .await
         .map_err(|_| AppError::WebAccountStore)?;
     }
-    // 1. 환경 변수로부터 서버 설정을 읽어옵니다. (기본값 설정 제공)
-    // `?` 연산자는 에러 발생 시 즉시 에러를 반환(early return)하는 Rust의 문법입니다.
     let config = AppConfig::from_env()?;
 
-    // 2. 디버깅 및 분석용 로깅(Tracing) 시스템을 초기화합니다.
-    //    MCP stdio 모드에서는 stdout이 JSON-RPC 전용 채널이므로 로그를 반드시 stderr로 보냅니다.
+    // MCP stdio 모드에서는 stdout이 JSON-RPC 전용 채널이므로 로그를 반드시 stderr로 보냅니다.
     match &run_mode {
         RunMode::McpStdio { .. } => init_tracing_stderr(&config.log_filter)?,
         RunMode::Serve | RunMode::BootstrapLocalAuth => init_tracing(&config.log_filter)?,
@@ -305,19 +298,9 @@ async fn bootstrap_local_auth(config: &AppConfig) -> Result<(), AppError> {
     Ok(())
 }
 
-/// `tracing` 라이브러리를 통해 출력되는 로그 이벤트를 JSON 포맷으로 표준 출력(stdout)에 기록합니다.
-///
-/// * `log_filter`: 로그 출력 수준을 제어하는 필터 정보 (예: "info", "debug")
-///
-/// 이 JSON 형식의 로그는 향후 컨테이너 환경(Docker), 중앙 로그 수집기(Loki),
-/// 혹은 분산 추적 시스템(OpenTelemetry) 등으로 전달 및 수집하기 용이합니다.
+/// 구조화된 JSON 로그를 stdout으로 초기화합니다.
 fn init_tracing(log_filter: &str) -> Result<(), AppError> {
-    // 로그 수준을 판별하기 위한 필터 규칙을 파싱합니다.
     let filter = EnvFilter::try_new(log_filter)?;
-
-    // 콘솔(stdout) 포맷을 설정합니다.
-    // `.json()` 체이닝을 통해 사람이 읽기 쉬운 텍스트가 아닌 JSON 포맷의 구조화된 로그를 생성합니다.
-    // `.try_init()`을 통해 로깅 시스템을 가동하며, 실패 시 에러를 AppError 형태로 변환해 반환합니다.
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .json()

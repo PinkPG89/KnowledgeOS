@@ -12,7 +12,7 @@ use crate::{
     application::web_access::{
         AccountStatus, ApiTokenRecord, CreateApiTokenRequest, HostedAuthOutcome, InvitePreview,
         PlatformRole, RegisterPendingRequest, RegisterWithInviteRequest, Role, SESSION_TTL,
-        SessionError, WebAccess,
+        SessionError, WebAccess, validate_account,
     },
     config::AppConfig,
     state::AppState,
@@ -49,8 +49,8 @@ impl FromRequestParts<AppState> for AuthenticatedWebRequest {
             .web_sessions
             .resolve(token, expected_account(&parts.headers))
             .map_err(map_session_error)?;
-        let accounts = state.current_web_accounts().await;
-        let live_access = accounts
+        let live_access = state
+            .static_web_accounts()
             .resolve_access(&session_access.id)
             .ok_or_else(ApiError::web_login_required)?;
         Ok(Self(live_access))
@@ -136,7 +136,7 @@ async fn login(
         _ => return Err(ApiError::invalid_web_login()),
     };
 
-    let client_key = client_rate_limit_key(&headers);
+    let client_key = client_rate_limit_key(&state.config, &headers);
     if let Some(retry_after) = state
         .login_rate_limiter
         .check_blocked(&request.id, &client_key)
@@ -150,7 +150,7 @@ async fn login(
         return hosted_login(&state, store, &headers, request.id, secret, &client_key).await;
     }
 
-    let accounts = state.current_web_accounts().await;
+    let accounts = state.static_web_accounts().clone();
     let id = request.id.clone();
     let access = if accounts.has_password_verifier() {
         let permit = state
@@ -272,8 +272,18 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
 
 async fn peek_invite(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(raw_token): Path<String>,
 ) -> Result<Json<InvitePreview>, ApiError> {
+    let client_key = client_rate_limit_key(&state.config, &headers);
+    if let Some(retry_after) = state
+        .login_rate_limiter
+        .check_scope_blocked("invite_peek", &client_key)
+    {
+        return Err(ApiError::web_login_rate_limited(
+            retry_after.as_secs().max(1),
+        ));
+    }
     let store = state
         .hosted_auth
         .clone()
@@ -281,9 +291,21 @@ async fn peek_invite(
     let token = Zeroizing::new(raw_token);
     let preview = tokio::task::spawn_blocking(move || store.peek_invite(&token))
         .await
-        .map_err(|err| ApiError::task_failure(&err))?
-        .map_err(ApiError::from_hosted_auth)?;
-    Ok(Json(preview))
+        .map_err(|err| ApiError::task_failure(&err))?;
+    match preview {
+        Ok(preview) => {
+            state
+                .login_rate_limiter
+                .record_scope_success("invite_peek", &client_key);
+            Ok(Json(preview))
+        }
+        Err(err) => {
+            state
+                .login_rate_limiter
+                .record_scope_failure("invite_peek", &client_key);
+            Err(ApiError::from_hosted_auth(err))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -312,11 +334,25 @@ async fn register(
     body: Result<Json<RegisterBody>, JsonRejection>,
 ) -> Result<(StatusCode, Json<RegisterResponse>), ApiError> {
     require_origin(&state.config, &headers)?;
+    let client_key = client_rate_limit_key(&state.config, &headers);
+    if let Some(retry_after) = state
+        .login_rate_limiter
+        .check_scope_blocked("register", &client_key)
+    {
+        return Err(ApiError::web_login_rate_limited(
+            retry_after.as_secs().max(1),
+        ));
+    }
+
     let store = state
         .hosted_auth
         .clone()
         .ok_or_else(ApiError::hosted_auth_unavailable)?;
     let Json(payload) = body.map_err(|_| ApiError::invalid_registration_request())?;
+    let permit = state
+        .login_rate_limiter
+        .try_acquire_verification_permit()
+        .ok_or_else(ApiError::web_login_busy)?;
     let password = Zeroizing::new(payload.password);
 
     if let Some(invite_token) = payload
@@ -324,40 +360,25 @@ async fn register(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
     {
-        let req = RegisterWithInviteRequest {
-            invite_token: Zeroizing::new(invite_token),
-            user_id: payload.id,
-            display_name: payload.display_name,
-            password,
-        };
-        let organizer = state.vault_organizer.clone();
-        let user = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-            let (user, auto_folder) = store
-                .register_with_invite(&req)
-                .map_err(ApiError::from_hosted_auth)?;
-            if auto_folder {
-                organizer
-                    .ensure_user_folder(&user.id)
-                    .map_err(ApiError::from_vault_op)?;
-            }
-            Ok(user)
-        })
-        .await
-        .map_err(|err| ApiError::task_failure(&err))??;
-
-        return Ok((
-            StatusCode::CREATED,
-            Json(RegisterResponse {
-                id: user.id,
-                display_name: user.display_name,
-                status: user.status,
-                role: user.doc_role,
-                root: user.scope_root,
-            }),
-        ));
+        return register_with_invite_flow(
+            &state,
+            store,
+            permit,
+            &client_key,
+            RegisterWithInviteRequest {
+                invite_token: Zeroizing::new(invite_token),
+                user_id: payload.id,
+                display_name: payload.display_name,
+                password,
+            },
+        )
+        .await;
     }
 
     if !state.config.allow_self_registration {
+        state
+            .login_rate_limiter
+            .record_scope_failure("register", &client_key);
         return Err(ApiError::web_access_denied());
     }
 
@@ -366,13 +387,102 @@ async fn register(
         display_name: payload.display_name.unwrap_or_default(),
         password,
     };
-    let user = tokio::task::spawn_blocking(move || store.register_pending_approval(&req))
-        .await
-        .map_err(|err| ApiError::task_failure(&err))?
-        .map_err(ApiError::from_hosted_auth)?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        store.register_pending_approval(&req)
+    })
+    .await
+    .map_err(|err| ApiError::task_failure(&err))?;
+    let user = match outcome {
+        Ok(user) => {
+            state
+                .login_rate_limiter
+                .record_scope_success("register", &client_key);
+            user
+        }
+        Err(err) => {
+            state
+                .login_rate_limiter
+                .record_scope_failure("register", &client_key);
+            return Err(ApiError::from_hosted_auth(err));
+        }
+    };
 
     Ok((
         StatusCode::ACCEPTED,
+        Json(RegisterResponse {
+            id: user.id,
+            display_name: user.display_name,
+            status: user.status,
+            role: user.doc_role,
+            root: user.scope_root,
+        }),
+    ))
+}
+
+async fn register_with_invite_flow(
+    state: &AppState,
+    store: std::sync::Arc<dyn crate::application::web_access::HostedAuthStore>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    client_key: &str,
+    req: RegisterWithInviteRequest,
+) -> Result<(StatusCode, Json<RegisterResponse>), ApiError> {
+    let organizer = state.vault_organizer.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+        let _permit = permit;
+        let preview = store
+            .peek_invite(&req.invite_token)
+            .map_err(ApiError::from_hosted_auth)?;
+        let mut created_folder_user_id: Option<String> = None;
+        if preview.auto_create_user_folder {
+            let normalized_id = req.user_id.trim();
+            if validate_account(normalized_id, preview.doc_role, "").is_err() {
+                return Err(ApiError::invalid_registration_request());
+            }
+            let (_, created) = organizer
+                .ensure_user_folder_checked(normalized_id)
+                .map_err(ApiError::from_vault_op)?;
+            if created {
+                created_folder_user_id = Some(normalized_id.to_owned());
+            }
+        }
+        match store.register_with_invite(&req) {
+            Ok((user, auto_folder)) => {
+                if auto_folder {
+                    organizer
+                        .ensure_user_folder(&user.id)
+                        .map_err(ApiError::from_vault_op)?;
+                }
+                Ok(user)
+            }
+            Err(err) => {
+                if let Some(id) = created_folder_user_id {
+                    organizer.rollback_empty_user_folder(&id);
+                }
+                Err(ApiError::from_hosted_auth(err))
+            }
+        }
+    })
+    .await
+    .map_err(|err| ApiError::task_failure(&err))?;
+
+    let user = match outcome {
+        Ok(user) => {
+            state
+                .login_rate_limiter
+                .record_scope_success("register", client_key);
+            user
+        }
+        Err(err) => {
+            state
+                .login_rate_limiter
+                .record_scope_failure("register", client_key);
+            return Err(err);
+        }
+    };
+
+    Ok((
+        StatusCode::CREATED,
         Json(RegisterResponse {
             id: user.id,
             display_name: user.display_name,
@@ -501,15 +611,9 @@ pub(super) fn check_optional_origin(
     }
 }
 
-fn client_rate_limit_key(headers: &HeaderMap) -> String {
-    if let Some(forwarded) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return forwarded.to_owned();
+fn client_rate_limit_key(config: &AppConfig, headers: &HeaderMap) -> String {
+    if !config.trust_proxy_headers {
+        return "direct".to_owned();
     }
     if let Some(real_ip) = headers
         .get("x-real-ip")
@@ -518,6 +622,14 @@ fn client_rate_limit_key(headers: &HeaderMap) -> String {
         .filter(|s| !s.is_empty())
     {
         return real_ip.to_owned();
+    }
+    // 앞단에 클라이언트가 위조 값을 주입할 수 있으므로 신뢰 프록시가 덧붙인 rightmost 항목을 사용한다.
+    if let Some(forwarded) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.rsplit(',').map(str::trim).find(|s| !s.is_empty()))
+    {
+        return forwarded.to_owned();
     }
     "direct".to_owned()
 }
@@ -572,4 +684,32 @@ fn session_cookie(config: &AppConfig, token: &str, max_age: u64) -> Result<Heade
     let mut cookie = HeaderValue::from_str(&cookie).map_err(|_| ApiError::internal())?;
     cookie.set_sensitive(true);
     Ok(cookie)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::client_rate_limit_key;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn ignores_forwarded_headers_unless_proxy_is_explicitly_trusted() {
+        let mut config = AppConfig::for_test("/tmp/kos-rate-limit-test");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.5, 100.64.0.9"),
+        );
+        headers.insert("x-real-ip", HeaderValue::from_static("100.64.0.9"));
+
+        assert_eq!(client_rate_limit_key(&config, &headers), "direct");
+
+        config.trust_proxy_headers = true;
+        assert_eq!(client_rate_limit_key(&config, &headers), "100.64.0.9");
+
+        headers.remove("x-real-ip");
+        // Spoofed leftmost IP must be ignored in favor of rightmost proxy-appended IP.
+        assert_eq!(client_rate_limit_key(&config, &headers), "100.64.0.9");
+    }
 }

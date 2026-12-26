@@ -307,6 +307,8 @@ describe('Hosted registration and OpsAdmin panel', () => {
       root.render(<WebWorkspace />)
     })
 
+    // 1회용 초대 토큰은 파싱 직후 브라우저 주소창/히스토리에서 즉시 제거되어야 한다.
+    expect(window.location.search).toBe('')
     expect(container.textContent).toContain('초대 확인됨')
     expect(container.textContent).toContain('users/<id>')
 

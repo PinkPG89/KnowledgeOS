@@ -1,11 +1,10 @@
-use std::{collections::HashMap, fmt, sync::Mutex, time::Duration};
+use std::{fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::domain::path::CanonicalPath;
@@ -67,13 +66,21 @@ pub fn api_token_digest(raw_token: &str) -> Option<TokenDigest> {
     Some(hasher.finalize().into())
 }
 
-pub(crate) fn generate_hex_secret() -> Result<Zeroizing<String>, HostedAuthError> {
+/// 256비트 CSPRNG 16진수 비밀 토큰을 생성합니다.
+///
+/// # Errors
+/// OS 엔트로피 소스에 접근할 수 없으면 [`HostedAuthError::Unavailable`]를 반환합니다.
+pub fn generate_hex_secret() -> Result<Zeroizing<String>, HostedAuthError> {
     let mut random = Zeroizing::new([0_u8; 32]);
     getrandom::getrandom(random.as_mut()).map_err(|_| HostedAuthError::Unavailable)?;
     Ok(Zeroizing::new(hex::encode(random.as_ref())))
 }
 
-pub(crate) fn generate_api_token_secret() -> Result<Zeroizing<String>, HostedAuthError> {
+/// `kos_pat_` 접두사가 붙은 Scoped API/MCP 토큰 원문을 생성합니다.
+///
+/// # Errors
+/// OS 엔트로피 소스에 접근할 수 없으면 [`HostedAuthError::Unavailable`]를 반환합니다.
+pub fn generate_api_token_secret() -> Result<Zeroizing<String>, HostedAuthError> {
     let hex = generate_hex_secret()?;
     Ok(Zeroizing::new(format!(
         "{API_TOKEN_PREFIX}{}",
@@ -81,7 +88,29 @@ pub(crate) fn generate_api_token_secret() -> Result<Zeroizing<String>, HostedAut
     )))
 }
 
-pub(crate) fn validate_display_name(raw: &str) -> Result<String, HostedAuthError> {
+/// 비밀번호 정책을 검증하고 Argon2id PHC 해시를 생성합니다.
+///
+/// # Errors
+/// 비밀번호 정책을 위반하면 [`HostedAuthError::InvalidPassword`]를 반환합니다.
+pub fn hash_hosted_password(password: &str) -> Result<String, HostedAuthError> {
+    passwords::hash_password(password).ok_or(HostedAuthError::InvalidPassword)
+}
+
+#[must_use]
+pub fn verify_hosted_password(password: &str, phc_hash: &str) -> bool {
+    passwords::verify_password(password, phc_hash)
+}
+
+#[must_use]
+pub fn dummy_hosted_password_hash() -> Option<String> {
+    passwords::dummy_hash()
+}
+
+/// 표시명을 정규화하고 길이·제어문자 정책을 검증합니다.
+///
+/// # Errors
+/// 길이 초과 또는 제어문자가 포함되면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn validate_display_name(raw: &str) -> Result<String, HostedAuthError> {
     let trimmed = raw.trim();
     if trimmed.len() > MAX_DISPLAY_NAME_LEN || trimmed.bytes().any(|b| b.is_ascii_control()) {
         return Err(HostedAuthError::InvalidInput("invalid display_name"));
@@ -89,7 +118,11 @@ pub(crate) fn validate_display_name(raw: &str) -> Result<String, HostedAuthError
     Ok(trimmed.to_owned())
 }
 
-pub(crate) fn validate_token_label(raw: &str) -> Result<String, HostedAuthError> {
+/// API 토큰 라벨을 정규화하고 공백·길이·제어문자 정책을 검증합니다.
+///
+/// # Errors
+/// 비어 있거나 길이 초과 또는 제어문자가 포함되면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn validate_token_label(raw: &str) -> Result<String, HostedAuthError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_TOKEN_LABEL_LEN
@@ -100,7 +133,11 @@ pub(crate) fn validate_token_label(raw: &str) -> Result<String, HostedAuthError>
     Ok(trimmed.to_owned())
 }
 
-pub(crate) fn validate_scope_root(raw: &str) -> Result<String, HostedAuthError> {
+/// Vault 접근 범위 경로(`scope_root`)를 정규화·검증합니다.
+///
+/// # Errors
+/// 경로 형식이 유효하지 않으면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn validate_scope_root(raw: &str) -> Result<String, HostedAuthError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -110,15 +147,265 @@ pub(crate) fn validate_scope_root(raw: &str) -> Result<String, HostedAuthError> 
     Ok(parsed.to_string())
 }
 
-pub(crate) fn validate_user_id(id: &str) -> Result<(), HostedAuthError> {
+/// 호스팅 사용자 ID 형식을 검증합니다.
+///
+/// # Errors
+/// 허용되지 않는 문자나 길이이면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn validate_user_id(id: &str) -> Result<(), HostedAuthError> {
     validate_account(id, Role::Reader, "")
         .map(|_| ())
         .map_err(|_| HostedAuthError::InvalidInput("invalid user id"))
 }
 
-pub(crate) fn format_rfc3339(ts: OffsetDateTime) -> String {
+#[must_use]
+pub fn format_rfc3339(ts: OffsetDateTime) -> String {
     ts.format(&Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
+}
+
+/// 계정 메타데이터로부터 [`WebAccess`]를 조립합니다.
+///
+/// # Errors
+/// 저장된 `scope_root`가 유효한 경로가 아니면 [`HostedAuthError::Unavailable`]를 반환합니다.
+pub fn access_from_fields(
+    id: String,
+    doc_role: Role,
+    scope_root: &str,
+    platform_role: PlatformRole,
+) -> Result<WebAccess, HostedAuthError> {
+    let root = if scope_root.is_empty() {
+        None
+    } else {
+        Some(CanonicalPath::parse(scope_root).map_err(|_| HostedAuthError::Unavailable)?)
+    };
+    Ok(WebAccess::new(id, doc_role, root).with_platform_role(platform_role))
+}
+
+/// 소유자 계정 권한과 Scoped API 토큰의 유효 권한 교집합을 계산합니다.
+///
+/// # Errors
+/// 저장된 토큰 `scope_root`가 손상되었으면 [`HostedAuthError::Unavailable`]를 반환합니다.
+pub fn intersect_token_access(
+    owner: &WebAccess,
+    token_role: Role,
+    token_scope_root: &str,
+) -> Result<Option<WebAccess>, HostedAuthError> {
+    let token_root = if token_scope_root.is_empty() {
+        None
+    } else {
+        Some(CanonicalPath::parse(token_scope_root).map_err(|_| HostedAuthError::Unavailable)?)
+    };
+    Ok(owner.intersect(token_role, token_root.as_ref()))
+}
+
+/// 새 API 토큰의 역할·범위가 소유자 계정 권한을 초과하지 않는지 검증합니다.
+///
+/// # Errors
+/// 범위 경로가 잘못되었거나 소유자 권한을 초과하면 [`HostedAuthError`]를 반환합니다.
+pub fn ensure_token_within_owner_scope(
+    owner: &WebAccess,
+    token_role: Role,
+    raw_scope_root: &str,
+) -> Result<String, HostedAuthError> {
+    let scope_root = validate_scope_root(raw_scope_root)?;
+    let token_root = if scope_root.is_empty() {
+        None
+    } else {
+        Some(
+            CanonicalPath::parse(&scope_root)
+                .map_err(|_| HostedAuthError::InvalidInput("invalid scope_root"))?,
+        )
+    };
+    if token_role == Role::Editor && !owner.can_edit() {
+        return Err(HostedAuthError::TokenExceedsUserScope);
+    }
+    if !scope_contains(owner.root.as_ref(), token_root.as_ref()) {
+        return Err(HostedAuthError::TokenExceedsUserScope);
+    }
+    Ok(scope_root)
+}
+
+/// API 토큰 만료 일수(1..=3650일 또는 무기한)를 검증합니다.
+///
+/// # Errors
+/// 0일이면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn validate_token_expiry_days(expires_in_days: Option<u64>) -> Result<Option<i64>, HostedAuthError> {
+    match expires_in_days {
+        Some(0) => Err(HostedAuthError::InvalidInput(
+            "expires_in_days must be positive",
+        )),
+        Some(days) => Ok(Some(i64::try_from(days.min(3650)).unwrap_or(90))),
+        None => Ok(None),
+    }
+}
+
+/// 초대 생성 요청의 공통 도메인 불변 조건을 검증하고 정규화된 값을 반환합니다.
+pub struct ValidatedInviteInput {
+    pub display_name: String,
+    pub scope_root: String,
+    pub expires_in_hours: i64,
+}
+
+/// # Errors
+/// 입력 필드·할당량·만료 시간이 정책을 위반하면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn validate_create_invite(
+    request: &CreateInviteRequest,
+) -> Result<ValidatedInviteInput, HostedAuthError> {
+    if let Some(suggested) = request.suggested_user_id.as_deref() {
+        validate_user_id(suggested)?;
+    }
+    let display_name = validate_display_name(&request.display_name)?;
+    let scope_root = if request.auto_create_user_folder {
+        String::new()
+    } else {
+        validate_scope_root(&request.scope_root)?
+    };
+    if let Some(quota) = request.storage_quota_bytes
+        && quota <= 0
+    {
+        return Err(HostedAuthError::InvalidInput(
+            "storage_quota_bytes must be positive",
+        ));
+    }
+    if request.expires_in_hours == 0 || request.expires_in_hours > MAX_INVITE_TTL_HOURS {
+        return Err(HostedAuthError::InvalidInput("invalid expires_in_hours"));
+    }
+    Ok(ValidatedInviteInput {
+        display_name,
+        scope_root,
+        expires_in_hours: i64::try_from(request.expires_in_hours).unwrap_or(48),
+    })
+}
+
+/// 초대 기반 가입 시 최종 표시명과 `scope_root`를 결정합니다.
+#[must_use]
+pub fn resolve_invite_display_and_scope(
+    user_id: &str,
+    requested_display: Option<String>,
+    invite_display: &str,
+    invite_scope: &str,
+    auto_folder: bool,
+) -> (String, String) {
+    let scope_root = if auto_folder {
+        format!("users/{user_id}")
+    } else {
+        invite_scope.to_owned()
+    };
+    let display_name = requested_display
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if invite_display.is_empty() {
+                user_id.to_owned()
+            } else {
+                invite_display.to_owned()
+            }
+        });
+    (display_name, scope_root)
+}
+
+/// 사용자 상태 전이 종류입니다.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserStatusTransition {
+    Unchanged,
+    Disabled,
+    Approved,
+    Enabled,
+}
+
+/// 사용자 갱신 요청을 기존 레코드와 병합한 도메인 상태 전이 결과입니다.
+pub struct ResolvedUserPatch {
+    pub next_display: String,
+    pub next_status: AccountStatus,
+    pub next_platform: PlatformRole,
+    pub next_doc_role: Role,
+    pub next_scope: String,
+    pub next_quota: Option<i64>,
+    pub status_transition: UserStatusTransition,
+    pub needs_last_admin_check: bool,
+    pub role_or_scope_changed: bool,
+}
+
+/// 사용자 수정 패치를 검증하고 상태 전이 플래그를 일관되게 계산합니다.
+///
+/// # Errors
+/// 표시명, `scope_root`, 또는 `storage_quota`가 유효하지 않으면 [`HostedAuthError::InvalidInput`]을 반환합니다.
+pub fn resolve_user_patch(
+    existing: &HostedUserRecord,
+    patch: &UpdateUserRequest,
+) -> Result<ResolvedUserPatch, HostedAuthError> {
+    let validated_display = patch
+        .display_name
+        .as_deref()
+        .map(validate_display_name)
+        .transpose()?;
+    let validated_scope = patch
+        .scope_root
+        .as_deref()
+        .map(validate_scope_root)
+        .transpose()?;
+    if let QuotaPatch::Bytes(quota) = patch.storage_quota
+        && quota <= 0
+    {
+        return Err(HostedAuthError::InvalidInput(
+            "storage_quota_bytes must be positive",
+        ));
+    }
+
+    let next_status = patch.status.unwrap_or(existing.status);
+    let next_platform = patch.platform_role.unwrap_or(existing.platform_role);
+    let next_doc_role = patch.doc_role.unwrap_or(existing.doc_role);
+    let next_scope = validated_scope.unwrap_or_else(|| existing.scope_root.clone());
+    let next_display = validated_display.unwrap_or_else(|| existing.display_name.clone());
+    let next_quota = match patch.storage_quota {
+        QuotaPatch::Unchanged => existing.storage_quota_bytes,
+        QuotaPatch::Unlimited => None,
+        QuotaPatch::Bytes(bytes) => Some(bytes),
+    };
+
+    let was_active_admin = existing.status == AccountStatus::Active
+        && existing.platform_role == PlatformRole::OpsAdmin;
+    let stays_active_admin =
+        next_status == AccountStatus::Active && next_platform == PlatformRole::OpsAdmin;
+
+    let status_transition =
+        if existing.status != AccountStatus::Disabled && next_status == AccountStatus::Disabled {
+            UserStatusTransition::Disabled
+        } else if existing.status == AccountStatus::PendingApproval
+            && next_status == AccountStatus::Active
+        {
+            UserStatusTransition::Approved
+        } else if existing.status == AccountStatus::Disabled && next_status == AccountStatus::Active
+        {
+            UserStatusTransition::Enabled
+        } else {
+            UserStatusTransition::Unchanged
+        };
+    let role_or_scope_changed = existing.doc_role != next_doc_role
+        || existing.scope_root != next_scope
+        || existing.platform_role != next_platform;
+
+    Ok(ResolvedUserPatch {
+        next_display,
+        next_status,
+        next_platform,
+        next_doc_role,
+        next_scope,
+        next_quota,
+        status_transition,
+        needs_last_admin_check: was_active_admin && !stays_active_admin,
+        role_or_scope_changed,
+    })
+}
+
+/// 마지막 활성 `ops_admin` 보호 규칙을 강제합니다.
+///
+/// # Errors
+/// 다른 활성 관리자가 0명이면 [`HostedAuthError::LastAdminProtected`]를 반환합니다.
+pub fn ensure_remaining_active_admin(remaining_other_admins: usize) -> Result<(), HostedAuthError> {
+    if remaining_other_admins == 0 {
+        return Err(HostedAuthError::LastAdminProtected);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Error)]
@@ -455,1039 +742,4 @@ pub trait HostedAuthStore: Send + Sync + fmt::Debug {
         limit: usize,
         before_seq: Option<i64>,
     ) -> Result<Vec<AuditEventRecord>, HostedAuthError>;
-}
-
-// ---------------------------------------------------------------------------
-// In-memory reference implementation for hermetic contract tests
-// ---------------------------------------------------------------------------
-
-#[derive(Clone)]
-struct MemUser {
-    record: HostedUserRecord,
-    password_hash: String,
-}
-
-#[derive(Clone)]
-struct MemInvite {
-    invite_id: String,
-    token_sha256: TokenDigest,
-    suggested_user_id: Option<String>,
-    display_name: String,
-    doc_role: Role,
-    scope_root: String,
-    auto_create_user_folder: bool,
-    storage_quota_bytes: Option<i64>,
-    created_by: String,
-    expires_at: OffsetDateTime,
-    consumed_by: Option<String>,
-    consumed_at: Option<OffsetDateTime>,
-    revoked_at: Option<OffsetDateTime>,
-    created_at: OffsetDateTime,
-}
-
-#[derive(Clone)]
-struct MemSession {
-    user_id: String,
-    expires_at: OffsetDateTime,
-    revoked_at: Option<OffsetDateTime>,
-}
-
-#[derive(Clone)]
-struct MemApiToken {
-    token_id: String,
-    user_id: String,
-    label: String,
-    token_sha256: TokenDigest,
-    doc_role: Role,
-    scope_root: String,
-    expires_at: Option<OffsetDateTime>,
-    last_used_at: Option<OffsetDateTime>,
-    revoked_at: Option<OffsetDateTime>,
-    created_at: OffsetDateTime,
-}
-
-#[derive(Default)]
-struct MemState {
-    users: HashMap<String, MemUser>,
-    invites: Vec<MemInvite>,
-    sessions: HashMap<TokenDigest, MemSession>,
-    api_tokens: Vec<MemApiToken>,
-    audit_events: Vec<AuditEventRecord>,
-    next_seq: i64,
-}
-
-/// 외부 `PostgreSQL` 없이 통합 계약 테스트에서 동일한 호스팅 계약을 검증하기 위한 인메모리 구현체입니다.
-pub struct InMemoryHostedAuthStore {
-    state: Mutex<MemState>,
-    dummy_password_hash: String,
-}
-
-impl fmt::Debug for InMemoryHostedAuthStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InMemoryHostedAuthStore")
-            .finish_non_exhaustive()
-    }
-}
-
-impl Default for InMemoryHostedAuthStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl InMemoryHostedAuthStore {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            state: Mutex::new(MemState::default()),
-            dummy_password_hash: passwords::dummy_hash()
-                .unwrap_or_else(|| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()),
-        }
-    }
-
-    /// 부트스트랩 관리자 또는 초기 계정을 직접 시드합니다(`set-web-account [--admin]`에 해당).
-    ///
-    /// # Errors
-    /// 입력이나 비밀번호 정책이 위반되면 [`HostedAuthError`]를 반환합니다.
-    pub fn upsert_bootstrap_account(
-        &self,
-        id: &str,
-        role: Role,
-        scope_root: &str,
-        password: &str,
-        is_admin: bool,
-    ) -> Result<HostedUserRecord, HostedAuthError> {
-        validate_user_id(id)?;
-        let scope_root = validate_scope_root(scope_root)?;
-        let password_hash =
-            passwords::hash_password(password).ok_or(HostedAuthError::InvalidPassword)?;
-        let now = OffsetDateTime::now_utc();
-        let now_str = format_rfc3339(now);
-        let platform_role = if is_admin {
-            PlatformRole::OpsAdmin
-        } else {
-            PlatformRole::User
-        };
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let created_at = guard
-            .users
-            .get(id)
-            .map_or_else(|| now_str.clone(), |u| u.record.created_at.clone());
-        let record = HostedUserRecord {
-            id: id.to_owned(),
-            display_name: id.to_owned(),
-            platform_role,
-            status: AccountStatus::Active,
-            vault_id: "default".to_owned(),
-            doc_role: role,
-            scope_root: scope_root.clone(),
-            storage_quota_bytes: None,
-            created_at,
-            updated_at: now_str,
-            disabled_at: None,
-        };
-        guard.users.insert(
-            id.to_owned(),
-            MemUser {
-                record: record.clone(),
-                password_hash,
-            },
-        );
-        push_mem_audit(
-            &mut guard,
-            Some(id),
-            Some(id),
-            if is_admin {
-                "bootstrap_admin"
-            } else {
-                "account_provisioned"
-            },
-            json!({
-                "platform_role": platform_role.as_str(),
-                "doc_role": role.as_str(),
-                "scope_root": scope_root,
-            }),
-            now,
-        );
-        Ok(record)
-    }
-}
-
-fn mem_user_to_access(user: &HostedUserRecord) -> Result<WebAccess, HostedAuthError> {
-    let root = if user.scope_root.is_empty() {
-        None
-    } else {
-        Some(CanonicalPath::parse(&user.scope_root).map_err(|_| HostedAuthError::Unavailable)?)
-    };
-    Ok(WebAccess::new(user.id.clone(), user.doc_role, root).with_platform_role(user.platform_role))
-}
-
-fn mem_invite_to_record(inv: &MemInvite, now: OffsetDateTime) -> InviteRecord {
-    let status = if inv.consumed_at.is_some() {
-        "consumed"
-    } else if inv.revoked_at.is_some() {
-        "revoked"
-    } else if inv.expires_at <= now {
-        "expired"
-    } else {
-        "active"
-    };
-    InviteRecord {
-        invite_id: inv.invite_id.clone(),
-        suggested_user_id: inv.suggested_user_id.clone(),
-        display_name: inv.display_name.clone(),
-        doc_role: inv.doc_role,
-        scope_root: inv.scope_root.clone(),
-        auto_create_user_folder: inv.auto_create_user_folder,
-        storage_quota_bytes: inv.storage_quota_bytes,
-        created_by: inv.created_by.clone(),
-        expires_at: format_rfc3339(inv.expires_at),
-        consumed_by: inv.consumed_by.clone(),
-        consumed_at: inv.consumed_at.map(format_rfc3339),
-        revoked_at: inv.revoked_at.map(format_rfc3339),
-        created_at: format_rfc3339(inv.created_at),
-        status: status.to_owned(),
-    }
-}
-
-fn push_mem_audit(
-    state: &mut MemState,
-    actor: Option<&str>,
-    target: Option<&str>,
-    action: &str,
-    details: Value,
-    now: OffsetDateTime,
-) {
-    state.next_seq += 1;
-    let seq = state.next_seq;
-    state.audit_events.push(AuditEventRecord {
-        seq,
-        actor_user_id: actor.map(str::to_owned),
-        target_user_id: target.map(str::to_owned),
-        action: action.to_owned(),
-        details,
-        occurred_at: format_rfc3339(now),
-    });
-}
-
-impl HostedAuthStore for InMemoryHostedAuthStore {
-    fn authenticate_password(
-        &self,
-        user_id: &str,
-        password: &str,
-    ) -> Result<HostedAuthOutcome, HostedAuthError> {
-        let user = {
-            let guard = self
-                .state
-                .lock()
-                .map_err(|_| HostedAuthError::Unavailable)?;
-            guard.users.get(user_id).cloned()
-        };
-        let hash = user
-            .as_ref()
-            .map_or(self.dummy_password_hash.as_str(), |u| {
-                u.password_hash.as_str()
-            });
-        let verified = passwords::verify_password(password, hash);
-        let Some(user) = user else {
-            return Ok(HostedAuthOutcome::InvalidCredentials);
-        };
-        if !verified {
-            return Ok(HostedAuthOutcome::InvalidCredentials);
-        }
-        match user.record.status {
-            AccountStatus::Active => {
-                Ok(HostedAuthOutcome::Active(mem_user_to_access(&user.record)?))
-            }
-            AccountStatus::PendingApproval => Ok(HostedAuthOutcome::PendingApproval),
-            AccountStatus::Disabled => Ok(HostedAuthOutcome::Disabled),
-        }
-    }
-
-    fn issue_session(
-        &self,
-        user_id: &str,
-        previous_token: Option<&str>,
-        ttl: Duration,
-    ) -> Result<Zeroizing<String>, HostedAuthError> {
-        let token = generate_hex_secret()?;
-        let digest = hosted_session_digest(&token).ok_or(HostedAuthError::Unavailable)?;
-        let prev_digest = previous_token.and_then(hosted_session_digest);
-        let now = OffsetDateTime::now_utc();
-        let ttl_secs = i64::try_from(ttl.as_secs()).unwrap_or(8 * 3600);
-        let expires_at = now + time::Duration::seconds(ttl_secs);
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        if let Some(prev) = prev_digest
-            && let Some(sess) = guard.sessions.get_mut(&prev)
-        {
-            sess.revoked_at = Some(now);
-        }
-        guard.sessions.insert(
-            digest,
-            MemSession {
-                user_id: user_id.to_owned(),
-                expires_at,
-                revoked_at: None,
-            },
-        );
-        Ok(token)
-    }
-
-    fn resolve_session(
-        &self,
-        token: &str,
-        expected_account: Option<&str>,
-    ) -> Result<WebAccess, HostedAuthError> {
-        let digest = hosted_session_digest(token).ok_or(HostedAuthError::InvalidSession)?;
-        let now = OffsetDateTime::now_utc();
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let sess = guard
-            .sessions
-            .get(&digest)
-            .ok_or(HostedAuthError::InvalidSession)?;
-        if sess.revoked_at.is_some() || sess.expires_at <= now {
-            return Err(HostedAuthError::InvalidSession);
-        }
-        if expected_account.is_some_and(|exp| exp != sess.user_id) {
-            return Err(HostedAuthError::InvalidSession);
-        }
-        let user = guard
-            .users
-            .get(&sess.user_id)
-            .ok_or(HostedAuthError::InvalidSession)?;
-        if user.record.status != AccountStatus::Active {
-            return Err(HostedAuthError::InvalidSession);
-        }
-        mem_user_to_access(&user.record)
-    }
-
-    fn revoke_session(
-        &self,
-        token: Option<&str>,
-        expected_account: Option<&str>,
-    ) -> Result<(), HostedAuthError> {
-        let Some(digest) = token.and_then(hosted_session_digest) else {
-            return Ok(());
-        };
-        let now = OffsetDateTime::now_utc();
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        if let Some(sess) = guard.sessions.get_mut(&digest) {
-            if expected_account.is_some_and(|exp| exp != sess.user_id) {
-                return Err(HostedAuthError::InvalidSession);
-            }
-            sess.revoked_at = Some(now);
-        }
-        Ok(())
-    }
-
-    fn resolve_active_access(&self, user_id: &str) -> Result<Option<WebAccess>, HostedAuthError> {
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let Some(user) = guard.users.get(user_id) else {
-            return Ok(None);
-        };
-        if user.record.status != AccountStatus::Active {
-            return Ok(None);
-        }
-        Ok(Some(mem_user_to_access(&user.record)?))
-    }
-
-    fn authenticate_api_token(
-        &self,
-        expected_account: Option<&str>,
-        raw_token: &str,
-    ) -> Result<Option<WebAccess>, HostedAuthError> {
-        let Some(digest) = api_token_digest(raw_token) else {
-            return Ok(None);
-        };
-        let now = OffsetDateTime::now_utc();
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let Some(pos) = guard
-            .api_tokens
-            .iter()
-            .position(|t| t.token_sha256 == digest)
-        else {
-            return Ok(None);
-        };
-        let token = &guard.api_tokens[pos];
-        if token.revoked_at.is_some()
-            || token.expires_at.is_some_and(|exp| exp <= now)
-            || expected_account.is_some_and(|exp| exp != token.user_id)
-        {
-            return Ok(None);
-        }
-        let user_id = token.user_id.clone();
-        let token_role = token.doc_role;
-        let token_scope_root = token.scope_root.clone();
-        let Some(user) = guard.users.get(&user_id) else {
-            return Ok(None);
-        };
-        if user.record.status != AccountStatus::Active {
-            return Ok(None);
-        }
-        let user_access = mem_user_to_access(&user.record)?;
-        let token_root = if token_scope_root.is_empty() {
-            None
-        } else {
-            Some(
-                CanonicalPath::parse(&token_scope_root)
-                    .map_err(|_| HostedAuthError::Unavailable)?,
-            )
-        };
-        let effective = user_access.intersect(token_role, token_root.as_ref());
-        if effective.is_some() {
-            guard.api_tokens[pos].last_used_at = Some(now);
-        }
-        Ok(effective)
-    }
-
-    fn peek_invite(&self, raw_token: &str) -> Result<InvitePreview, HostedAuthError> {
-        let digest = invite_token_digest(raw_token).ok_or(HostedAuthError::InvalidInvite)?;
-        let now = OffsetDateTime::now_utc();
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let inv = guard
-            .invites
-            .iter()
-            .find(|i| i.token_sha256 == digest)
-            .ok_or(HostedAuthError::InvalidInvite)?;
-        if inv.consumed_at.is_some() || inv.revoked_at.is_some() || inv.expires_at <= now {
-            return Err(HostedAuthError::InvalidInvite);
-        }
-        Ok(InvitePreview {
-            invite_id: inv.invite_id.clone(),
-            suggested_user_id: inv.suggested_user_id.clone(),
-            display_name: inv.display_name.clone(),
-            doc_role: inv.doc_role,
-            scope_root: inv.scope_root.clone(),
-            auto_create_user_folder: inv.auto_create_user_folder,
-            expires_at: format_rfc3339(inv.expires_at),
-        })
-    }
-
-    fn register_with_invite(
-        &self,
-        request: &RegisterWithInviteRequest,
-    ) -> Result<(HostedUserRecord, bool), HostedAuthError> {
-        validate_user_id(&request.user_id)?;
-        let digest =
-            invite_token_digest(&request.invite_token).ok_or(HostedAuthError::InvalidInvite)?;
-        let password_hash =
-            passwords::hash_password(&request.password).ok_or(HostedAuthError::InvalidPassword)?;
-        let requested_display = request
-            .display_name
-            .as_deref()
-            .map(validate_display_name)
-            .transpose()?;
-
-        let now = OffsetDateTime::now_utc();
-        let now_str = format_rfc3339(now);
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        if guard.users.contains_key(&request.user_id) {
-            return Err(HostedAuthError::AccountAlreadyExists);
-        }
-        let pos = guard
-            .invites
-            .iter()
-            .position(|i| i.token_sha256 == digest)
-            .ok_or(HostedAuthError::InvalidInvite)?;
-        let inv = &guard.invites[pos];
-        if inv.consumed_at.is_some() || inv.revoked_at.is_some() || inv.expires_at <= now {
-            return Err(HostedAuthError::InvalidInvite);
-        }
-        let auto_folder = inv.auto_create_user_folder;
-        let scope_root = if auto_folder {
-            format!("users/{}", request.user_id)
-        } else {
-            inv.scope_root.clone()
-        };
-        let display_name = requested_display
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if inv.display_name.is_empty() {
-                    request.user_id.clone()
-                } else {
-                    inv.display_name.clone()
-                }
-            });
-        let doc_role = inv.doc_role;
-        let quota = inv.storage_quota_bytes;
-        let invite_id = inv.invite_id.clone();
-
-        let record = HostedUserRecord {
-            id: request.user_id.clone(),
-            display_name,
-            platform_role: PlatformRole::User,
-            status: AccountStatus::Active,
-            vault_id: "default".to_owned(),
-            doc_role,
-            scope_root: scope_root.clone(),
-            storage_quota_bytes: quota,
-            created_at: now_str.clone(),
-            updated_at: now_str,
-            disabled_at: None,
-        };
-        guard.users.insert(
-            request.user_id.clone(),
-            MemUser {
-                record: record.clone(),
-                password_hash,
-            },
-        );
-        guard.invites[pos].consumed_by = Some(request.user_id.clone());
-        guard.invites[pos].consumed_at = Some(now);
-        push_mem_audit(
-            &mut guard,
-            Some(&request.user_id),
-            Some(&request.user_id),
-            "user_registered",
-            json!({
-                "mode": "invite",
-                "invite_id": invite_id,
-                "doc_role": doc_role.as_str(),
-                "scope_root": scope_root,
-                "auto_create_user_folder": auto_folder,
-            }),
-            now,
-        );
-        Ok((record, auto_folder))
-    }
-
-    fn register_pending_approval(
-        &self,
-        request: &RegisterPendingRequest,
-    ) -> Result<HostedUserRecord, HostedAuthError> {
-        validate_user_id(&request.user_id)?;
-        let display_name = validate_display_name(&request.display_name)?;
-        let password_hash =
-            passwords::hash_password(&request.password).ok_or(HostedAuthError::InvalidPassword)?;
-        let now = OffsetDateTime::now_utc();
-        let now_str = format_rfc3339(now);
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        if guard.users.contains_key(&request.user_id) {
-            return Err(HostedAuthError::AccountAlreadyExists);
-        }
-        let record = HostedUserRecord {
-            id: request.user_id.clone(),
-            display_name: if display_name.is_empty() {
-                request.user_id.clone()
-            } else {
-                display_name
-            },
-            platform_role: PlatformRole::User,
-            status: AccountStatus::PendingApproval,
-            vault_id: "default".to_owned(),
-            doc_role: Role::Reader,
-            scope_root: String::new(),
-            storage_quota_bytes: None,
-            created_at: now_str.clone(),
-            updated_at: now_str,
-            disabled_at: None,
-        };
-        guard.users.insert(
-            request.user_id.clone(),
-            MemUser {
-                record: record.clone(),
-                password_hash,
-            },
-        );
-        push_mem_audit(
-            &mut guard,
-            Some(&request.user_id),
-            Some(&request.user_id),
-            "user_registered",
-            json!({ "mode": "pending_approval" }),
-            now,
-        );
-        Ok(record)
-    }
-
-    fn create_invite(
-        &self,
-        actor_user_id: &str,
-        request: &CreateInviteRequest,
-    ) -> Result<CreatedInvite, HostedAuthError> {
-        if let Some(suggested) = request.suggested_user_id.as_deref() {
-            validate_user_id(suggested)?;
-        }
-        let display_name = validate_display_name(&request.display_name)?;
-        let scope_root = if request.auto_create_user_folder {
-            String::new()
-        } else {
-            validate_scope_root(&request.scope_root)?
-        };
-        if let Some(quota) = request.storage_quota_bytes
-            && quota <= 0
-        {
-            return Err(HostedAuthError::InvalidInput(
-                "storage_quota_bytes must be positive",
-            ));
-        }
-        if request.expires_in_hours == 0 || request.expires_in_hours > MAX_INVITE_TTL_HOURS {
-            return Err(HostedAuthError::InvalidInput("invalid expires_in_hours"));
-        }
-        let raw_token = generate_hex_secret()?;
-        let digest = invite_token_digest(&raw_token).ok_or(HostedAuthError::Unavailable)?;
-        let invite_id = Uuid::now_v7().to_string();
-        let now = OffsetDateTime::now_utc();
-        let expires_at =
-            now + time::Duration::hours(i64::try_from(request.expires_in_hours).unwrap_or(48));
-
-        let inv = MemInvite {
-            invite_id: invite_id.clone(),
-            token_sha256: digest,
-            suggested_user_id: request.suggested_user_id.clone(),
-            display_name,
-            doc_role: request.doc_role,
-            scope_root: scope_root.clone(),
-            auto_create_user_folder: request.auto_create_user_folder,
-            storage_quota_bytes: request.storage_quota_bytes,
-            created_by: actor_user_id.to_owned(),
-            expires_at,
-            consumed_by: None,
-            consumed_at: None,
-            revoked_at: None,
-            created_at: now,
-        };
-        let record = mem_invite_to_record(&inv, now);
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        guard.invites.push(inv);
-        push_mem_audit(
-            &mut guard,
-            Some(actor_user_id),
-            request.suggested_user_id.as_deref(),
-            "invite_created",
-            json!({
-                "invite_id": invite_id,
-                "doc_role": request.doc_role.as_str(),
-                "scope_root": scope_root,
-                "auto_create_user_folder": request.auto_create_user_folder,
-            }),
-            now,
-        );
-        Ok(CreatedInvite { record, raw_token })
-    }
-
-    fn list_invites(&self) -> Result<Vec<InviteRecord>, HostedAuthError> {
-        let now = OffsetDateTime::now_utc();
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let mut items: Vec<InviteRecord> = guard
-            .invites
-            .iter()
-            .map(|i| mem_invite_to_record(i, now))
-            .collect();
-        items.reverse();
-        Ok(items)
-    }
-
-    fn revoke_invite(&self, actor_user_id: &str, invite_id: &str) -> Result<(), HostedAuthError> {
-        let now = OffsetDateTime::now_utc();
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let inv = guard
-            .invites
-            .iter_mut()
-            .find(|i| i.invite_id == invite_id && i.revoked_at.is_none() && i.consumed_at.is_none())
-            .ok_or(HostedAuthError::InviteNotFound)?;
-        inv.revoked_at = Some(now);
-        push_mem_audit(
-            &mut guard,
-            Some(actor_user_id),
-            None,
-            "invite_revoked",
-            json!({ "invite_id": invite_id }),
-            now,
-        );
-        Ok(())
-    }
-
-    fn list_users(&self) -> Result<Vec<HostedUserRecord>, HostedAuthError> {
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let mut users: Vec<HostedUserRecord> =
-            guard.users.values().map(|u| u.record.clone()).collect();
-        users.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(users)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn update_user(
-        &self,
-        actor_user_id: &str,
-        target_user_id: &str,
-        patch: &UpdateUserRequest,
-    ) -> Result<UpdateUserOutcome, HostedAuthError> {
-        let validated_display = patch
-            .display_name
-            .as_deref()
-            .map(validate_display_name)
-            .transpose()?;
-        let validated_scope = patch
-            .scope_root
-            .as_deref()
-            .map(validate_scope_root)
-            .transpose()?;
-        if let QuotaPatch::Bytes(quota) = patch.storage_quota
-            && quota <= 0
-        {
-            return Err(HostedAuthError::InvalidInput(
-                "storage_quota_bytes must be positive",
-            ));
-        }
-
-        let now = OffsetDateTime::now_utc();
-        let now_str = format_rfc3339(now);
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let existing = guard
-            .users
-            .get(target_user_id)
-            .ok_or(HostedAuthError::UserNotFound)?
-            .record
-            .clone();
-
-        let next_status = patch.status.unwrap_or(existing.status);
-        let next_platform = patch.platform_role.unwrap_or(existing.platform_role);
-        let next_doc_role = patch.doc_role.unwrap_or(existing.doc_role);
-        let next_scope = validated_scope.unwrap_or_else(|| existing.scope_root.clone());
-        let next_display = validated_display.unwrap_or_else(|| existing.display_name.clone());
-        let next_quota = match patch.storage_quota {
-            QuotaPatch::Unchanged => existing.storage_quota_bytes,
-            QuotaPatch::Unlimited => None,
-            QuotaPatch::Bytes(bytes) => Some(bytes),
-        };
-
-        let was_active_admin = existing.status == AccountStatus::Active
-            && existing.platform_role == PlatformRole::OpsAdmin;
-        let stays_active_admin =
-            next_status == AccountStatus::Active && next_platform == PlatformRole::OpsAdmin;
-        if was_active_admin && !stays_active_admin {
-            let other_active_admins = guard
-                .users
-                .values()
-                .filter(|u| {
-                    u.record.id != target_user_id
-                        && u.record.status == AccountStatus::Active
-                        && u.record.platform_role == PlatformRole::OpsAdmin
-                })
-                .count();
-            if other_active_admins == 0 {
-                return Err(HostedAuthError::LastAdminProtected);
-            }
-        }
-
-        let became_disabled =
-            existing.status != AccountStatus::Disabled && next_status == AccountStatus::Disabled;
-        let became_approved = existing.status == AccountStatus::PendingApproval
-            && next_status == AccountStatus::Active;
-        let became_enabled =
-            existing.status == AccountStatus::Disabled && next_status == AccountStatus::Active;
-        let role_or_scope_changed = existing.doc_role != next_doc_role
-            || existing.scope_root != next_scope
-            || existing.platform_role != next_platform;
-
-        let updated = HostedUserRecord {
-            id: existing.id.clone(),
-            display_name: next_display,
-            platform_role: next_platform,
-            status: next_status,
-            vault_id: existing.vault_id,
-            doc_role: next_doc_role,
-            scope_root: next_scope.clone(),
-            storage_quota_bytes: next_quota,
-            created_at: existing.created_at,
-            updated_at: now_str.clone(),
-            disabled_at: if next_status == AccountStatus::Disabled {
-                existing.disabled_at.or(Some(now_str))
-            } else {
-                None
-            },
-        };
-
-        if let Some(entry) = guard.users.get_mut(target_user_id) {
-            entry.record = updated.clone();
-        }
-
-        let mut revoked_sessions = 0_u64;
-        let mut revoked_api_tokens = 0_u64;
-        if became_disabled {
-            for sess in guard.sessions.values_mut() {
-                if sess.user_id == target_user_id && sess.revoked_at.is_none() {
-                    sess.revoked_at = Some(now);
-                    revoked_sessions += 1;
-                }
-            }
-            for token in &mut guard.api_tokens {
-                if token.user_id == target_user_id && token.revoked_at.is_none() {
-                    token.revoked_at = Some(now);
-                    revoked_api_tokens += 1;
-                }
-            }
-            push_mem_audit(
-                &mut guard,
-                Some(actor_user_id),
-                Some(target_user_id),
-                "user_disabled",
-                json!({
-                    "revoked_sessions": revoked_sessions,
-                    "revoked_api_tokens": revoked_api_tokens,
-                }),
-                now,
-            );
-        } else if became_approved {
-            push_mem_audit(
-                &mut guard,
-                Some(actor_user_id),
-                Some(target_user_id),
-                "user_approved",
-                json!({
-                    "doc_role": next_doc_role.as_str(),
-                    "scope_root": next_scope,
-                }),
-                now,
-            );
-        } else if became_enabled {
-            push_mem_audit(
-                &mut guard,
-                Some(actor_user_id),
-                Some(target_user_id),
-                "user_enabled",
-                json!({
-                    "doc_role": next_doc_role.as_str(),
-                    "scope_root": next_scope,
-                }),
-                now,
-            );
-        }
-
-        if role_or_scope_changed && !became_approved {
-            push_mem_audit(
-                &mut guard,
-                Some(actor_user_id),
-                Some(target_user_id),
-                "role_updated",
-                json!({
-                    "platform_role": next_platform.as_str(),
-                    "doc_role": next_doc_role.as_str(),
-                    "scope_root": next_scope,
-                }),
-                now,
-            );
-        }
-
-        Ok(UpdateUserOutcome {
-            user: updated,
-            became_disabled,
-            revoked_sessions,
-            revoked_api_tokens,
-        })
-    }
-
-    fn create_api_token(
-        &self,
-        actor_user_id: &str,
-        target_user_id: &str,
-        request: &CreateApiTokenRequest,
-    ) -> Result<CreatedApiToken, HostedAuthError> {
-        let label = validate_token_label(&request.label)?;
-        let scope_root = validate_scope_root(&request.scope_root)?;
-        let token_root = if scope_root.is_empty() {
-            None
-        } else {
-            Some(
-                CanonicalPath::parse(&scope_root)
-                    .map_err(|_| HostedAuthError::InvalidInput("invalid scope_root"))?,
-            )
-        };
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let user = guard
-            .users
-            .get(target_user_id)
-            .ok_or(HostedAuthError::UserNotFound)?;
-        if user.record.status != AccountStatus::Active {
-            return Err(HostedAuthError::InvalidInput(
-                "target account is not active",
-            ));
-        }
-        let user_access = mem_user_to_access(&user.record)?;
-        if request.doc_role == Role::Editor && !user_access.can_edit() {
-            return Err(HostedAuthError::TokenExceedsUserScope);
-        }
-        if !scope_contains(user_access.root.as_ref(), token_root.as_ref()) {
-            return Err(HostedAuthError::TokenExceedsUserScope);
-        }
-
-        let raw_token = generate_api_token_secret()?;
-        let digest = api_token_digest(&raw_token).ok_or(HostedAuthError::Unavailable)?;
-        let now = OffsetDateTime::now_utc();
-        let expires_at = match request.expires_in_days {
-            Some(0) => {
-                return Err(HostedAuthError::InvalidInput(
-                    "expires_in_days must be positive",
-                ));
-            }
-            Some(days) => {
-                Some(now + time::Duration::days(i64::try_from(days.min(3650)).unwrap_or(90)))
-            }
-            None => None,
-        };
-        let token_id = Uuid::now_v7().to_string();
-        let item = MemApiToken {
-            token_id: token_id.clone(),
-            user_id: target_user_id.to_owned(),
-            label: label.clone(),
-            token_sha256: digest,
-            doc_role: request.doc_role,
-            scope_root: scope_root.clone(),
-            expires_at,
-            last_used_at: None,
-            revoked_at: None,
-            created_at: now,
-        };
-        let record = ApiTokenRecord {
-            token_id: item.token_id.clone(),
-            user_id: item.user_id.clone(),
-            label: item.label.clone(),
-            doc_role: item.doc_role,
-            scope_root: item.scope_root.clone(),
-            expires_at: item.expires_at.map(format_rfc3339),
-            last_used_at: None,
-            revoked_at: None,
-            created_at: format_rfc3339(item.created_at),
-        };
-        guard.api_tokens.push(item);
-        push_mem_audit(
-            &mut guard,
-            Some(actor_user_id),
-            Some(target_user_id),
-            "api_token_created",
-            json!({
-                "token_id": token_id,
-                "label": label,
-                "doc_role": request.doc_role.as_str(),
-                "scope_root": scope_root,
-            }),
-            now,
-        );
-        Ok(CreatedApiToken { record, raw_token })
-    }
-
-    fn list_api_tokens(
-        &self,
-        target_user_id: &str,
-    ) -> Result<Vec<ApiTokenRecord>, HostedAuthError> {
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let mut items: Vec<ApiTokenRecord> = guard
-            .api_tokens
-            .iter()
-            .filter(|t| t.user_id == target_user_id)
-            .map(|t| ApiTokenRecord {
-                token_id: t.token_id.clone(),
-                user_id: t.user_id.clone(),
-                label: t.label.clone(),
-                doc_role: t.doc_role,
-                scope_root: t.scope_root.clone(),
-                expires_at: t.expires_at.map(format_rfc3339),
-                last_used_at: t.last_used_at.map(format_rfc3339),
-                revoked_at: t.revoked_at.map(format_rfc3339),
-                created_at: format_rfc3339(t.created_at),
-            })
-            .collect();
-        items.reverse();
-        Ok(items)
-    }
-
-    fn revoke_api_token(
-        &self,
-        actor_user_id: &str,
-        target_user_id: &str,
-        token_id: &str,
-    ) -> Result<(), HostedAuthError> {
-        let now = OffsetDateTime::now_utc();
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let token = guard
-            .api_tokens
-            .iter_mut()
-            .find(|t| {
-                t.token_id == token_id && t.user_id == target_user_id && t.revoked_at.is_none()
-            })
-            .ok_or(HostedAuthError::TokenNotFound)?;
-        token.revoked_at = Some(now);
-        push_mem_audit(
-            &mut guard,
-            Some(actor_user_id),
-            Some(target_user_id),
-            "api_token_revoked",
-            json!({ "token_id": token_id }),
-            now,
-        );
-        Ok(())
-    }
-
-    fn list_audit_events(
-        &self,
-        limit: usize,
-        before_seq: Option<i64>,
-    ) -> Result<Vec<AuditEventRecord>, HostedAuthError> {
-        let limit = limit.clamp(1, 200);
-        let guard = self
-            .state
-            .lock()
-            .map_err(|_| HostedAuthError::Unavailable)?;
-        let events = guard
-            .audit_events
-            .iter()
-            .rev()
-            .filter(|e| before_seq.is_none_or(|cursor| e.seq < cursor))
-            .take(limit)
-            .cloned()
-            .collect();
-        Ok(events)
-    }
 }

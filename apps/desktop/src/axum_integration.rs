@@ -981,3 +981,129 @@ fn standalone_desktop_two_way_sync_with_central_server_and_conflict_resolution()
     drop(win_core);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "spawns live central + desktop backend processes; run with -- --include-ignored"]
+fn standalone_desktop_preserves_preexisting_local_note_on_first_connect_and_converges_after_restart()
+ {
+    use crate::{local_core::LocalCore, sync};
+
+    let central = BackendServer::start();
+    let seq = SERVER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "knowledgeos-desktop-first-connect-conflict-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+
+    let desk_vault = root.join("desk/vault");
+    let desk_state = root.join("desk/state");
+    fs::create_dir_all(desk_vault.join("team/notes")).unwrap();
+    // Pre-existing local note at the SAME path as the central server's sample.md!
+    let pre_local = "# 공유 문서\n최초 연결 전 로컬 작성본\n";
+    fs::write(desk_vault.join("team/notes/sample.md"), pre_local).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let desk_conn = runtime
+        .block_on(sync::connect_device(
+            &central.address,
+            "editor",
+            &central.editor_key,
+            "FirstConnect-Desktop",
+        ))
+        .expect("connect desk");
+
+    let conflict_entity_id = {
+        let desk_core =
+            LocalCore::start_with_state_root(&desk_vault, &desk_state).expect("desk core");
+        let desk_api = runtime
+            .block_on(Api::login(
+                &desk_core.address_string(),
+                desk_core.account(),
+                desk_core.ephemeral_key(),
+            ))
+            .expect("desk login");
+
+        let status = runtime
+            .block_on(sync::run_sync_cycle(&desk_api, &desk_conn))
+            .expect("first connect sync");
+        assert_eq!(status.conflicts.len(), 1);
+        assert_eq!(status.conflicts[0].path, "team/notes/sample.md");
+        assert_eq!(
+            status.conflicts[0].local_content.as_deref(),
+            Some(pre_local)
+        );
+        assert_eq!(
+            status.conflicts[0].server_content.as_deref(),
+            Some("# 공유 문서\n합성검색\n")
+        );
+        assert_eq!(
+            fs::read_to_string(desk_vault.join("team/notes/sample.md")).unwrap(),
+            pre_local
+        );
+        let eid = status.conflicts[0].entity_id.clone();
+        let _ = runtime.block_on(desk_api.logout());
+        drop(desk_core);
+        eid
+    };
+
+    // Restart standalone desktop core and explicitly resolve with KeepLocal -> converges with central!
+    {
+        let restarted_core =
+            LocalCore::start_with_state_root(&desk_vault, &desk_state).expect("restarted core");
+        let restarted_api = runtime
+            .block_on(Api::login(
+                &restarted_core.address_string(),
+                restarted_core.account(),
+                restarted_core.ephemeral_key(),
+            ))
+            .expect("restarted login");
+
+        let before_resolve = runtime
+            .block_on(sync::fetch_local_status(
+                &restarted_api,
+                Some(&desk_conn),
+                None,
+                false,
+            ))
+            .expect("status after restart");
+        assert_eq!(before_resolve.conflicts.len(), 1);
+        assert_eq!(
+            fs::read_to_string(desk_vault.join("team/notes/sample.md")).unwrap(),
+            pre_local
+        );
+
+        let after_resolve = runtime
+            .block_on(sync::resolve_conflict(
+                &restarted_api,
+                Some(&desk_conn),
+                &conflict_entity_id,
+                true,
+            ))
+            .expect("resolve keep local");
+        assert!(after_resolve.conflicts.is_empty());
+        assert_eq!(after_resolve.pending_outbox, 0);
+        assert_eq!(
+            fs::read_to_string(desk_vault.join("team/notes/sample.md")).unwrap(),
+            pre_local
+        );
+
+        let central_api = runtime
+            .block_on(Api::login(&central.address, "editor", &central.editor_key))
+            .expect("central login");
+        let central_doc = runtime
+            .block_on(central_api.document("team/notes/sample.md"))
+            .expect("central doc");
+        assert_eq!(central_doc.content, pre_local);
+
+        let _ = runtime.block_on(central_api.logout());
+        let _ = runtime.block_on(restarted_api.logout());
+        drop(restarted_core);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -5,14 +5,16 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import os
 from pathlib import Path
+import shutil
 import socket
 import ssl
 import subprocess
 import sys
 import time
 
-KUBECTL = "/home/laevateinn/.local/bin/kubectl"
+KUBECTL = os.environ.get("KUBECTL") or shutil.which("kubectl") or "kubectl"
 NPM_DEPLOY = "deployment/nginx-proxy-manager"
 NPM_NS = "edge"
 NPM_PYTHON = "/opt/certbot/bin/python3"

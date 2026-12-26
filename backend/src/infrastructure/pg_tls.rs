@@ -1,4 +1,7 @@
-//! `PostgreSQL` 연결에 공통 TLS 정책(`SslMode::Require` + 선택적 CA 인증서)을 적용하는 헬퍼입니다.
+//! `PostgreSQL` 연결에 공통 TLS 정책(`SslMode::Require` + `native-tls` 인증서 체인·호스트명/SAN 검증 + 선택적 CA 인증서)을 적용하는 헬퍼입니다.
+//!
+//! `rust-postgres`의 `SslMode`에는 `VerifyFull` 변형이 없으며, `MakeTlsConnector::new(TlsConnector)`와 결합된
+//! `SslMode::Require`가 기본적으로 인증서 체인 검증과 호스트명/SAN 검증(`VerifyFull` 동등)을 모두 강제합니다.
 
 use std::{env, net::IpAddr, time::Duration};
 
@@ -116,6 +119,9 @@ pub fn connect_object_postgres(url: &str) -> Result<Client, PgConnectError> {
 
 fn build_tls_connector(ca_env_vars: &[&str]) -> Result<TlsConnector, PgConnectError> {
     let mut builder = TlsConnector::builder();
+    // 인증서 체인 및 호스트명/SAN 검증(VerifyFull 동등)을 명시적으로 강제합니다.
+    builder.danger_accept_invalid_certs(false);
+    builder.danger_accept_invalid_hostnames(false);
     for env_name in ca_env_vars {
         if let Some(path) = env::var_os(env_name).filter(|v| !v.is_empty()) {
             let pem = std::fs::read(path).map_err(|_| PgConnectError::InvalidCaCertificate)?;

@@ -7,6 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    application::memory_governance::govern_search_snippet,
     domain::{path::MarkdownPath, search::SearchQuery},
     state::AppState,
 };
@@ -82,10 +83,10 @@ async fn create_grounded_draft(
         .filter(|v| !v.is_empty())
         .map_or_else(|| format!("{query_text} 정리 초안"), str::to_owned);
 
-    let index = state
-        .search_index
-        .clone()
-        .ok_or_else(ApiError::search_unavailable)?;
+    if state.search_index.is_none() {
+        return Err(ApiError::search_unavailable());
+    }
+    let state_for_search = state.clone();
     let reader = state.markdown_reader.clone();
     let object_storage = state.object_storage.clone();
     let scope = access.root.clone();
@@ -97,16 +98,17 @@ async fn create_grounded_draft(
             path_prefix: None,
             limit,
         };
-        let hits = index.search_scoped(&search_query, scope.as_ref())?;
+        let hits = state_for_search.search_scoped_fresh(&search_query, scope.as_ref())?;
         let mut citations = Vec::new();
         for hit in hits {
             if let Ok(doc) = reader.read(&hit.path) {
+                let (safe_snippet, _) = govern_search_snippet(&doc.content, &hit.snippet);
                 citations.push(CitationResponse {
                     source_kind: "markdown",
                     path: Some(hit.path.to_string()),
                     object_id: None,
                     title: hit.title,
-                    snippet: hit.snippet,
+                    snippet: safe_snippet,
                     hash: doc.hash,
                 });
             }

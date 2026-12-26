@@ -19,9 +19,24 @@ function readInviteFromUrl(): string {
   }
 }
 
+function scrubInviteFromUrl(): void {
+  try {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('invite')) {
+      return
+    }
+    url.searchParams.delete('invite')
+    const query = url.searchParams.toString()
+    const nextUrl = `${url.pathname}${query ? `?${query}` : ''}${url.hash}`
+    window.history.replaceState(window.history.state, '', nextUrl)
+  } catch {
+    // Ignore history API restrictions in non-browser test hosts.
+  }
+}
+
 export default function WebWorkspace() {
   const { session, access, authConfig, checking, pending, error, login, logout } = useWebSession()
-  const initialInvite = readInviteFromUrl()
+  const [initialInvite] = useState(() => readInviteFromUrl())
   const [authView, setAuthView] = useState<'login' | 'register'>(() =>
     initialInvite ? 'register' : 'login',
   )
@@ -36,6 +51,12 @@ export default function WebWorkspace() {
   const [regPending, setRegPending] = useState(false)
   const [regError, setRegError] = useState('')
   const [regNotice, setRegNotice] = useState('')
+
+  useEffect(() => {
+    if (initialInvite) {
+      scrubInviteFromUrl()
+    }
+  }, [initialInvite])
 
   useEffect(() => {
     const trimmed = inviteToken.trim()

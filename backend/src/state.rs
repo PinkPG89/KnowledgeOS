@@ -6,6 +6,10 @@ use crate::{
         web_access::{HostedAuthStore, LoginRateLimiter, WebAccess, WebAccounts, WebSessions},
     },
     config::AppConfig,
+    domain::{
+        path::CanonicalPath,
+        search::{SearchQuery, SearchResult},
+    },
     infrastructure::{
         attachment::AttachmentReader,
         guarded_os_keyring_store::{CredentialBackend, GuardedOsSecretStoreError},
@@ -16,35 +20,26 @@ use crate::{
         object_pg::PgObjectStorage,
         object_sqlite::SqliteObjectStorage,
         object_storage::KnowledgeObjectStorage,
-        search_index::SearchIndex,
+        search_index::{SearchIndex, SearchIndexError},
         sync_store::SyncStore,
         tree::TreeReader,
         vault::{VaultError, VaultRoot},
         vault_ops::VaultOrganizer,
-        web_account_pg::LiveWebAccounts,
     },
     native_provisioning::{NativeProvisioningResources, NativeProvisioningResourcesError},
 };
 
-/// 모든 HTTP API 라우터 핸들러가 안전하게 공유하여 접근하는 검증 완료된 전역 애플리케이션 상태(AppState) 구조체입니다.
-///
-/// ## 웹 프레임워크에서의 공유 상태(Shared State)
-/// 비동기 웹 서버인 Axum은 멀티스레드 환경에서 동작하므로 여러 사용자의 HTTP 요청이 동시에 유입됩니다.
-/// 이때 각 요청을 처리하는 독립된 작업 스레드들이 서버의 설정(`config`)과 안전하게 정규화된 지식 저장소 루트(`vault`)를
-/// 동시적으로 읽고 다룰 수 있도록 이 구조체를 핸들러의 매개변수로 전달(의존성 주입)받아 사용합니다.
-///
-/// `#[derive(Clone, Debug)]` 매크로는 이 공유 상태 구조체가 안전하게 복제(Clone)되고 포맷 출력(Debug)될 수 있음을 증명합니다.
+/// HTTP·MCP·IPC 핸들러가 공유하는 검증 완료된 전역 애플리케이션 상태입니다.
 #[derive(Clone, Debug)]
 pub struct AppState {
     pub(crate) web_sessions: WebSessions,
-    pub(crate) live_web_accounts: LiveWebAccounts,
     /// 호스팅 모드(`KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL`)에서 단건 DB 조회·영속 세션·초대·감사 저장소
     pub hosted_auth: Option<Arc<dyn HostedAuthStore>>,
-    /// `(계정 ID, IP)`별 로그인 실패 Rate Limiter 및 코어 비례 Argon2id 동시성 제한기
+    /// `(계정 ID, IP)`·계정 단독 Rate Limiter 및 코어 비례 Argon2id 동시성 제한기
     pub(crate) login_rate_limiter: LoginRateLimiter,
-    /// 검증 완료된 읽기 전용 전역 설정 정보
+    /// 검증 완료된 읽기 전용 전역 설정
     pub config: AppConfig,
-    /// 물리적 파일 시스템의 경계와 보안 격리를 관리하는 Vault 리소스를 저장
+    /// 물리적 파일 시스템 경계와 symlink 격리를 강제하는 Vault 루트
     pub vault: VaultRoot,
     pub markdown_reader: MarkdownReader,
     /// 허용된 이미지·PDF 첨부파일의 원본 바이트 판독기
@@ -68,17 +63,11 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// 제공받은 설정을 기반으로 검증 및 초기화 단계를 거쳐 단일 활성 Vault를 생성하고 `AppState` 인스턴스를 확보합니다.
-    ///
-    /// ## 초기화 프로세스 흐름
-    /// 1. `config.knowledge_root`에 명시된 지식 원본 마크다운 저장소 경로를 확인합니다.
-    /// 2. `VaultRoot::open`을 실행하여 실제 물리 폴더가 맞는지, 읽기 권한이 올바른지 등 철저한 가드레일 유효성 검증을 거칩니다.
-    /// 3. 검증 성공 시 구조화된 `AppState` 객체를 안전하게 조립해 돌려줍니다.
+    /// 설정을 검증하고 단일 활성 Vault와 하위 저장소를 초기화해 `AppState`를 구성합니다.
     ///
     /// # Errors
     ///
-    /// 만약 설정에 적힌 경로를 사용할 수 없거나(부재, 파일 속성 불일치 등) 검증에 실패하면,
-    /// 하위 계층에서 발생한 구체적인 에러인 [`VaultError`]를 호출자에게 상향 반환합니다.
+    /// Vault 경로를 열거나 검증할 수 없으면 [`VaultError`]를 반환합니다.
     pub fn initialize(config: AppConfig) -> Result<Self, VaultError> {
         Self::initialize_internal(config, None)
     }
@@ -105,13 +94,6 @@ impl AppState {
         self
     }
 
-    /// 호스팅 모드에서 TTL 주기로 `PostgreSQL` 계정을 재조회하는 [`LiveWebAccounts`]를 주입합니다.
-    #[must_use]
-    pub fn with_live_web_accounts(mut self, live: LiveWebAccounts) -> Self {
-        self.live_web_accounts = live;
-        self
-    }
-
     /// 호스팅 모드용 영속 인증·계정·초대·감사 저장소([`HostedAuthStore`])를 주입합니다.
     #[must_use]
     pub fn with_hosted_auth(mut self, store: Arc<dyn HostedAuthStore>) -> Self {
@@ -119,20 +101,15 @@ impl AppState {
         self
     }
 
-    /// 현재 유효한 웹 계정 스냅샷을 반환합니다(독립/리허설 모드).
-    pub async fn current_web_accounts(&self) -> WebAccounts {
-        if !self.live_web_accounts.is_stale() {
-            return self.live_web_accounts.snapshot();
-        }
-        let live = self.live_web_accounts.clone();
-        tokio::task::spawn_blocking(move || live.reload_if_stale())
-            .await
-            .unwrap_or_else(|_| self.live_web_accounts.snapshot())
+    /// 독립/리허설 모드에서 정적 JSON 웹 계정 설정을 반환합니다.
+    #[must_use]
+    pub fn static_web_accounts(&self) -> &WebAccounts {
+        &self.config.web_accounts
     }
 
     /// 계정 ID의 실시간 활성 권한을 조회합니다.
     ///
-    /// 호스팅 모드에서는 30초 캐시 없이 DB 단건 조회로 즉시 비활성화/권한 변경을 반영합니다.
+    /// 호스팅 모드에서는 캐시 없이 DB 단건 조회로 즉시 비활성화/권한 변경을 반영합니다.
     pub async fn resolve_active_access(&self, account_id: &str) -> Option<WebAccess> {
         if let Some(store) = self.hosted_auth.clone() {
             let id = account_id.to_owned();
@@ -143,7 +120,7 @@ impl AppState {
             }
             return None;
         }
-        self.current_web_accounts().await.resolve_access(account_id)
+        self.static_web_accounts().resolve_access(account_id)
     }
 
     /// Streamable HTTP `/mcp`의 Bearer 자격증명을 검증합니다.
@@ -167,9 +144,34 @@ impl AppState {
             }
         }
         let id = account_id?;
-        self.current_web_accounts()
-            .await
-            .authenticate_token(id, raw_token)
+        self.static_web_accounts().authenticate_token(id, raw_token)
+    }
+
+    /// REST·MCP·AI 초안이 공유하는 단일 검색 경로입니다.
+    ///
+    /// 검색 직전 지정 범위(`scope`)의 외부 디스크 변경을 racy-safe stat 기반으로 증분 반영해
+    /// 외부 편집 직후에도 오래된 발췌가 남지 않도록 보장한 뒤, 범위 제한 BM25 검색을 수행합니다.
+    ///
+    /// # Errors
+    ///
+    /// 검색 인덱스가 없거나 조회가 실패하면 [`SearchIndexError`]를 반환합니다.
+    pub fn search_scoped_fresh(
+        &self,
+        query: &SearchQuery,
+        scope: Option<&CanonicalPath>,
+    ) -> Result<Vec<SearchResult>, SearchIndexError> {
+        let Some(index) = self.search_index.as_ref() else {
+            return Err(SearchIndexError::LifecycleLockPoisoned);
+        };
+        let sync = SearchIndexSynchronizer::new(
+            self.vault.clone(),
+            self.config.max_markdown_bytes,
+            index.clone(),
+        );
+        if let Err(error) = sync.reconcile_scope_if_drifted(scope) {
+            tracing::warn!(%error, "incremental search scope refresh failed; falling back to indexed snapshot");
+        }
+        index.search_scoped(query, scope)
     }
 
     fn initialize_internal(
@@ -221,7 +223,7 @@ impl AppState {
         let markdown_writer = IndexedMarkdownWriter::new(raw_markdown_writer, index_sync);
 
         let object_storage = initialize_object_storage(&config);
-        let sync_store = initialize_sync_store(&config);
+        let sync_store = initialize_sync_store(&config, &vault);
 
         tracing::info!(
             configured_path = %vault.configured_path().display(),
@@ -229,10 +231,8 @@ impl AppState {
             "active Vault initialized"
         );
 
-        let live_web_accounts = LiveWebAccounts::static_only(config.web_accounts.clone());
         Ok(Self {
             web_sessions: WebSessions::default(),
-            live_web_accounts,
             hosted_auth: None,
             login_rate_limiter: LoginRateLimiter::default(),
             config,
@@ -251,10 +251,29 @@ impl AppState {
     }
 }
 
-fn initialize_sync_store(config: &AppConfig) -> Option<Arc<SyncStore>> {
+fn initialize_sync_store(config: &AppConfig, vault: &VaultRoot) -> Option<Arc<SyncStore>> {
     let blobs_root = config.object_root.join("blobs");
     match SyncStore::open(&config.state_root, &blobs_root) {
         Ok(store) => {
+            match store.recover_incomplete_local_journals(vault) {
+                Ok(report)
+                    if report.applied > 0 || report.rolled_back > 0 || report.quarantined > 0 =>
+                {
+                    tracing::warn!(
+                        applied = report.applied,
+                        rolled_back = report.rolled_back,
+                        quarantined = report.quarantined,
+                        "recovered interrupted local sync journals on startup"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "failed to recover incomplete local sync journals"
+                    );
+                }
+            }
             tracing::info!(
                 database_path = %store.database_path().display(),
                 "sync store initialized"

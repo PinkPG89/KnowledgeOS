@@ -1,14 +1,17 @@
 use std::{
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 use thiserror::Error;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::domain::{
     document::MarkdownDocument,
-    path::{MarkdownPath, PathError},
+    path::{CanonicalPath, MarkdownPath, PathError},
     projection::FrontmatterStatus,
 };
 
@@ -127,6 +130,163 @@ impl SearchIndexSynchronizer {
             changes,
         })
     }
+
+    /// 지정 범위(또는 전체 Vault)의 디스크 메타데이터(`mtime` + racy-clean 2초 창)를 빠르게 대조해
+    /// 외부에서 직접 생성·수정·삭제된 파일만 증분 반영합니다.
+    ///
+    /// # Errors
+    ///
+    /// 디렉터리 탐색 또는 `SQLite` 갱신에 실패하면 [`IndexSyncError`]를 반환합니다.
+    pub fn reconcile_scope_if_drifted(
+        &self,
+        scope: Option<&CanonicalPath>,
+    ) -> Result<IndexReconciliation, IndexSyncError> {
+        let indexed = self.index.indexed_metadata_in_scope(scope)?;
+        let (start_dir, mut segments) = match scope {
+            Some(scope_path) => match self.vault.resolve_existing(scope_path) {
+                Ok(dir) if dir.is_dir() => (
+                    dir,
+                    scope_path.segments().map(str::to_owned).collect::<Vec<_>>(),
+                ),
+                Ok(_) | Err(_) => {
+                    let mut deleted = 0u64;
+                    for raw_path in indexed.keys() {
+                        if let Ok(md_path) = MarkdownPath::parse(raw_path)
+                            && self.index.delete(&md_path)?
+                        {
+                            deleted += 1;
+                        }
+                    }
+                    return Ok(IndexReconciliation {
+                        deleted,
+                        ..IndexReconciliation::default()
+                    });
+                }
+            },
+            None => (self.vault.canonical_path().to_path_buf(), Vec::new()),
+        };
+
+        let now = SystemTime::now();
+        let mut seen = HashSet::new();
+        let mut report = IndexReconciliation::default();
+        scan_scope_drift(
+            &start_dir,
+            &mut segments,
+            &self.reader,
+            &self.index,
+            &indexed,
+            now,
+            &mut seen,
+            &mut report,
+        )?;
+
+        for raw_path in indexed.keys() {
+            if !seen.contains(raw_path)
+                && let Ok(md_path) = MarkdownPath::parse(raw_path)
+                && self.index.delete(&md_path)?
+            {
+                report.deleted += 1;
+            }
+        }
+        Ok(report)
+    }
+}
+
+const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
+
+#[allow(clippy::too_many_arguments)]
+fn scan_scope_drift(
+    absolute: &Path,
+    relative_segments: &mut Vec<String>,
+    reader: &MarkdownReader,
+    index: &SearchIndex,
+    indexed: &HashMap<String, (String, String)>,
+    now: SystemTime,
+    seen: &mut HashSet<String>,
+    report: &mut IndexReconciliation,
+) -> Result<(), IndexSyncError> {
+    let entries = fs::read_dir(absolute)
+        .map_err(|source| IndexSyncError::ScanIo {
+            path: relative_display(relative_segments),
+            source,
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| IndexSyncError::ScanIo {
+            path: relative_display(relative_segments),
+            source,
+        })?;
+
+    for entry in entries {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || (relative_segments.is_empty() && name == TRASH_ROOT) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+
+        relative_segments.push(name);
+        if meta.is_dir() {
+            if CanonicalPath::parse(&relative_segments.join("/")).is_ok() {
+                scan_scope_drift(
+                    &entry.path(),
+                    relative_segments,
+                    reader,
+                    index,
+                    indexed,
+                    now,
+                    seen,
+                    report,
+                )?;
+            }
+            relative_segments.pop();
+            continue;
+        }
+        if !meta.is_file() {
+            relative_segments.pop();
+            continue;
+        }
+
+        let raw_path = relative_segments.join("/");
+        relative_segments.pop();
+        if Path::new(&raw_path).extension() != Some(OsStr::new("md")) {
+            continue;
+        }
+        let Ok(md_path) = MarkdownPath::parse(&raw_path) else {
+            continue;
+        };
+        seen.insert(raw_path.clone());
+
+        let mtime = meta.modified().ok();
+        let mtime_rfc3339 = mtime.and_then(|t| OffsetDateTime::from(t).format(&Rfc3339).ok());
+        let is_racy = mtime.is_none_or(|t| {
+            now.duration_since(t)
+                .map_or(true, |elapsed| elapsed <= RACY_CLEAN_WINDOW)
+        });
+        let stored_matches_mtime = indexed
+            .get(&raw_path)
+            .zip(mtime_rfc3339.as_deref())
+            .is_some_and(|((stored_mtime, _), current_mtime)| stored_mtime == current_mtime);
+
+        if stored_matches_mtime && !is_racy {
+            report.unchanged += 1;
+            continue;
+        }
+
+        if let Ok(document) = reader.read(&md_path) {
+            match index.upsert(&index_document(&document))? {
+                IndexMutation::Inserted => report.inserted += 1,
+                IndexMutation::Updated => report.updated += 1,
+                IndexMutation::Unchanged => report.unchanged += 1,
+            }
+        }
+    }
+    Ok(())
 }
 
 fn index_document(document: &MarkdownDocument) -> IndexDocument {

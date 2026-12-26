@@ -20,6 +20,15 @@ pub(super) struct LocalEntityRow {
     pub deleted: bool,
 }
 
+pub(super) struct PendingJournalRow {
+    pub journal_id: String,
+    pub entity_id: EntityId,
+    pub path: String,
+    pub expected_hash: Option<String>,
+    pub target_hash: Option<String>,
+    pub backup_content: Option<String>,
+}
+
 pub(super) type RawConflictRow = (
     String,
     String,
@@ -151,6 +160,36 @@ pub(super) fn load_local_entity_tx(
     }))
 }
 
+pub(super) fn load_local_entity_by_path_tx(
+    tx: &Connection,
+    path: &str,
+) -> Result<Option<LocalEntityRow>, SyncStoreError> {
+    let row: Option<RawLocalEntityRow> = tx
+        .query_row(
+            "SELECT entity_id, base_revision, base_hash, working_hash, deleted
+             FROM local_entities
+             WHERE path = ?1 AND deleted = 0
+             ORDER BY rowid DESC
+             LIMIT 1",
+            params![path],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    let Some((raw_eid, rev, base_hash, working_hash, del)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(LocalEntityRow {
+        entity_id: EntityId::parse(&raw_eid)?,
+        path: path.to_owned(),
+        base_revision: u64::try_from(rev)
+            .map_err(|_| SyncStoreError::Integrity("negative revision".into()))?,
+        base_hash,
+        working_hash,
+        deleted: del != 0,
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn upsert_local_entity_tx(
     tx: &Connection,
@@ -197,6 +236,24 @@ pub(super) fn load_outbox_entity_ids_tx(
 ) -> Result<HashSet<EntityId>, SyncStoreError> {
     let mut stmt = tx
         .prepare("SELECT DISTINCT entity_id FROM local_outbox")
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    let mut out = HashSet::new();
+    for row in rows {
+        out.insert(EntityId::parse(
+            &row.map_err(|err| SyncStoreError::Database(err.to_string()))?,
+        )?);
+    }
+    Ok(out)
+}
+
+pub(super) fn load_unresolved_conflict_entity_ids_tx(
+    tx: &Connection,
+) -> Result<HashSet<EntityId>, SyncStoreError> {
+    let mut stmt = tx
+        .prepare("SELECT DISTINCT entity_id FROM local_conflicts WHERE resolved = 0")
         .map_err(|err| SyncStoreError::Database(err.to_string()))?;
     let rows = stmt
         .query_map([], |r| r.get::<_, String>(0))
@@ -276,12 +333,27 @@ pub(super) fn insert_outbox_tx(
     Ok(())
 }
 
+pub(super) fn replace_outbox_entry_tx(
+    tx: &Connection,
+    previous_operation_id: OperationId,
+    updated: &LocalOutboxEntry,
+    now: &str,
+) -> Result<(), SyncStoreError> {
+    tx.execute(
+        "DELETE FROM local_outbox WHERE operation_id = ?1",
+        params![previous_operation_id.to_string()],
+    )
+    .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    insert_outbox_tx(tx, updated, now)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn insert_journal_tx(
     tx: &Connection,
     journal_id: &str,
     operation_kind: &str,
     entity_id: EntityId,
+    path: &str,
     expected_hash: Option<&str>,
     target_hash: Option<&str>,
     backup_content: Option<&str>,
@@ -290,13 +362,14 @@ pub(super) fn insert_journal_tx(
 ) -> Result<(), SyncStoreError> {
     tx.execute(
         "INSERT INTO local_journal (
-            journal_id, operation_kind, entity_id, expected_hash, target_hash,
+            journal_id, operation_kind, entity_id, path, expected_hash, target_hash,
             backup_content, status, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             journal_id,
             operation_kind,
             entity_id.to_string(),
+            path,
             expected_hash,
             target_hash,
             backup_content,
@@ -308,17 +381,57 @@ pub(super) fn insert_journal_tx(
     Ok(())
 }
 
-pub(super) fn complete_journal_tx(
+pub(super) fn update_journal_status_tx(
     tx: &Connection,
     journal_id: &str,
+    status: &str,
     now: &str,
 ) -> Result<(), SyncStoreError> {
     tx.execute(
-        "UPDATE local_journal SET status = 'completed', updated_at = ?1 WHERE journal_id = ?2",
-        params![now, journal_id],
+        "UPDATE local_journal SET status = ?1, updated_at = ?2 WHERE journal_id = ?3",
+        params![status, now, journal_id],
     )
     .map_err(|err| SyncStoreError::Database(err.to_string()))?;
     Ok(())
+}
+
+pub(super) fn load_pending_journals_tx(
+    tx: &Connection,
+) -> Result<Vec<PendingJournalRow>, SyncStoreError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT journal_id, entity_id, path, expected_hash, target_hash, backup_content
+             FROM local_journal
+             WHERE status = 'pending'
+             ORDER BY rowid ASC",
+        )
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        })
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (journal_id, raw_eid, path, expected_hash, target_hash, backup_content) =
+            row.map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        out.push(PendingJournalRow {
+            journal_id,
+            entity_id: EntityId::parse(&raw_eid)?,
+            path,
+            expected_hash,
+            target_hash,
+            backup_content,
+        });
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -335,9 +448,51 @@ pub(super) fn record_conflict_tx(
     server_content: Option<&str>,
     now: &str,
 ) -> Result<(), SyncStoreError> {
-    let conflict_id = Uuid::now_v7().hyphenated().to_string();
     let base_rev_i64 = base_revision.and_then(|v| i64::try_from(v).ok());
     let server_rev_i64 = server_revision.and_then(|v| i64::try_from(v).ok());
+
+    let existing_conflict_id: Option<String> = tx
+        .query_row(
+            "SELECT conflict_id
+             FROM local_conflicts
+             WHERE entity_id = ?1 AND resolved = 0
+             ORDER BY rowid DESC
+             LIMIT 1",
+            params![entity_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+
+    if let Some(conflict_id) = existing_conflict_id {
+        tx.execute(
+            "UPDATE local_conflicts
+             SET path = ?1,
+                 reason = ?2,
+                 base_revision = COALESCE(?3, base_revision),
+                 base_content = COALESCE(?4, base_content),
+                 local_content = COALESCE(?5, local_content),
+                 server_revision = COALESCE(?6, server_revision),
+                 server_hash = COALESCE(?7, server_hash),
+                 server_content = COALESCE(?8, server_content)
+             WHERE conflict_id = ?9",
+            params![
+                path,
+                reason,
+                base_rev_i64,
+                base_content,
+                local_content,
+                server_rev_i64,
+                server_hash,
+                server_content,
+                conflict_id,
+            ],
+        )
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        return Ok(());
+    }
+
+    let conflict_id = Uuid::now_v7().hyphenated().to_string();
     tx.execute(
         "INSERT INTO local_conflicts (
             conflict_id, entity_id, path, reason, base_revision, base_content,

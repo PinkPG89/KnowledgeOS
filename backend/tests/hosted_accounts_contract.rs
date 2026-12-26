@@ -1,3 +1,6 @@
+#[path = "support/hosted_auth_memory.rs"]
+mod hosted_auth_memory;
+
 use std::{fs, sync::Arc};
 
 use axum::{
@@ -6,11 +9,12 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
+use hosted_auth_memory::InMemoryHostedAuthStore;
 use http_body_util::BodyExt;
 use knowledgeos_backend::{
     application::web_access::{
         AccountStatus, CreateApiTokenRequest, CreateInviteRequest, HostedAuthStore,
-        InMemoryHostedAuthStore, RegisterWithInviteRequest, Role, UpdateUserRequest,
+        RegisterWithInviteRequest, Role, UpdateUserRequest,
     },
     build_router_from_state,
     config::AppConfig,
@@ -719,4 +723,159 @@ fn postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured() {
             .expect("revoked api token")
             .is_none()
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn security_hardening_blocks_xff_spoofing_rate_limits_invite_register_and_preserves_invite_on_folder_error()
+ {
+    let fx = HostedFixture::new(false);
+
+    // 1. X-Forwarded-For spoofing cannot bypass login rate limiter when trust_proxy_headers is false
+    for attempt in 0..6 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/web/session")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", format!("198.51.100.{attempt}"))
+            .body(Body::from(
+                json!({ "id": "spoofed_target", "password": "wrong-passphrase-12345" }).to_string(),
+            ))
+            .expect("req");
+        let resp = fx.app.clone().oneshot(req).await.expect("resp");
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked_req = Request::builder()
+        .method("POST")
+        .uri("/api/web/session")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.200")
+        .body(Body::from(
+            json!({ "id": "spoofed_target", "password": "wrong-passphrase-12345" }).to_string(),
+        ))
+        .expect("req");
+    let blocked_resp = fx.app.clone().oneshot(blocked_req).await.expect("resp");
+    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // 2. Repeated invalid invite token enumeration triggers 429
+    let bogus = "0".repeat(64);
+    for _ in 0..6 {
+        let resp = fx
+            .send("GET", &format!("/api/web/invites/{bogus}"), None, None, None)
+            .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+    let limited_invite = fx
+        .send("GET", &format!("/api/web/invites/{bogus}"), None, None, None)
+        .await;
+    assert_eq!(limited_invite.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // 3. Repeated invalid registration attempts trigger 429
+    for _ in 0..6 {
+        let resp = fx
+            .send(
+                "POST",
+                "/api/web/register",
+                None,
+                Some(&json!({
+                    "id": "attacker",
+                    "password": ALICE_PASS,
+                    "invite_token": bogus
+                })),
+                Some(ORIGIN),
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+    let limited_reg = fx
+        .send(
+            "POST",
+            "/api/web/register",
+            None,
+            Some(&json!({
+                "id": "attacker",
+                "password": ALICE_PASS,
+                "invite_token": bogus
+            })),
+            Some(ORIGIN),
+        )
+        .await;
+    assert_eq!(limited_reg.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // 4. Invite registration atomicity: if users/<id> cannot be created (e.g. file conflict),
+    //    the invite MUST NOT be consumed, and once the conflict is cleared registration succeeds.
+    let fx_atom = HostedFixture::new(false);
+    let created_invite = fx_atom
+        .store
+        .create_invite(
+            "ops",
+            &CreateInviteRequest {
+                suggested_user_id: Some("atomic_user".into()),
+                display_name: "Atomic User".into(),
+                doc_role: Role::Editor,
+                scope_root: String::new(),
+                auto_create_user_folder: true,
+                storage_quota_bytes: None,
+                expires_in_hours: 24,
+            },
+        )
+        .expect("create invite");
+
+    fs::create_dir_all(fx_atom.vault.path().join("users")).expect("users dir");
+    // Place a regular file at users/atomic_user so ensure_user_folder fails before DB commit
+    fs::write(
+        fx_atom.vault.path().join("users/atomic_user"),
+        "blocking file",
+    )
+    .expect("blocking file");
+
+    let failed_reg = fx_atom
+        .send(
+            "POST",
+            "/api/web/register",
+            None,
+            Some(&json!({
+                "id": "atomic_user",
+                "password": ALICE_PASS,
+                "invite_token": created_invite.raw_token.as_str()
+            })),
+            Some(ORIGIN),
+        )
+        .await;
+    assert_eq!(failed_reg.status(), StatusCode::CONFLICT);
+    // Account must NOT exist yet and invite must still be active!
+    assert!(
+        fx_atom
+            .store
+            .peek_invite(&created_invite.raw_token)
+            .is_ok(),
+        "invite must remain unconsumed when user folder creation fails"
+    );
+    assert!(
+        fx_atom
+            .store
+            .resolve_active_access("atomic_user")
+            .expect("resolve")
+            .is_none()
+    );
+
+    // Clear the conflicting file and retry with the same invite token -> succeeds cleanly!
+    fs::remove_file(fx_atom.vault.path().join("users/atomic_user")).expect("remove blocking file");
+    let ok_reg = fx_atom
+        .send(
+            "POST",
+            "/api/web/register",
+            None,
+            Some(&json!({
+                "id": "atomic_user",
+                "password": ALICE_PASS,
+                "invite_token": created_invite.raw_token.as_str()
+            })),
+            Some(ORIGIN),
+        )
+        .await;
+    assert_eq!(ok_reg.status(), StatusCode::CREATED);
+    assert!(fx_atom.vault.path().join("users/atomic_user").is_dir());
 }

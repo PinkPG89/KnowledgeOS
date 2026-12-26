@@ -34,6 +34,7 @@ struct Account {
     password_hash: Option<String>,
 }
 
+#[cfg(test)]
 pub(crate) struct PasswordAccount {
     pub id: String,
     pub role: Role,
@@ -86,6 +87,7 @@ impl WebAccounts {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn with_password_accounts(
         mut self,
         entries: Vec<PasswordAccount>,

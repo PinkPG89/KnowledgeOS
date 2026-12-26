@@ -186,7 +186,7 @@ pub(crate) async fn run_sync_cycle(
     let initial_status = get_local_status(local_api).await?;
     match initial_status.cursor {
         None => {
-            hydrate_from_snapshot(local_api, conn).await?;
+            pulled_conflicts += hydrate_from_snapshot(local_api, conn).await?;
         }
         Some(cursor) => {
             // Capture any offline/external edits into the durable outbox BEFORE pulling remote changes.
@@ -254,7 +254,7 @@ pub(crate) async fn resolve_conflict(
     }
 }
 
-async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result<(), Error> {
+async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result<usize, Error> {
     let url = endpoint(&conn.remote_address, &["sync", "v1", "snapshot"]);
     let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
     if !status.is_success() {
@@ -274,7 +274,7 @@ async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result
         local_api.server_origin(),
         &["sync", "v1", "local", "apply-snapshot"],
     );
-    post_local_json(
+    let resp_bytes = post_local_json(
         local_api,
         &apply_url,
         &json!({
@@ -286,7 +286,9 @@ async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result
         }),
     )
     .await?;
-    Ok(())
+    let conflicts = serde_json::from_slice::<ApplyChangesResponse>(&resp_bytes)
+        .map_or(0, |resp| resp.conflicts_recorded);
+    Ok(conflicts)
 }
 
 async fn pull_changes_or_resnapshot(
@@ -303,13 +305,14 @@ async fn pull_changes_or_resnapshot(
         && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
         && val["error"]["code"].as_str() == Some("resnapshot_required")
     {
+        // Capture latest local edits before resetting cursor and re-hydrating from snapshot.
+        let _ = scan_local_outbox(local_api).await?;
         let reset_url = endpoint(
             local_api.server_origin(),
             &["sync", "v1", "local", "reset-cursor"],
         );
         post_local_json(local_api, &reset_url, &json!({})).await?;
-        hydrate_from_snapshot(local_api, conn).await?;
-        return Ok(0);
+        return hydrate_from_snapshot(local_api, conn).await;
     }
     if !status.is_success() {
         return Err(classify_status(status));

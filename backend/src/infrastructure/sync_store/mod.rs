@@ -7,7 +7,7 @@ mod server_apply;
 mod server_db;
 mod server_devices;
 
-pub use client::ConflictResolution;
+pub use client::{ConflictResolution, JournalRecoveryReport};
 
 use std::{
     collections::HashMap,
@@ -218,6 +218,7 @@ impl SyncStore {
         connection
             .execute_batch(schema::INIT_SCHEMA_SQL)
             .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        ensure_local_journal_path_column(&connection)?;
 
         ensure_vault_meta(&connection)?;
 
@@ -301,6 +302,30 @@ pub(super) fn load_meta_tx(conn: &Connection) -> Result<SyncVaultMeta, SyncStore
         sync_vault_id: SyncVaultId::parse(&raw_vault)?,
         log_generation: LogGenerationId::parse(&raw_gen)?,
     })
+}
+
+fn ensure_local_journal_path_column(conn: &Connection) -> Result<(), SyncStoreError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(local_journal)")
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    let mut has_path = false;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    for col in rows {
+        if col.map_err(|err| SyncStoreError::Database(err.to_string()))? == "path" {
+            has_path = true;
+            break;
+        }
+    }
+    if !has_path {
+        conn.execute(
+            "ALTER TABLE local_journal ADD COLUMN path TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    }
+    Ok(())
 }
 
 fn ensure_vault_meta(conn: &Connection) -> Result<(), SyncStoreError> {

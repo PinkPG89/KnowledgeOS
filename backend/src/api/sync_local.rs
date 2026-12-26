@@ -162,7 +162,7 @@ async fn apply_snapshot(
     AuthenticatedWebRequest(access): AuthenticatedWebRequest,
     State(state): State<AppState>,
     body: Result<Json<ApplySnapshotBody>, JsonRejection>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<ApplyChangesResponse>, ApiError> {
     ensure_local_sync_enabled(&state)?;
     if !access.can_edit() {
         return Err(ApiError::web_access_denied());
@@ -179,8 +179,8 @@ async fn apply_snapshot(
     let max_bytes = state.config.max_markdown_bytes;
     let search_index = state.search_index.clone();
 
-    tokio::task::spawn_blocking(move || {
-        store.apply_snapshot_to_local(
+    let conflicts_recorded = tokio::task::spawn_blocking(move || {
+        let conflicts = store.apply_snapshot_to_local(
             &vault,
             payload.sync_vault_id,
             payload.log_generation,
@@ -203,12 +203,12 @@ async fn apply_snapshot(
             let sync = SearchIndexSynchronizer::new(vault, max_bytes, index);
             let _ = sync.reconcile();
         }
-        Ok::<_, crate::infrastructure::sync_store::SyncStoreError>(())
+        Ok::<_, crate::infrastructure::sync_store::SyncStoreError>(conflicts)
     })
     .await
     .map_err(|err| ApiError::task_failure(&err))?
     .map_err(ApiError::from_sync_store)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(ApplyChangesResponse { conflicts_recorded }))
 }
 
 #[derive(Deserialize)]

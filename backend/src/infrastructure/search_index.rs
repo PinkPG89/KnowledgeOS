@@ -316,6 +316,50 @@ impl SearchIndex {
         search_documents(&connection, query, scope, &self.database_path)
     }
 
+    /// 지정 범위(또는 전체 Vault)에 색인된 문서의 `(modified_at, content_hash)` 메타데이터를 반환합니다.
+    pub(crate) fn indexed_metadata_in_scope(
+        &self,
+        scope: Option<&CanonicalPath>,
+    ) -> Result<HashMap<String, (String, String)>, SearchIndexError> {
+        let _guard = self.lock_lifecycle()?;
+        let connection = self.open_connection()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT path, modified_at, content_hash
+                 FROM documents
+                 WHERE (:scope IS NULL OR substr(path, 1, length(:scope) + 1) = :scope || '/')",
+            )
+            .map_err(|source| SearchIndexError::Database {
+                path: self.database_path.clone(),
+                source,
+            })?;
+        let rows = statement
+            .query_map(
+                rusqlite::named_params! { ":scope": scope.map(CanonicalPath::as_str) },
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .map_err(|source| SearchIndexError::Database {
+                path: self.database_path.clone(),
+                source,
+            })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (path, modified_at, content_hash) =
+                row.map_err(|source| SearchIndexError::Database {
+                    path: self.database_path.clone(),
+                    source,
+                })?;
+            map.insert(path, (modified_at, content_hash));
+        }
+        Ok(map)
+    }
+
     fn initialize(&self) -> Result<(), SearchIndexError> {
         let _guard = self.lock_lifecycle()?;
         initialize_database(&self.database_path)
@@ -338,6 +382,10 @@ fn search_documents(
     scope: Option<&CanonicalPath>,
     database_path: &Path,
 ) -> Result<Vec<SearchResult>, SearchIndexError> {
+    if let Some(scope_root) = scope {
+        return search_documents_scoped_bm25(connection, query, scope_root, database_path);
+    }
+
     let fts_query = literal_fts_query(&query.text);
     let path_prefix = query.path_prefix.as_ref().map(CanonicalPath::as_str);
     let mut statement = connection
@@ -346,12 +394,10 @@ fn search_documents(
                 d.path,
                 d.title,
                 snippet(search_documents, -1, '', '', ' … ', 24) AS snippet,
-                CASE WHEN :scope IS NULL THEN bm25(search_documents, 0.0, 5.0, 1.0, 2.0)
-                     ELSE 0.0 END AS rank
+                bm25(search_documents, 0.0, 5.0, 1.0, 2.0) AS rank
              FROM search_documents
              JOIN documents AS d ON d.path = search_documents.path
              WHERE search_documents MATCH :query
-               AND (:scope IS NULL OR substr(d.path, 1, length(:scope) + 1) = :scope || '/')
                AND (
                     :path_prefix IS NULL
                     OR d.path = :path_prefix
@@ -369,7 +415,6 @@ fn search_documents(
             rusqlite::named_params! {
                 ":query": fts_query,
                 ":path_prefix": path_prefix,
-                ":scope": scope.map(CanonicalPath::as_str),
                 ":limit": query.limit,
             },
             |row| {
@@ -404,6 +449,192 @@ fn search_documents(
         });
     }
     Ok(results)
+}
+
+/// 범위(`scope`)가 제한된 계정에 대해 범위 내부 문서 통계만 사용해 BM25 관련성 점수를 계산합니다.
+///
+/// 범위 밖 문서의 추가·수정·삭제는 `N_scope`, `avgdl_scope`, `df_scope`에 전혀 포함되지 않으므로
+/// 교차 범위 정보 유출 없이 제목(5.0)·태그(2.0)·본문(1.0) 가중치 순위를 보장합니다.
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+fn search_documents_scoped_bm25(
+    connection: &Connection,
+    query: &SearchQuery,
+    scope: &CanonicalPath,
+    database_path: &Path,
+) -> Result<Vec<SearchResult>, SearchIndexError> {
+    const K1: f64 = 1.2;
+    const B: f64 = 0.75;
+
+    let scope_str = scope.as_str();
+    let fts_query = literal_fts_query(&query.text);
+    let path_prefix = query.path_prefix.as_ref().map(CanonicalPath::as_str);
+
+    // 1. Collect scope-local corpus size and average weighted document length strictly within `scope`.
+    let (scope_doc_count, avg_doc_len): (f64, f64) = {
+        let mut stmt = connection
+            .prepare(
+                "SELECT
+                    COUNT(*),
+                    COALESCE(AVG(length(d.title) + length(d.body) + length(search_documents.tags)), 1.0)
+                 FROM documents AS d
+                 JOIN search_documents ON search_documents.path = d.path
+                 WHERE substr(d.path, 1, length(:scope) + 1) = :scope || '/'",
+            )
+            .map_err(|source| SearchIndexError::Database {
+                path: database_path.to_path_buf(),
+                source,
+            })?;
+        stmt.query_row(rusqlite::named_params! { ":scope": scope_str }, |row| {
+            let count = row.get::<_, i64>(0)?;
+            let avg = row.get::<_, f64>(1)?;
+            Ok((count.max(1) as f64, avg.max(1.0)))
+        })
+        .map_err(|source| SearchIndexError::Database {
+            path: database_path.to_path_buf(),
+            source,
+        })?
+    };
+
+    // 2. Compute scope-local document frequency for each distinct query token.
+    let query_tokens = tokenize_unicode_terms(&query.text);
+    let mut token_idf: Vec<(String, f64)> = Vec::new();
+    for token in &query_tokens {
+        if token_idf.iter().any(|(existing, _)| existing == token) {
+            continue;
+        }
+        let single_fts = format!("\"{}\"", token.replace('"', "\"\""));
+        let df: i64 = connection
+            .query_row(
+                "SELECT COUNT(*)
+                 FROM search_documents
+                 WHERE search_documents MATCH :tok
+                   AND substr(search_documents.path, 1, length(:scope) + 1) = :scope || '/'",
+                rusqlite::named_params! { ":tok": single_fts, ":scope": scope_str },
+                |row| row.get(0),
+            )
+            .map_err(|source| SearchIndexError::Database {
+                path: database_path.to_path_buf(),
+                source,
+            })?;
+        let df_f = (df.max(0) as f64).min(scope_doc_count);
+        let idf = (((scope_doc_count - df_f + 0.5) / (df_f + 0.5)) + 1.0).ln();
+        token_idf.push((token.clone(), idf.max(1e-6)));
+    }
+
+    // 3. Fetch all FTS matches strictly within `scope` (and optional `path_prefix`).
+    let mut statement = connection
+        .prepare(
+            "SELECT
+                d.path,
+                d.title,
+                d.body,
+                search_documents.tags,
+                snippet(search_documents, -1, '', '', ' … ', 24) AS snippet
+             FROM search_documents
+             JOIN documents AS d ON d.path = search_documents.path
+             WHERE search_documents MATCH :query
+               AND substr(d.path, 1, length(:scope) + 1) = :scope || '/'
+               AND (
+                    :path_prefix IS NULL
+                    OR d.path = :path_prefix
+                    OR substr(d.path, 1, length(:path_prefix) + 1) = :path_prefix || '/'
+               )",
+        )
+        .map_err(|source| SearchIndexError::Database {
+            path: database_path.to_path_buf(),
+            source,
+        })?;
+    let rows = statement
+        .query_map(
+            rusqlite::named_params! {
+                ":query": fts_query,
+                ":scope": scope_str,
+                ":path_prefix": path_prefix,
+            },
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .map_err(|source| SearchIndexError::Database {
+            path: database_path.to_path_buf(),
+            source,
+        })?;
+
+    let mut results = Vec::new();
+    for row in rows {
+        let (path, title, body, tags, snippet) =
+            row.map_err(|source| SearchIndexError::Database {
+                path: database_path.to_path_buf(),
+                source,
+            })?;
+        let markdown_path =
+            MarkdownPath::parse(&path).map_err(|source| SearchIndexError::InvalidIndexedPath {
+                path: path.clone(),
+                source,
+            })?;
+        let title_tokens = tokenize_unicode_terms(&title);
+        let body_tokens = tokenize_unicode_terms(&body);
+        let tag_tokens = tokenize_unicode_terms(&tags);
+        let doc_len = (title.len() + body.len() + tags.len()).max(1) as f64;
+        let norm = 1.0 - B + B * (doc_len / avg_doc_len);
+
+        let mut relevance = 0.0_f64;
+        for (term, idf) in &token_idf {
+            let tf_title = count_term(&title_tokens, term) as f64;
+            let tf_tags = count_term(&tag_tokens, term) as f64;
+            let tf_body = count_term(&body_tokens, term) as f64;
+            let weighted_tf = 5.0 * tf_title + 2.0 * tf_tags + 1.0 * tf_body;
+            if weighted_tf > 0.0 {
+                relevance += idf * (weighted_tf * (K1 + 1.0)) / (weighted_tf + K1 * norm);
+            }
+        }
+        // Ensure every FTS5-matched in-scope document carries a strictly positive score.
+        if relevance <= 0.0 {
+            relevance = 1e-6;
+        }
+        results.push(SearchResult {
+            path: markdown_path,
+            title,
+            snippet,
+            score: relevance,
+        });
+    }
+
+    results.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.path.as_str().cmp(b.path.as_str()))
+    });
+    results.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));
+    Ok(results)
+}
+
+fn tokenize_unicode_terms(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                current.push(lower);
+            }
+        } else if !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn count_term(tokens: &[String], needle: &str) -> usize {
+    tokens.iter().filter(|t| t.as_str() == needle).count()
 }
 
 fn literal_fts_query(input: &str) -> String {

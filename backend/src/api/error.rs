@@ -18,47 +18,32 @@ use crate::{
     },
 };
 
-/// 외부 클라이언트(프론트엔드 및 AI 어댑터)에 반환할 구조화된 HTTP 에러 응답 개체입니다.
-///
-/// ## 웹 API 에러 표준화 설계
-/// - 단순히 HTTP 상태 코드만 돌려주는 대신, 기계가 즉각 분기 처리할 수 있는 고유 식별 코드(`code`)와
-///   사람이 읽고 디버깅할 수 있는 에러 메시지(`message`), 그리고 구체적인 콘텍스트 정보(`details`)를
-///   규격화된 JSON 데이터 포맷으로 전송합니다.
+/// HTTP API 클라이언트에 반환하는 구조화된 오류 응답입니다.
 #[derive(Debug)]
 pub struct ApiError {
-    /// HTTP 응답 상태 코드 (예: 404, 403, 500 등)
     status: StatusCode,
-    /// 에러 종류를 나타내는 기계 인식용 영문 식별 키 (예: `file_not_found`)
     code: &'static str,
-    /// 에러 현상을 요약한 개발자 디버깅용 메시지
     message: &'static str,
-    /// 상세 오류 위치나 수치 등을 담는 JSON 개체 (선택 사항)
     details: Option<Value>,
 }
 
 impl ApiError {
-    /// 인프라 계층의 마크다운 읽기 과정(`MarkdownReadError`)에서 도출된 상세 실패 사유들을
-    /// 클라이언트가 이해할 수 있는 알맞은 HTTP 상태 코드와 메시지로 맵핑 및 가공해 반환합니다.
+    /// 마크다운 읽기 오류([`MarkdownReadError`])를 표준 HTTP 오류 응답으로 변환합니다.
     pub fn from_read(error: MarkdownReadError) -> Self {
-        // Rust의 강력한 매칭 문법을 활용하여 하위 에러를 낱낱이 분해합니다.
         match error {
-            // 저장소 권한 및 격리 문제인 경우 Vault용 매퍼로 이관
             MarkdownReadError::Vault(error) => Self::from_read_vault(error),
-            // 파일이 유실되었을 때: 404 Not Found 리턴
             MarkdownReadError::NotFound(path) => Self::new(
                 StatusCode::NOT_FOUND,
                 "file_not_found",
                 "Markdown file was not found",
                 Some(json!({ "path": path })),
             ),
-            // 디렉터리 등 특수 파일 접근 시도 시: 422 Unprocessable Entity 리턴
             MarkdownReadError::NotRegularFile(path) => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_a_regular_file",
                 "Path does not reference a regular file",
                 Some(json!({ "path": path })),
             ),
-            // 설정된 용량 한도를 어겼을 때: 413 Payload Too Large 리턴
             MarkdownReadError::FileTooLarge {
                 path,
                 observed,
@@ -73,26 +58,22 @@ impl ApiError {
                     "maximum_bytes": maximum
                 })),
             ),
-            // UTF-8 포맷 위반 시: 422 Unprocessable Entity 리턴
             MarkdownReadError::InvalidUtf8(path) => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_utf8",
                 "Markdown file is not valid UTF-8",
                 Some(json!({ "path": path })),
             ),
-            // 읽는 중 연속된 내용 수정으로 스냅샷 취득이 깨졌을 때: 409 Conflict 리턴
             MarkdownReadError::ReadConflict => Self::new(
                 StatusCode::CONFLICT,
                 "read_conflict",
                 "Markdown file changed repeatedly while being read",
                 None,
             ),
-            // 저수준 입출력 문제 발생 시: 서버 에러 로그를 기록하고, 민감 정보 노출을 피하기 위해 단순 500 에러 포맷 리턴
             MarkdownReadError::Io { path, source } => {
                 tracing::error!(%path, %source, "Markdown read I/O failure");
                 Self::internal()
             }
-            // 메타데이터 획득 실패 시: 에러 로깅 후 500 에러 처리
             MarkdownReadError::Metadata(source) => {
                 tracing::error!(%source, "Markdown metadata failure");
                 Self::internal()
