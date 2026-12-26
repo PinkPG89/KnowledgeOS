@@ -499,3 +499,69 @@ fn link_navigation_disambiguation_anchors_and_attachments_flow() {
     );
     output.textures_delta.clear();
 }
+
+#[test]
+fn reader_groups_properties_and_avoids_a_repeated_note_title() {
+    use super::markdown_view::reader_parts;
+    let source = "---\r\ntitle: 회의\r\n---\r\n\r\n# 회의\r\n본문";
+    assert_eq!(reader_parts(source, "회의"), (Some("title: 회의"), "본문"));
+    assert_eq!(
+        reader_parts("# 제목\n다른 글", "파일"),
+        (None, "# 제목\n다른 글")
+    );
+    for text in [
+        "---\ntitle: 열린 속성\n본문",
+        "---\n일반 문장\n---\n본문",
+        "",
+    ] {
+        assert_eq!(reader_parts(text, "파일"), (None, text));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn vault_picker_button_requests_a_dialog_without_opening_the_vault() {
+    let ctx = egui::Context::default();
+    let mut app = super::App::new(&ctx, crate::LaunchOption::Picker).unwrap();
+    app.vault_path = "한글 Vault".into();
+    let mut frame = |events| {
+        let mut browse = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 520.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                browse = app.login(ui);
+            },
+        );
+        output.textures_delta.clear();
+        (browse, output)
+    };
+    let (requested, output) = frame(vec![]);
+    assert!(!requested);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|item| match &item.shape {
+            egui::Shape::Text(text) if text.galley.text() == "폴더 선택…" => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("visible folder picker");
+    let click = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+    assert!(frame(vec![click(false)]).0);
+    assert_eq!(app.vault_path, "한글 Vault");
+    assert!(app.pending.is_none());
+}

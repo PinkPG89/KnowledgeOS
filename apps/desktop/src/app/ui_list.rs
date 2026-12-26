@@ -1,4 +1,4 @@
-use eframe::egui::{self, Button, Id, Label, RichText, ScrollArea, TextEdit};
+use eframe::egui::{self, Button, Id, Label, RichText, ScrollArea};
 
 use crate::{
     api::{Kind, normalize_new_directory_path, normalize_new_note_path},
@@ -90,58 +90,61 @@ impl Workspace {
                     },
                     |_| "검색 결과",
                 );
-                ui.horizontal(|ui| {
-                    let button_space = if self.can_edit && self.search.is_none() {
-                        84.0
-                    } else {
-                        0.0
-                    };
-                    ui.add_sized(
-                        [(ui.available_width() - button_space).max(80.0), 28.0],
-                        Label::new(RichText::new(title).size(20.0).strong())
-                            .truncate()
-                            .halign(egui::Align::Min),
-                    );
-                    if self.can_edit
-                        && self.search.is_none()
-                        && ui
-                            .add_enabled(!busy, Button::new("+ 새 노트"))
-                            .on_hover_text(format!(
-                                "새 Markdown 문서 만들기 ({})",
-                                crate::platform::shortcut_label("N")
-                            ))
-                            .clicked()
-                    {
-                        self.creating_note = !self.creating_note;
-                        self.creating_folder = false;
-                        self.create_error = None;
-                        self.focus_new_note = self.creating_note;
-                    }
-                });
-
+                ui.add(Label::new(RichText::new(title).size(18.0).strong()).truncate());
                 if self.can_edit && self.search.is_none() {
-                    ui.add_space(4.0);
                     let mut list_tool_action = None;
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(!busy, Button::new("+ 폴더")).clicked() {
-                            self.creating_folder = !self.creating_folder;
-                            self.creating_note = false;
-                            self.create_error = None;
-                        }
-                        if ui
-                            .add_enabled(!busy, Button::selectable(self.showing_trash, "휴지통"))
-                            .clicked()
-                        {
-                            self.showing_trash = !self.showing_trash;
-                            if self.showing_trash {
-                                list_tool_action = Some((Job::ListTrash, Pending::Load));
+                        let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if ui
+                                .add(super::theme::primary("+ 새 노트", w))
+                                .on_hover_text(format!(
+                                    "새 노트 ({})",
+                                    crate::platform::shortcut_label("N")
+                                ))
+                                .clicked()
+                            {
+                                self.creating_note = !self.creating_note;
+                                self.creating_folder = false;
+                                self.showing_trash = false;
+                                self.create_error = None;
+                                self.focus_new_note = self.creating_note;
                             }
-                        }
+                            egui::containers::menu::MenuButton::from_button(
+                                Button::new("폴더 ···").min_size(egui::vec2(w, 32.0)),
+                            )
+                            .ui(ui, |ui| {
+                                if ui.button("새 폴더 만들기").clicked() {
+                                    self.creating_folder = true;
+                                    self.creating_note = false;
+                                    self.showing_trash = false;
+                                    self.create_error = None;
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(if self.showing_trash {
+                                        "휴지통 닫기"
+                                    } else {
+                                        "휴지통 열기"
+                                    })
+                                    .clicked()
+                                {
+                                    self.showing_trash = !self.showing_trash;
+                                    self.creating_note = false;
+                                    self.creating_folder = false;
+                                    if self.showing_trash {
+                                        list_tool_action = Some((Job::ListTrash, Pending::Load));
+                                    }
+                                    ui.close();
+                                }
+                            });
+                        });
                     });
                     if let Some(act) = list_tool_action {
                         return Some(act);
                     }
                 }
+                ui.separator();
 
                 if self.creating_folder && self.can_edit && self.search.is_none() {
                     ui.add_space(6.0);
@@ -260,7 +263,7 @@ impl Workspace {
             ui.label(RichText::new("새 폴더").size(12.0).color(MUTED));
             ui.add_enabled(
                 !busy,
-                TextEdit::singleline(&mut self.new_folder_name)
+                super::theme::field(&mut self.new_folder_name)
                     .desired_width(ui.available_width())
                     .hint_text("폴더 이름"),
             );
@@ -342,7 +345,7 @@ impl Workspace {
             ui.label(RichText::new("새 Markdown 노트").size(12.0).color(MUTED));
             let response = ui.add_enabled(
                 !busy,
-                TextEdit::singleline(&mut self.new_note_name)
+                super::theme::field(&mut self.new_note_name)
                     .id(input_id)
                     .desired_width(ui.available_width())
                     .hint_text("이름 (예: 회의 메모)"),

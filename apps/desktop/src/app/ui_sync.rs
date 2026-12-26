@@ -1,4 +1,4 @@
-use eframe::egui::{self, Button, Layout, RichText, TextEdit};
+use eframe::egui::{self, Button, Layout, RichText};
 
 use crate::workspace::Job;
 
@@ -43,21 +43,19 @@ impl Workspace {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("서버:");
                             ui.add(
-                                TextEdit::singleline(&mut self.sync_address).desired_width(140.0),
+                                super::theme::field(&mut self.sync_address).desired_width(140.0),
                             );
                             ui.label("계정:");
-                            ui.add(
-                                TextEdit::singleline(&mut self.sync_account).desired_width(90.0),
-                            );
+                            ui.add(super::theme::field(&mut self.sync_account).desired_width(90.0));
                             ui.label("비밀번호 또는 로그인 키:");
                             ui.add(
-                                TextEdit::singleline(&mut *self.sync_key)
+                                super::theme::field(&mut self.sync_key)
                                     .password(true)
                                     .desired_width(130.0),
                             );
                             ui.label("기기:");
                             ui.add(
-                                TextEdit::singleline(&mut self.sync_device_name)
+                                super::theme::field(&mut self.sync_device_name)
                                     .desired_width(120.0),
                             );
                             let ready = !self.sync_address.trim().is_empty()

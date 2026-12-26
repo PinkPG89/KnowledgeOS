@@ -355,9 +355,27 @@ impl eframe::App for App {
             self.flush_draft_now();
         }
         let Some(workspace) = &mut self.workspace else {
-            egui::CentralPanel::default()
+            let _pick_folder = egui::CentralPanel::default()
                 .frame(panel_frame(CANVAS, 26))
-                .show(ui, |ui| self.login(ui));
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.login(ui))
+                });
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if _pick_folder.inner.inner {
+                let current = std::path::Path::new(self.vault_path.trim());
+                let mut dialog = rfd::FileDialog::new()
+                    .set_parent(_frame)
+                    .set_title("Vault 폴더 선택")
+                    .set_can_create_directories(true);
+                if let Some(dir) = current.ancestors().find(|dir| dir.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    self.vault_path = path.to_string_lossy().into_owned();
+                    self.error = None;
+                }
+                ui.ctx().request_repaint();
+            }
             return;
         };
         workspace.tick_draft_backup(ui.ctx(), self.drafts.as_ref());

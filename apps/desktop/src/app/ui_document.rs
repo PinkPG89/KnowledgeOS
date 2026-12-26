@@ -61,29 +61,63 @@ impl Workspace {
                     return;
                 };
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&session.document.path).color(ACCENT));
-                    if let Some(anchor) = &session.active_anchor {
-                        ui.label(RichText::new(format!("#{anchor}")).color(WARNING));
-                    }
+                ui.horizontal(|ui| {
+                    let path = &session.document.path;
+                    let allowed = session.can_save(can_edit, busy, ime_composing);
+                    let caption = match &session.active_anchor {
+                        Some(anchor) => format!("{path}  #{anchor}"),
+                        None => path.clone(),
+                    };
+                    let reserved = if can_edit { 224.0 } else { 48.0 };
+                    super::theme::leading_label(ui, (ui.available_width()-reserved).max(40.0), RichText::new(&caption).color(MUTED)).on_hover_text(caption);
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Markdown 복사").clicked() {
-                            ui.ctx().copy_text(session.draft.clone());
-                        }
-                        if can_edit {
-                            let can_save = session.can_save(can_edit, busy, ime_composing);
-                            let save_label = if session.save_state == SaveState::Saving {
-                                "저장 중…".to_owned()
-                            } else {
-                                format!("저장 ({})", crate::platform::shortcut_label("S"))
-                            };
-                            if ui.add_enabled(can_save, Button::new(save_label)).clicked() {
-                                should_save = true;
+                        ui.menu_button("•••", |ui| {
+                            if ui.button("Markdown 복사").clicked() {
+                                ui.ctx().copy_text(session.draft.clone());
+                                ui.close();
                             }
-                            let edit_allowed = session.recovered_draft.is_none();
+                            if can_edit {
+                                if ui
+                                    .add_enabled(!busy, Button::new("이동 및 이름 변경…"))
+                                    .clicked()
+                                {
+                                    self.moving_note = true;
+                                    self.move_target_path = session.document.path.clone();
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui
+                                    .add_enabled(
+                                        !busy,
+                                        Button::new(RichText::new("휴지통으로 이동").color(ERROR)),
+                                    )
+                                    .clicked()
+                                {
+                                    trash_action = Some(session.document.path.clone());
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("노트 작업");
+                        if can_edit {
+                            let saving = session.save_state == SaveState::Saving;
+
                             if ui
                                 .add_enabled(
-                                    edit_allowed,
+                                    allowed,
+                                    Button::new(if saving { "저장 중" } else { "저장" })
+                                        .min_size(egui::vec2(54.0, 32.0)),
+                                )
+                                .on_hover_text(crate::platform::shortcut_label("S"))
+                                .clicked()
+                            {
+                                should_save = true;
+                            }
+                            ui.separator();
+                            if ui
+                                .add_enabled(
+                                    session.recovered_draft.is_none(),
                                     Button::selectable(session.mode == ViewMode::Edit, "편집"),
                                 )
                                 .clicked()
@@ -92,22 +126,10 @@ impl Workspace {
                                 self.focus_editor = true;
                             }
                             if ui
-                                .add(Button::selectable(session.mode == ViewMode::Read, "열람"))
+                                .selectable_label(session.mode == ViewMode::Read, "열람")
                                 .clicked()
                             {
                                 session.mode = ViewMode::Read;
-                            }
-                            if ui.add_enabled(!busy, Button::new("휴지통")).clicked() {
-                                trash_action = Some(session.document.path.clone());
-                            }
-                            if ui
-                                .add_enabled(!busy, Button::selectable(self.moving_note, "이동"))
-                                .clicked()
-                            {
-                                self.moving_note = !self.moving_note;
-                                if self.moving_note {
-                                    self.move_target_path = session.document.path.clone();
-                                }
                             }
                         }
                     });
@@ -124,8 +146,8 @@ impl Workspace {
                         ui.horizontal(|ui| {
                             ui.add_enabled(
                                 !busy,
-                                TextEdit::singleline(&mut self.move_target_path)
-                                    .desired_width((ui.available_width() - 140.0).max(160.0)),
+                                super::theme::field(&mut self.move_target_path)
+                                    .desired_width((ui.available_width() - 154.0).max(80.0)),
                             );
                             if ui
                                 .add_enabled(
@@ -156,7 +178,7 @@ impl Workspace {
                             SaveState::Conflict => ("외부 변경 충돌", ERROR),
                             SaveState::Error => ("저장 실패", ERROR),
                         };
-                        ui.label(RichText::new(status_text).size(12.5).color(status_color));
+                        ui.label(RichText::new(status_text).size(12.5).color(status_color)).on_hover_text(&session.document.hash);
                         if ime_composing {
                             ui.label(RichText::new("· 한글 입력 조합 중").size(12.5).color(MUTED));
                         } else {
@@ -170,8 +192,6 @@ impl Workspace {
                                 ui.label(RichText::new(backup_text).size(12.5).color(MUTED));
                             }
                         }
-                        let short_hash: String = session.document.hash.chars().take(19).collect();
-                        ui.label(RichText::new(format!("· {short_hash}…")).size(12.0).color(MUTED));
                     });
                 }
 
@@ -353,6 +373,7 @@ impl Workspace {
                                         TextEdit::multiline(&mut session.draft)
                                             .id(editor_id)
                                             .frame(egui::Frame::NONE)
+                                            .align(egui::Align2::LEFT_TOP)
                                             .font(egui::FontId::proportional(15.5))
                                             .desired_width(f32::INFINITY)
                                             .lock_focus(true),
@@ -368,13 +389,7 @@ impl Workspace {
                         });
                 } else {
                     let display = session.draft.as_str();
-                    let body = if display.starts_with("---\n") || display.starts_with("---\r\n") {
-                        display
-                    } else {
-                        display
-                            .strip_prefix(&format!("# {title}\n"))
-                            .map_or(display, |rest| rest.trim_start_matches('\n'))
-                    };
+                    let (properties,body)=super::markdown_view::reader_parts(display,title);
                     let links_slice: &[ResolvedLink] = session
                         .metadata
                         .as_ref()
@@ -385,6 +400,12 @@ impl Workspace {
                     ScrollArea::vertical()
                         .id_salt(("reader-scroll", &session.document.path))
                         .show(ui, |ui| {
+                            if let Some(raw)=properties {
+                                ui.collapsing("문서 속성", |ui| {
+                                    ui.add(egui::Label::new(RichText::new(raw).monospace().color(MUTED)).wrap());
+                                });
+                                ui.add_space(6.0);
+                            }
                             render_markdown_body(
                                 ui,
                                 body,

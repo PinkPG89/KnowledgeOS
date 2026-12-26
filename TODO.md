@@ -2,7 +2,33 @@
 
 제품은 **Local-first 및 공통 macOS·Windows·Linux 데스크톱** 방향으로 확장한다. 현재 실행 기준과 작업 진입점은 [개발 가이드](docs/guides/development.md), 설계는 [아키텍처](docs/architecture/overview.md)와 [데이터·동기화 계약](docs/architecture/data-and-sync.md), 단계별 완료 조건은 [로드맵](docs/product/roadmap.md)을 따른다. 체크는 소스 구현 및 해당 검증을 실제 확인한 항목에만 적용한다.
 
-**Codex·Antigravity CLI 인계** — 공유 기억과 플랫폼 지원 작업은 [7절](#shared-memory-handoff)에서 시작한다.
+## 최우선 · Windows와 macOS 데스크톱 모드 검증
+
+2026-12-26 기준 `main` · `8cfb8ca`. Windows x86_64와 macOS arm64에서 독립형 로컬 Vault를 먼저 검증하고 서버 연결과 두 기기 간 동기화를 이어서 확인한다. Linux 데스크톱·PWA·Galaxy·산출물 개선은 후순위다. [8절의 데이터 보존 문제](#readiness)가 남아 있으므로 합성 Vault 또는 사본을 사용한다.
+
+### 1단계 · 빌드와 패키지
+
+- [ ] **Windows CI 복구.** [Windows 실행 로그](https://github.com/PinkPG89/KnowledgeOS/actions/runs/51910409423/job/160494149033)에서 백엔드 단위 테스트 225건 통과, 1건 실패. `backend/src/infrastructure/markdown.rs:363`의 `directory.md` 디렉터리 읽기 결과가 `NotRegularFile`과 다르다. 파일 열기 실패와 대상 유형 판정 순서를 점검하고 디렉터리·누락·잘못된 UTF-8 회귀 및 전체 통합 테스트를 통과시킨다.
+- [ ] **macOS CI 복구.** [Mac 실행 로그](https://github.com/PinkPG89/KnowledgeOS/actions/runs/51910409423/job/160494149419)에서 백엔드 포맷 검사 실패를 확인했고 Mac mini에서도 재현했다. 두 OS 모두 백엔드·앱 각각의 fmt와 clippy 실패가 CI에 반영되도록 하고 테스트와 패키징까지 확인한다.
+- [x] **Windows 교차 검사.** Mac에서 `cargo check --locked --target x86_64-pc-windows-msvc --all-targets`로 데스크톱 검사 통과. 백엔드는 Windows용 C 헤더 부재로 번들 SQLite 빌드가 실패해 `LIBSQLITE3_SYS_USE_PKG_CONFIG=1`로 Rust 검사만 통과했다(경고 있음).
+- [ ] **Windows ZIP.** Windows에서 `scripts/package-windows.ps1` 실행 후 한글·공백 경로에 풀고 개발 도구와 별도 서버 없이 `KnowledgeOS.exe`가 동봉 백엔드를 기동·종료하는지 확인한다.
+- [x] **macOS 앱.** Mac mini에서 `scripts/package-macos.sh`로 arm64 릴리스 패키징과 로컬 서명 검증을 통과했다. `KNOWLEDGEOS_BACKEND_BIN`을 번들 백엔드로 지정한 데스크톱 테스트 23건이 통과했다. 실제 앱을 `--vault`로 열어 로컬 단독 표시와 `한글 Vault/첫 노트.md`의 한글 본문 렌더링을 확인했다.
+
+### 2단계 · 실기기별 독립 실행
+
+- [x] **데스크톱 UI 1차 정리** (2026-12-26, 8cfb8ca 기반 로컬 변경). macOS·Windows 시스템 폴더 선택, 한 줄 입력 왼쪽·세로 중앙 정렬, 32pt 기본 버튼과 기능별 메뉴를 적용했다. Mac mini에서 폴더 선택 창 및 1160×740·700×520pt 테스트 렌더링을 확인했다. 새 arm64 번들의 백엔드로 25건 통과, desktop fmt·Clippy와 Windows MSVC 대상 cargo check 통과.
+- [ ] **Windows 실제 화면**에서 폴더 선택·취소·한글 경로 재열기와 배율별 버튼 잘림, 두 OS에서 폴더 및 노트 메뉴의 이동·복사·휴지통 동작을 확인한다.
+
+동일한 합성 자료로 중앙 서버 없이 첫 실행 → Vault 선택 → 한글 IME 작성·검색·저장 → 종료·재열람 → 링크·PNG·PDF 열기 → 이동·휴지통 복원 → 외부 편집 충돌·초안 복구·중복 실행 방지를 확인한다. 원본과 복원본을 대조하고 OS별로 증거를 남긴다.
+
+- [ ] Windows에서 Ctrl+N/S/F, 배율 변경, NTFS 권한과 한글 첨부 경로를 포함해 위 절차를 완료한다.
+- [ ] macOS에서 ⌘N/S/F, 창 너비 700·1160pt, Finder 실행과 재시작을 포함해 위 절차를 완료한다.
+
+### 3단계 · 서버 연결과 교차 검증
+
+- [ ] 두 OS에서 독립 실행과 서버 연결 전환, 계정별 권한과 초안 격리를 확인한다. 8절의 페이지 누락을 먼저 검증하고 101·250개 자료, 양쪽 오프라인 수정, 재연결·충돌 해결·재시작 후 ID·revision·원본 hash를 대조한다.
+
+**Codex·Antigravity CLI 인계** — 공유 기억 후속 작업은 [7절](#shared-memory-handoff)을 참고한다.
 
 ## 1. 기존 구현·검증
 
@@ -33,10 +59,10 @@
 
 ## 4. Galaxy 및 PWA 오프라인 확장
 
-- [x] **Galaxy 다중 노트·동기화.** `apps/galaxy`에 다중 Markdown/Ink app-private 저장소(`LocalVaultRepository`, 로컬 한글 검색·영속 outbox·충돌 보존·재시작 복원), 공통 `/api/sync/v1/*` 양방향 동기화 엔진(`PortableVaultSyncEngine`, Release 평문 HTTP 차단·`resnapshot_required` 자동 복구)과 `VaultLibraryPanel` UI를 구현하고 Debug/Release 단위 테스트·Release APK·`lintRelease`로 검증했다.
-- [x] **PWA 오프라인 자료.** `frontend/src/services/offlineSyncStore.ts`(계정·origin·Vault별 격리 IndexedDB, `QuotaExceededError` 시 기존 자료 보존, 로컬 한글 검색, 로그아웃 시 기기 폐기·캐시 정리)와 `syncClient.ts`(공통 `/api/sync/v1/*` 동기화·충돌 보존·`resnapshot_required` 복구), `OfflineSyncPanel.tsx` UI를 구현하고 Vitest·`npm run validate`(14개 파일 55건, PWA 검증)로 확인했다.
+- [ ] **Galaxy 다중 노트·동기화.** [8절 미해결 항목](#readiness)이 남아 있다. 기존 구현 기록은 다음과 같다. `apps/galaxy`에 다중 Markdown/Ink app-private 저장소(`LocalVaultRepository`, 로컬 한글 검색·영속 outbox·충돌 보존·재시작 복원), 공통 `/api/sync/v1/*` 양방향 동기화 엔진(`PortableVaultSyncEngine`, Release 평문 HTTP 차단·`resnapshot_required` 자동 복구)과 `VaultLibraryPanel` UI를 구현하고 Debug/Release 단위 테스트·Release APK·`lintRelease`로 검증했다.
+- [ ] **PWA 오프라인 자료.** [8절 미해결 항목](#readiness)이 남아 있다. 기존 구현 기록은 다음과 같다. `frontend/src/services/offlineSyncStore.ts`(계정·origin·Vault별 격리 IndexedDB, `QuotaExceededError` 시 기존 자료 보존, 로컬 한글 검색, 로그아웃 시 기기 폐기·캐시 정리)와 `syncClient.ts`(공통 `/api/sync/v1/*` 동기화·충돌 보존·`resnapshot_required` 복구), `OfflineSyncPanel.tsx` UI를 구현하고 Vitest·`npm run validate`(14개 파일 55건, PWA 검증)로 확인했다.
 - [ ] **교차 기기 검증.** Galaxy·Mac·Windows·웹에서 같은 노트 ID, 확정 revision과 원본 hash를 확인한다.
-- [x] **일상 필기와 PDF 주석.** `InkCanvasController`에 다중 페이지(추가·전환·삭제·실행 취소/재실행·직렬화)와 올가미(`Lasso` 다각형 선택·이동·삭제), `PdfAnnotationStore`(PDF 원본 바이트 변형 없이 SHA-256 보존 + 주석 오버레이 연결)와 `SharePdfExporter`(다중 페이지 벡터 PDF 1.4 스트림 저장), `NoteScreen` SAF `CreateDocument` 저장·취소/오류 처리를 구현하고 Debug/Release 단위 테스트와 Release APK로 검증했다. (실기기 저장 PDF 외부 뷰어 재열람은 `Galaxy 실기기`에서 확인.)
+- [ ] **일상 필기와 PDF 주석.** [8절 미해결 항목](#readiness)이 남아 있다. 기존 구현 기록은 다음과 같다. `InkCanvasController`에 다중 페이지(추가·전환·삭제·실행 취소/재실행·직렬화)와 올가미(`Lasso` 다각형 선택·이동·삭제), `PdfAnnotationStore`(PDF 원본 바이트 변형 없이 SHA-256 보존 + 주석 오버레이 연결)와 `SharePdfExporter`(다중 페이지 벡터 PDF 1.4 스트림 저장), `NoteScreen` SAF `CreateDocument` 저장·취소/오류 처리를 구현하고 Debug/Release 단위 테스트와 Release APK로 검증했다. (실기기 저장 PDF 외부 뷰어 재열람은 `Galaxy 실기기`에서 확인.)
 - [ ] **기존 노트 이전과 검색.** `SamsungNotesImporter`(PDF/SDOCX 안전 가져오기, Zip-slip·크기 제한 차단, 복원 범위·미지원 엔트리 리포트), `VaultLibraryPanel` SAF `OpenDocument` UI 연결 및 `InkDocumentV1` 필기 인식 텍스트 한국어 로컬 검색을 구현·재시작 복원 단위 테스트했다. 실제 삼성 노트 샘플 파일과 온디바이스 한국어 필기 OCR 엔진 연동 검증이 남아 있다. [삼성 노트 대체 기준](docs/product/vision.md#삼성-노트-대체-완료-기준)
 
 ## 5. 운영 전환 및 AI 후속
@@ -51,7 +77,7 @@
 
 ## 6. Archify · Graphify 최신 산출물 기반 취약점 및 슬롭코드 점검 (2026-12-25)
 
-점검 기준 최신 산출물:
+아래는 분리 이전의 과거 산출물이다. 현행 검증은 [8절](#readiness)을 따른다.
 - **Archify 최신 산출물** (`2026-12-24 22:57~22:58`): `.archify/architecture-knowledgeos-overview-20261224-225258/` (`candidate.json`, `knowledgeos-architecture.html`, `knowledgeos-architecture.finalize-summary.json`, `review-2/knowledgeos-architecture.browser-check.json`) — 모든 코드 인용(`sources`/`citations`) 파일·라인 정합성은 유효하나 헤드리스 브라우저 검증 게이트(`browser-check`)는 미통과 상태.
 - **Graphify 최신 산출물** (`2026-12-24 22:53`): `graphify-out/` (`GRAPH_REPORT.md`, `graph.json`, `graph.html`, `build.py`) — 총 246개 파일, 3,469 노드, 5,808 엣지(EXTRACTED 59% / INFERRED 41%), 139개 커뮤니티, 고립 노드 471개.
 
@@ -74,7 +100,7 @@
 
 - [x] **[High / Artifact XSS] `graphify-out/graph.html` 저장형 DOM XSS 및 제네릭 식별자 깨짐 수정.** 별도 산출물 저장소(`KnowledgeOS-Artifacts`)로 이관하면서 `graphify/build.py` 및 `scripts/sync-from-knowledgeos.sh`에 `showInfo()`/`LEGEND` 무이스케이프 `innerHTML`·인라인 `onclick`을 `textContent` 기반 DOM API로 자동 치환하는 보안 후처리를 적용했다.
 - [x] **[Medium / Supply Chain] `graphify/latest/graph.html` 미고정 외부 CDN(`unpkg.com`) 제거 또는 버전 고정 + SRI·CSP 적용.** `KnowledgeOS-Artifacts/graphify/vendor/vis-network.min.js`(v9.1.9, SHA-256 고정 검증)와 MIT 라이선스를 로컬 벤더링하고 `graphify/build.py`·`latest/graph.html`에 오프라인 인라인 번들과 엄격 `Content-Security-Policy`(`default-src 'none'; ...; connect-src 'none'`)를 적용해 오프라인 JSDOM에서 `vis.Network`/`vis.DataSet` 정상 로드 및 외부 CDN 참조 0건을 검증했다.
-- [ ] **[Low / 검증 미완] Archify 최신 산출물 `browser-check` 검증 완료(Mac mini 권장).** 리눅스 서버에서 Playwright Chromium(`chrome`/`chrome-headless-shell`) 실행 시 Ubuntu AppArmor unprivileged userns 제한(`No usable sandbox!`)이 재현되고 Orca 내장 브라우저도 미구성 상태이므로, `KnowledgeOS-Artifacts` 저장소를 통해 Mac mini 환경에서 재검증한다.
+- [x] **Archify 기본 브라우저 검사.** 2026-12-26 Mac Chrome에서 통과했다. 출처 검증 옵션은 배포 메타데이터 누락으로 실패했다. 후속 작업은 KnowledgeOS-Artifacts의 `TODO.md`에 기록했다.
 - [x] **[Low / 저장소 위생 & 그래프 노이즈] 메인 저장소에서 `.archify/`·`graphify-out/` 제거, `.gitignore` 차단 및 산출물 저장소 분리(`KnowledgeOS-Artifacts`).** 메인 저장소에 추적되어 있던 `.archify/`·`graphify-out/`(약 16.5만 줄)을 제거 및 `.gitignore`로 차단하고, 최신 확정 산출물(절대 경로가 포함된 receipt·`review-*`·`cache/` 제외)을 `https://github.com/PinkPG89/KnowledgeOS-Artifacts.git`으로 완전 이관했다. `graphify/build.py`도 기본 프로덕션 코드 전용 추출(`--include-tests` 선택)로 분리했다.
 
 <a id="shared-memory-handoff"></a>
@@ -103,3 +129,32 @@
 - [ ] **Web PWA·iOS/iPadOS** 기존 PWA로 iPhone·iPad Safari와 홈 화면 실행을 각각 시험한다. 로그인, 선택 자료 오프라인 보관·편집, 재연결, 계정 전환 시 격리를 검증한다. iOS 네이티브 앱은 현재 미구현이며 신규 개발 여부는 별도 결정한다.
 
 각 작업 후 [인계 기록 규칙](docs/guides/development.md#작업-인계-기록-규칙)에 따라 변경 파일·명령·검증 환경·결과·미확인 항목을 남기고 검증된 항목만 체크한다.
+
+<a id="readiness"></a>
+## 8. 2026-12-26 실사용 재점검
+
+`main`의 `8cfb8ca`와 KnowledgeOS-Artifacts `470eba0` 기준이다. **Mac 독립형 Markdown은 사본으로 시범 사용 가능하다. 원본 전환·다기기 주 저장소 사용은 아래 P0 해결과 5절 복원 리허설까지 보류를 권한다.** 1~7절 체크는 당시 검증 범위에 한정한다.
+
+### P0 · 데이터 보존과 동기화
+
+- [ ] **Obsidian 재이전 시 대상 편집 보존 · 재현.** `scripts/migrate-obsidian-vault.sh:50–75,145–161`에서 합성 한글 노트를 이전하고 대상만 수정했다. `--dry-run`은 빈 임시 폴더를 비교해 신규로 표시했고 `--execute` 재실행은 수정본을 원본으로 덮었다. `--verify`도 통과했다. 실제 대상과 사전 비교하고 기존 변경은 기본 중단 또는 별도 보존한다. 활성 노트·휴지통 각각 재실행 전후 두 버전의 hash를 대조한다. 전환 가이드의 재실행 안내도 고친다.
+- [ ] **최초 연결·재스냅샷 누락 · 코드 확인.** 서버 기본 100건(`backend/src/api/sync.rs:32,222`)에 이어지는 `next_after_entity_id`를 Desktop `sync.rs:257`, PWA `syncClient.ts:235`, Galaxy `PortableVaultSyncEngine.kt:172` 모두 소비하지 않고 첫 페이지에서 전체 커서를 기록한다. 모든 페이지 적용 후 커서를 확정하고 도중 변경분도 이어받는다. 101·250개 자료, 중간 실패·재시작, 마지막 페이지에만 있는 선택 노트로 검증한다. 서버는 삭제 항목을 제외하므로 재스냅샷 때 사라진 캐시와 미전송 편집을 구분해 정리·격리한다.
+- [ ] **다른 기기 변경 건너뛰기 · PWA 모의 재현, Galaxy 코드 확인.** `syncClient.ts:169–195,446–449`와 `PortableVaultSyncEngine.kt:101–137`에서 수신한 마지막 번호가 1이어도 전송 영수증이 3이면 커서가 3이 된다. 사이에 다른 기기가 기록한 2번을 다음 조회에서 놓칠 수 있다. 수신 적용이 끝난 번호만 저장하고 `has_more`를 처리한다. 두 기기 교차 저장·100건 초과 증분에서 누락 없이 수렴하는지 확인한다.
+- [ ] **PWA 본문·전송 대기열 원자성 · 메모리 저장소 재현.** `frontend/src/services/syncClient.ts:63–87,435–444`에서 기존 대기 본문 b, 용량 한도 5바이트로 cccc 저장 시 오류 뒤 본문은 cccc, 대기열은 비었다. 전송 중 후속 편집 시 이전 응답이 새 본문의 `localDirty`를 false로 바꾸고 대기열에는 옛 revision이 남았다. 본문·대기열을 단일 IndexedDB 트랜잭션으로 저장하고 응답은 작업 ID별로 반영한다. 실제 브라우저에서 용량 초과·탭 종료·후속 편집 후 재시작과 재전송을 검증한다.
+- [ ] **Galaxy Ink 충돌 처리 · 코드 확인.** `LocalVaultRepository.kt:298–329,403–456`에서 다른 revision의 원격 Ink가 미전송 편집 파일을 교체할 수 있고 충돌 해결 양쪽 분기가 Markdown으로 기록한다. `PortableVaultSyncEngine.kt:150`은 Ink JSON도 충돌 본문으로 전달한다. 양쪽 Ink 사본을 보존하고 유형별로 해결한다. 두 기기에서 같은 필기를 수정한 뒤 각 선택·재시작·재전송에서 Ink 유형, 획과 manifest hash를 검증한다.
+
+### P1 · 사용자가 실제로 수행할 수 있는 기능
+
+- [ ] **Galaxy 올가미 연결.** `NoteScreen.kt:293`에 선택 UI가 있으나 `InkAuthoringHost.kt:107`은 지우개만 분리하고 `InkCanvasController.kt:91`은 Lasso를 펜으로 반환한다. 실제 입력에서 다각형 선택 함수를 호출하고 선택선이 필기로 남지 않는지, 이동·삭제·실행 취소가 되는지 확인한다.
+- [ ] **PDF 원본과 주석 함께 열기.** `PdfAnnotationAndExport.kt`는 원본을 보존하지만 페이지 수를 정규식으로 추정하고 벡터 내보내기는 Ink를 그린다. 원본 페이지 배경 렌더링과 주석 합성 경로를 연결한다. `NoteScreen.kt:146`의 전체 파일 읽기 전 크기 제한도 적용한다. 회전·서로 다른 크기의 다중 페이지 PDF를 가져와 재시작 후 좌표, 원본 hash 및 외부 뷰어 출력을 확인한다.
+
+### P2 · 중복·오래된 설명과 검증 공백
+
+- [ ] README의 단일 페이지·양방향 동기화·오프라인 미구현 설명을 현재 구현과 위 제약에 맞춘다. 6절의 과거 산출물 경로와 수치를 현행 기준으로 인용하지 않는다. 산출물 갱신·출처·테스트 코드 혼입은 KnowledgeOS-Artifacts의 `TODO.md`에서 관리한다.
+- [ ] `.github/workflows/desktop-ci.yml` 외에 frontend·Galaxy 변경 시 각각 검증을 실행한다. PostgreSQL 미설정 시 성공으로 집계되는 `hosted_accounts_contract.rs:636`은 별도 실연동 작업으로 분리해 미실행과 성공이 구분되게 한다.
+
+### 이번 검증 범위
+
+- [x] Mac mini macOS arm64에서 백엔드 빌드 후 `cargo test --locked --manifest-path backend/Cargo.toml --no-fail-fast` 결과 340건 성공 집계. 이 중 PostgreSQL 계정 테스트 1건은 환경변수 부재로 본문을 실행하지 않았다. Desktop `--include-ignored` 23건 통과(실제 Axum 자식 프로세스·재시작·동기화 포함).
+- [x] frontend `npm run validate` 통과(57건, 린트·타입·빌드·PWA 산출물). Galaxy Gradle 오프라인 Debug/Release 단위 테스트 각 18건 결과 확인 및 Debug APK 빌드 성공(기존 캐시 사용).
+- [ ] Ubuntu 운영 배포·실제 PostgreSQL, 상단의 Mac 확인 범위 외 OS별 GUI와 설치 패키지, Galaxy S펜·iOS Safari, 실제 Vault 및 계정 간 MCP 이관은 이번에 검증하지 않았다. 5절과 7절 절차로 별도 확인한다.

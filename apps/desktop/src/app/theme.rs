@@ -3,7 +3,7 @@ use eframe::egui::{self, Button, Color32, CornerRadius, Margin, RichText, Stroke
 pub(super) const CANVAS: Color32 = Color32::from_rgb(17, 25, 29);
 pub(super) const SIDEBAR: Color32 = Color32::from_rgb(22, 32, 36);
 pub(super) const LIST: Color32 = Color32::from_rgb(26, 37, 41);
-pub(super) const EDITOR_BG: Color32 = Color32::from_rgb(20, 30, 34);
+pub(super) const EDITOR_BG: Color32 = Color32::from_rgb(31, 44, 49);
 pub(super) const BANNER_BG: Color32 = Color32::from_rgb(31, 45, 49);
 pub(super) const CONFLICT_BG: Color32 = Color32::from_rgb(52, 33, 32);
 pub(super) const BORDER: Color32 = Color32::from_rgb(53, 68, 72);
@@ -14,6 +14,31 @@ pub(super) const MUTED: Color32 = Color32::from_rgb(171, 191, 189);
 pub(super) const WARNING: Color32 = Color32::from_rgb(245, 206, 134);
 pub(super) const ERROR: Color32 = Color32::from_rgb(255, 170, 151);
 
+pub(super) const CONTROL: f32 = 32.0;
+
+pub(super) fn field(value: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(value)
+        .align(egui::Align2::LEFT_CENTER)
+        .background_color(EDITOR_BG)
+        .margin(Margin::symmetric(9, 3))
+        .min_size(egui::vec2(0.0, CONTROL))
+}
+
+pub(super) fn leading_label(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, CONTROL),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| ui.add(egui::Label::new(text).truncate()),
+    )
+    .inner
+}
+
+pub(super) fn primary(label: &str, width: f32) -> Button<'_> {
+    Button::new(RichText::new(label).strong().color(CANVAS))
+        .fill(ACCENT)
+        .min_size(egui::vec2(width, CONTROL))
+}
+
 pub(super) fn login_field(
     ui: &mut egui::Ui,
     label: &str,
@@ -21,15 +46,12 @@ pub(super) fn login_field(
     password: bool,
 ) -> egui::Response {
     let label = ui.label(RichText::new(label).color(MUTED));
-    let response = ui.add_sized(
-        [ui.available_width(), 34.0],
-        TextEdit::singleline(value).password(password),
-    );
+    let response = ui.add(field(value).desired_width(f32::INFINITY).password(password));
     if password && let Some(mut state) = TextEdit::load_state(ui.ctx(), response.id) {
         state.clear_undoer();
         TextEdit::store_state(ui.ctx(), response.id, state);
     }
-    ui.add_space(5.0);
+    ui.add_space(2.0);
     response.labelled_by(label.id)
 }
 
@@ -65,11 +87,25 @@ pub(super) fn apply_theme(ctx: &egui::Context) {
     visuals.weak_text_color = Some(MUTED);
     visuals.panel_fill = CANVAS;
     visuals.extreme_bg_color = CANVAS;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
     visuals.window_stroke = Stroke::new(1.0, BORDER);
     visuals.selection.bg_fill = SELECTION;
     visuals.selection.stroke = Stroke::new(1.0, ACCENT);
     visuals.widgets.inactive.bg_fill = BORDER;
-    visuals.widgets.inactive.weak_bg_fill = LIST;
     ctx.set_theme(egui::Theme::Dark);
+    visuals.widgets.inactive.weak_bg_fill = BANNER_BG;
+    visuals.widgets.hovered.weak_bg_fill = BORDER;
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        widget.corner_radius = CornerRadius::same(7);
+    }
     ctx.set_visuals(visuals);
+    ctx.global_style_mut(|style| {
+        style.spacing.interact_size.y = CONTROL;
+        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+    });
 }

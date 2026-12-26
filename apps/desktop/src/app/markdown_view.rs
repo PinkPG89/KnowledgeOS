@@ -198,3 +198,33 @@ fn normalize_anchor(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+/// Keep the raw document intact for editing and copying.
+pub(super) fn reader_parts<'a>(source: &'a str, title: &str) -> (Option<&'a str>, &'a str) {
+    let mut body = source;
+    let mut properties = None;
+    if let Some(rest) = source
+        .strip_prefix("---\n")
+        .or_else(|| source.strip_prefix("---\r\n"))
+    {
+        let mut offset = 0;
+        for line in rest.split_inclusive('\n') {
+            if line.trim_end() == "---" {
+                let raw = &rest[..offset];
+                if raw.lines().any(|line| line.contains(':')) {
+                    properties = Some(raw.trim_end());
+                    body = &rest[offset + line.len()..];
+                }
+                break;
+            }
+            offset += line.len();
+        }
+    }
+    let start = body.trim_start_matches(['\r', '\n']);
+    if let Some(heading) = start.lines().next()
+        && heading.strip_prefix("# ") == Some(title)
+    {
+        body = start[heading.len()..].trim_start_matches(['\r', '\n']);
+    }
+    (properties, body)
+}
