@@ -391,7 +391,7 @@ tags:
             Some(&draft_store),
         );
         assert_eq!(ws4.active_save_state_for_test(), Some(SaveState::Clean));
-        assert!(ws4.saved_draft_paths_for_test().is_empty());
+        assert_eq!(ws4.saved_draft_paths_for_test(), &[] as &[String]);
         assert_eq!(
             fs::read_to_string(server.vault_file(note_path)).unwrap(),
             clean_draft
@@ -674,7 +674,7 @@ fn live_axum_vault_organize_create_folder_move_with_link_update_and_trash_restor
             .await
             .expect("trash note");
         assert!(trashed.trashed_path.starts_with("_trash/"));
-        assert!(editor.search("복원검색대상토큰").await.unwrap().is_empty());
+        assert_eq!(editor.search("복원검색대상토큰").await.unwrap(), Vec::new());
 
         let trash_list = editor.list_trash().await.expect("list trash");
         assert_eq!(trash_list.len(), 1);
@@ -910,8 +910,8 @@ fn standalone_desktop_two_way_sync_with_central_server_and_conflict_resolution()
     let s_win = runtime
         .block_on(sync::run_sync_cycle(&win_api, &win_conn))
         .expect("win initial sync");
-    assert!(s_mac.conflicts.is_empty());
-    assert!(s_win.conflicts.is_empty());
+    assert_eq!(s_mac.conflicts, Vec::new());
+    assert_eq!(s_win.conflicts, Vec::new());
     assert_eq!(
         fs::read_to_string(mac_vault.join("team/notes/sample.md")).unwrap(),
         "# 공유 문서\n합성검색\n"
@@ -933,7 +933,7 @@ fn standalone_desktop_two_way_sync_with_central_server_and_conflict_resolution()
     let after_mac = runtime
         .block_on(sync::run_sync_cycle(&mac_api, &mac_conn))
         .expect("mac push");
-    assert!(after_mac.conflicts.is_empty());
+    assert_eq!(after_mac.conflicts, Vec::new());
 
     // Windows syncs -> pulls Mac's new note, pushes its own new note, preserves conflict without overwriting!
     let after_win = runtime
@@ -960,12 +960,12 @@ fn standalone_desktop_two_way_sync_with_central_server_and_conflict_resolution()
             true,
         ))
         .expect("resolve keep local");
-    assert!(resolved.conflicts.is_empty());
+    assert_eq!(resolved.conflicts, Vec::new());
 
     let converged_mac = runtime
         .block_on(sync::run_sync_cycle(&mac_api, &mac_conn))
         .expect("mac converge");
-    assert!(converged_mac.conflicts.is_empty());
+    assert_eq!(converged_mac.conflicts, Vec::new());
     assert_eq!(
         fs::read_to_string(mac_vault.join("team/notes/sample.md")).unwrap(),
         win_edit
@@ -1085,7 +1085,7 @@ fn standalone_desktop_preserves_preexisting_local_note_on_first_connect_and_conv
                 true,
             ))
             .expect("resolve keep local");
-        assert!(after_resolve.conflicts.is_empty());
+        assert_eq!(after_resolve.conflicts, Vec::new());
         assert_eq!(after_resolve.pending_outbox, 0);
         assert_eq!(
             fs::read_to_string(desk_vault.join("team/notes/sample.md")).unwrap(),

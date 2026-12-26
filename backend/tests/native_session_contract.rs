@@ -193,7 +193,7 @@ async fn exchanges_same_origin_handoff_once_into_http_only_cookie() {
         .await
         .expect("body")
         .to_bytes();
-    assert!(body.is_empty());
+    assert_eq!(body.as_ref(), b"");
 
     let replay_request = Fixture::exchange_request(&fixture.origin, &handoff);
     let replay = fixture

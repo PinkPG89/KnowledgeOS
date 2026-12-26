@@ -576,7 +576,7 @@ async fn full_hosted_lifecycle_invite_approval_zero_access_admin_rbac_and_instan
     }
 
     // Verify store has zero raw tokens (sanity check)
-    assert!(!fx.store.list_invites().unwrap().is_empty());
+    assert_ne!(fx.store.list_invites().unwrap(), Vec::new());
 }
 
 #[tokio::test]
