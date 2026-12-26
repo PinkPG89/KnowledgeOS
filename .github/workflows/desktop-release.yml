@@ -1,0 +1,130 @@
+name: Desktop Release (macOS & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check (backend)
+        run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+
+      - name: Format check (desktop)
+        run: cargo fmt --manifest-path apps/desktop/Cargo.toml -- --check
+
+      - name: Clippy (backend)
+        run: cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+
+      - name: Clippy (desktop)
+        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test backend
+        run: cargo test --locked --manifest-path backend/Cargo.toml
+
+      - name: Build backend & run desktop unit + live Axum integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path backend/Cargo.toml
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+
+      - name: Package macOS .app & zip
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$(scripts/package-macos.sh)"
+          VERSION="$(cargo pkgid --locked --manifest-path apps/desktop/Cargo.toml | awk -F@ '{print $NF}')"
+          OUT_DIR="apps/desktop/target/macos"
+          ZIP_NAME="KnowledgeOS-${VERSION}-macos-arm64.zip"
+          ZIP_PATH="${OUT_DIR}/${ZIP_NAME}"
+          rm -f "$ZIP_PATH" "${ZIP_PATH}.sha256"
+          ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
+          (cd "$OUT_DIR" && shasum -a 256 "$ZIP_NAME" > "${ZIP_NAME}.sha256")
+
+      - name: Package Windows portable zip
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = (./scripts/package-windows.ps1 | Select-Object -Last 1).Trim()
+          if (-not (Test-Path $zipPath)) {
+            throw "Packaged zip not found: $zipPath"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          $fileName = Split-Path -Leaf $zipPath
+          "$hash  $fileName" | Set-Content -Encoding ASCII "$zipPath.sha256"
+
+      - name: Upload macOS release artifact
+        if: matrix.platform == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KnowledgeOS-macos-arm64
+          path: |
+            apps/desktop/target/macos/KnowledgeOS-*-macos-arm64.zip
+            apps/desktop/target/macos/KnowledgeOS-*-macos-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Windows release artifact
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KnowledgeOS-windows-x86_64
+          path: |
+            apps/desktop/target/windows/KnowledgeOS-*-windows-x86_64.zip
+            apps/desktop/target/windows/KnowledgeOS-*-windows-x86_64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets
+        run: ls -la release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            ARGS=(--title "KnowledgeOS ${TAG}" --generate-notes)
+            if [[ "$TAG" == *-* ]]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" release-assets/* "${ARGS[@]}"
+          fi

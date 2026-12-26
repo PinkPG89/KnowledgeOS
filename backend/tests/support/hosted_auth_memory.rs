@@ -395,7 +395,8 @@ impl HostedAuthStore for InMemoryHostedAuthStore {
             return Ok(None);
         }
         let user_access = mem_user_to_access(&user.record)?;
-        let effective = hosted::intersect_token_access(&user_access, token_role, &token_scope_root)?;
+        let effective =
+            hosted::intersect_token_access(&user_access, token_role, &token_scope_root)?;
         if effective.is_some() {
             guard.api_tokens[pos].last_used_at = Some(now);
         }

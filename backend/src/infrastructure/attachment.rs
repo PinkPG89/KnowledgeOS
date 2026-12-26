@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, Metadata},
+    fs::{self, File, Metadata},
     io::{self, Read},
     time::SystemTime,
 };
@@ -51,8 +51,21 @@ impl AttachmentReader {
             .resolve_existing(path.as_canonical())
             .map_err(AttachmentReadError::Vault)?;
 
-        let mut file =
-            File::open(&absolute).map_err(|source| map_io_error(path.as_str(), source))?;
+        let pre_open = fs::symlink_metadata(&absolute)
+            .map_err(|source| map_io_error(path.as_str(), source))?;
+        if !pre_open.file_type().is_file() {
+            return Err(AttachmentReadError::NotRegularFile(path.to_string()).into());
+        }
+
+        let mut file = match File::open(&absolute) {
+            Ok(file) => file,
+            Err(source) => {
+                if fs::symlink_metadata(&absolute).is_ok_and(|meta| !meta.file_type().is_file()) {
+                    return Err(AttachmentReadError::NotRegularFile(path.to_string()).into());
+                }
+                return Err(map_io_error(path.as_str(), source).into());
+            }
+        };
         let before = file
             .metadata()
             .map_err(|source| map_io_error(path.as_str(), source))?;
@@ -238,6 +251,18 @@ mod tests {
                 maximum: 32,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn rejects_directory_with_attachment_extension() {
+        let dir = TempDir::new().expect("tempdir");
+        fs::create_dir(dir.path().join("directory.png")).expect("mkdir");
+        let reader = AttachmentReader::new(VaultRoot::open(dir.path()).expect("vault"), 1024);
+
+        assert!(matches!(
+            reader.read(&AttachmentPath::parse("directory.png").expect("path")),
+            Err(AttachmentReadError::NotRegularFile(_))
         ));
     }
 }

@@ -229,7 +229,9 @@ pub fn ensure_token_within_owner_scope(
 ///
 /// # Errors
 /// 0일이면 [`HostedAuthError::InvalidInput`]을 반환합니다.
-pub fn validate_token_expiry_days(expires_in_days: Option<u64>) -> Result<Option<i64>, HostedAuthError> {
+pub fn validate_token_expiry_days(
+    expires_in_days: Option<u64>,
+) -> Result<Option<i64>, HostedAuthError> {
     match expires_in_days {
         Some(0) => Err(HostedAuthError::InvalidInput(
             "expires_in_days must be positive",
@@ -367,19 +369,19 @@ pub fn resolve_user_patch(
     let stays_active_admin =
         next_status == AccountStatus::Active && next_platform == PlatformRole::OpsAdmin;
 
-    let status_transition =
-        if existing.status != AccountStatus::Disabled && next_status == AccountStatus::Disabled {
-            UserStatusTransition::Disabled
-        } else if existing.status == AccountStatus::PendingApproval
-            && next_status == AccountStatus::Active
-        {
-            UserStatusTransition::Approved
-        } else if existing.status == AccountStatus::Disabled && next_status == AccountStatus::Active
-        {
-            UserStatusTransition::Enabled
-        } else {
-            UserStatusTransition::Unchanged
-        };
+    let status_transition = if existing.status != AccountStatus::Disabled
+        && next_status == AccountStatus::Disabled
+    {
+        UserStatusTransition::Disabled
+    } else if existing.status == AccountStatus::PendingApproval
+        && next_status == AccountStatus::Active
+    {
+        UserStatusTransition::Approved
+    } else if existing.status == AccountStatus::Disabled && next_status == AccountStatus::Active {
+        UserStatusTransition::Enabled
+    } else {
+        UserStatusTransition::Unchanged
+    };
     let role_or_scope_changed = existing.doc_role != next_doc_role
         || existing.scope_root != next_scope
         || existing.platform_role != next_platform;

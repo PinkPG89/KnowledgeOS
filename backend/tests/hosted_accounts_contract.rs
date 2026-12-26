@@ -763,12 +763,24 @@ async fn security_hardening_blocks_xff_spoofing_rate_limits_invite_register_and_
     let bogus = "0".repeat(64);
     for _ in 0..6 {
         let resp = fx
-            .send("GET", &format!("/api/web/invites/{bogus}"), None, None, None)
+            .send(
+                "GET",
+                &format!("/api/web/invites/{bogus}"),
+                None,
+                None,
+                None,
+            )
             .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
     let limited_invite = fx
-        .send("GET", &format!("/api/web/invites/{bogus}"), None, None, None)
+        .send(
+            "GET",
+            &format!("/api/web/invites/{bogus}"),
+            None,
+            None,
+            None,
+        )
         .await;
     assert_eq!(limited_invite.status(), StatusCode::TOO_MANY_REQUESTS);
 
@@ -847,10 +859,7 @@ async fn security_hardening_blocks_xff_spoofing_rate_limits_invite_register_and_
     assert_eq!(failed_reg.status(), StatusCode::CONFLICT);
     // Account must NOT exist yet and invite must still be active!
     assert!(
-        fx_atom
-            .store
-            .peek_invite(&created_invite.raw_token)
-            .is_ok(),
+        fx_atom.store.peek_invite(&created_invite.raw_token).is_ok(),
         "invite must remain unconsumed when user folder creation fails"
     );
     assert!(

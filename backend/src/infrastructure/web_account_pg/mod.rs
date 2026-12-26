@@ -67,12 +67,7 @@ struct PooledSlot<'a, C> {
 }
 
 impl<C> BoundedConnectionPool<C> {
-    fn new(
-        initial: Vec<C>,
-        max_active: usize,
-        max_idle: usize,
-        acquire_timeout: Duration,
-    ) -> Self {
+    fn new(initial: Vec<C>, max_active: usize, max_idle: usize, acquire_timeout: Duration) -> Self {
         let max_active = max_active.max(1);
         let max_idle = max_idle.min(max_active);
         let idle: Vec<C> = initial.into_iter().take(max_idle).collect();

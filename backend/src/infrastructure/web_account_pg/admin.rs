@@ -16,7 +16,10 @@ use super::{
 };
 
 impl PgAuthStore {
-    pub(super) fn peek_invite_impl(&self, raw_token: &str) -> Result<InvitePreview, HostedAuthError> {
+    pub(super) fn peek_invite_impl(
+        &self,
+        raw_token: &str,
+    ) -> Result<InvitePreview, HostedAuthError> {
         let digest =
             hosted::invite_token_digest(raw_token).ok_or(HostedAuthError::InvalidInvite)?;
         let digest_slice: &[u8] = &digest;
@@ -376,12 +379,8 @@ impl PgAuthStore {
                 )
                 .map_err(|err| map_pg_err(&err))?;
             let updated = row_to_user(&updated_row)?;
-            let (revoked_sessions, revoked_api_tokens) = apply_user_update_side_effects(
-                &mut tx,
-                actor_user_id,
-                target_user_id,
-                &resolved,
-            )?;
+            let (revoked_sessions, revoked_api_tokens) =
+                apply_user_update_side_effects(&mut tx, actor_user_id, target_user_id, &resolved)?;
 
             tx.commit().map_err(|err| map_pg_err(&err))?;
             Ok(UpdateUserOutcome {

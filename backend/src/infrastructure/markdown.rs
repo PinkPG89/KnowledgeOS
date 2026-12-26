@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, Metadata},
+    fs::{self, File, Metadata},
     io::{self, Read},
 };
 
@@ -53,16 +53,30 @@ impl MarkdownReader {
             .resolve_existing(path.as_canonical())
             .map_err(MarkdownReadError::Vault)?;
 
-        // 2. 파일을 오픈합니다.
-        let mut file =
-            File::open(&absolute).map_err(|source| map_io_error(path.as_str(), source))?;
+        // 2. 파일을 열기 전에 정규 파일인지 확인합니다.
+        //    Windows에서는 디렉터리에 File::open()을 호출하면 PermissionDenied가 먼저 발생하므로
+        //    사전 메타데이터 검사로 플랫폼 간 오류 유형(NotRegularFile)을 일관되게 유지합니다.
+        let pre_open = fs::symlink_metadata(&absolute)
+            .map_err(|source| map_io_error(path.as_str(), source))?;
+        if !pre_open.file_type().is_file() {
+            return Err(MarkdownReadError::NotRegularFile(path.to_string()).into());
+        }
 
-        // 3. 읽기 시작 시점의 파일 메타데이터(수정일자, 용량 등)를 기록합니다. (TOCTOU 감지용)
+        // 3. 파일을 오픈합니다. (열기 직전 파일이 디렉터리 등으로 교체된 Windows 레이스도 방어합니다.)
+        let mut file = match File::open(&absolute) {
+            Ok(file) => file,
+            Err(source) => {
+                if fs::symlink_metadata(&absolute).is_ok_and(|meta| !meta.file_type().is_file()) {
+                    return Err(MarkdownReadError::NotRegularFile(path.to_string()).into());
+                }
+                return Err(map_io_error(path.as_str(), source).into());
+            }
+        };
+
+        // 4. 읽기 시작 시점의 열린 파일 핸들 메타데이터를 기록하고 정규 파일 여부를 재검증합니다. (TOCTOU 감지용)
         let before = file
             .metadata()
             .map_err(|source| map_io_error(path.as_str(), source))?;
-
-        // 4. 대상 노드가 정상적인 정규 파일(regular file)인지 확인합니다. (디렉터리나 파이프 장치 등 배제)
         if !before.file_type().is_file() {
             return Err(MarkdownReadError::NotRegularFile(path.to_string()).into());
         }

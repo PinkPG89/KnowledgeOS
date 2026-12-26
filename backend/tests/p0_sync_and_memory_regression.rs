@@ -740,7 +740,9 @@ async fn isolated_full_recovery_set_backup_restore_drill_verifies_hashes_permiss
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::ORIGIN, web::ORIGIN)
                 .header(header::COOKIE, &one_cookie)
-                .body(Body::from(json!({ "device_name": "drill-laptop" }).to_string()))
+                .body(Body::from(
+                    json!({ "device_name": "drill-laptop" }).to_string(),
+                ))
                 .expect("device req"),
         )
         .await
@@ -775,7 +777,9 @@ async fn isolated_full_recovery_set_backup_restore_drill_verifies_hashes_permiss
         "snapshot must contain markdown note"
     );
     assert!(
-        snap_entities.iter().any(|e| e["path"] == "team/diagram.png"),
+        snap_entities
+            .iter()
+            .any(|e| e["path"] == "team/diagram.png"),
         "snapshot must contain attachment"
     );
 
@@ -788,7 +792,9 @@ async fn isolated_full_recovery_set_backup_restore_drill_verifies_hashes_permiss
     );
     backup_sqlite_consistent(
         &src_objects.join("object-catalog.sqlite"),
-        &backup_dir.path().join("state/object-store/object-catalog.sqlite"),
+        &backup_dir
+            .path()
+            .join("state/object-store/object-catalog.sqlite"),
     );
     copy_dir_recursive(
         &src_objects.join("blobs"),
