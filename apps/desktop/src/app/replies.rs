@@ -81,7 +81,10 @@ impl Workspace {
                 }
                 self.creating_note = false;
                 self.new_note_name.clear();
+                self.duplicating_note = false;
+                self.duplicate_target_path.clear();
                 self.create_error = None;
+                self.ai_error = None;
                 self.search = None;
                 self.disambiguation = None;
                 self.active_attachment = None;
@@ -153,6 +156,8 @@ impl Workspace {
                 }
                 self.moving_note = false;
                 self.move_target_path.clear();
+                self.moving_folder = false;
+                self.move_folder_target_path.clear();
                 let total_rewrites: usize = result.updated_links.iter().map(|u| u.rewrites).sum();
                 self.link_notice = Some(if total_rewrites > 0 {
                     format!(
@@ -213,6 +218,21 @@ impl Workspace {
                     "휴지통에서 '{}'을(를) 복원했습니다.",
                     result.restored_path
                 ));
+            }
+            Reply::AiDraftGenerated(draft) => {
+                self.ai_target_path = format!("{}.md", draft.title);
+                self.ai_draft_body = draft.draft_markdown.clone();
+                self.ai_draft = Some(draft);
+                self.ai_error = None;
+            }
+            Reply::ObjectsListed(list) => {
+                self.objects_list = list;
+                self.objects_loaded_once = true;
+                self.objects_error = None;
+            }
+            Reply::ObjectLoaded(detail) => {
+                self.selected_object = Some(*detail);
+                self.objects_error = None;
             }
             Reply::SyncUpdated {
                 status,

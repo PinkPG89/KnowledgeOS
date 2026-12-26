@@ -3,7 +3,9 @@ use eframe::egui::{self, Button, Color32, CornerRadius, Margin, RichText, Stroke
 pub(super) const CANVAS: Color32 = Color32::from_rgb(17, 25, 29);
 pub(super) const SIDEBAR: Color32 = Color32::from_rgb(22, 32, 36);
 pub(super) const LIST: Color32 = Color32::from_rgb(26, 37, 41);
+pub(super) const TOOLBAR_BG: Color32 = Color32::from_rgb(24, 35, 39);
 pub(super) const EDITOR_BG: Color32 = Color32::from_rgb(31, 44, 49);
+pub(super) const CODE_BG: Color32 = Color32::from_rgb(20, 30, 34);
 pub(super) const BANNER_BG: Color32 = Color32::from_rgb(31, 45, 49);
 pub(super) const CONFLICT_BG: Color32 = Color32::from_rgb(52, 33, 32);
 pub(super) const BORDER: Color32 = Color32::from_rgb(53, 68, 72);
@@ -13,6 +15,26 @@ pub(super) const TEXT: Color32 = Color32::from_rgb(233, 241, 236);
 pub(super) const MUTED: Color32 = Color32::from_rgb(171, 191, 189);
 pub(super) const WARNING: Color32 = Color32::from_rgb(245, 206, 134);
 pub(super) const ERROR: Color32 = Color32::from_rgb(255, 170, 151);
+
+// Syntax & keyword highlighting tokens (WCAG AA contrast on EDITOR_BG & CODE_BG).
+pub(super) const SYN_HEADING: Color32 = Color32::from_rgb(180, 229, 207);
+pub(super) const SYN_BOLD: Color32 = Color32::from_rgb(255, 246, 224);
+pub(super) const SYN_ITALIC: Color32 = Color32::from_rgb(196, 221, 246);
+pub(super) const SYN_KEYWORD: Color32 = Color32::from_rgb(204, 173, 255);
+pub(super) const SYN_TYPE: Color32 = Color32::from_rgb(130, 217, 235);
+pub(super) const SYN_STRING: Color32 = Color32::from_rgb(169, 227, 161);
+pub(super) const SYN_NUMBER: Color32 = Color32::from_rgb(247, 193, 130);
+pub(super) const SYN_CODE: Color32 = Color32::from_rgb(255, 186, 160);
+pub(super) const SYN_LINK: Color32 = Color32::from_rgb(136, 208, 250);
+pub(super) const SYN_TAG: Color32 = Color32::from_rgb(218, 184, 255);
+pub(super) const SYN_TAG_BG: Color32 = Color32::from_rgb(47, 39, 68);
+pub(super) const SYN_QUOTE: Color32 = Color32::from_rgb(164, 204, 191);
+pub(super) const SYN_COMMENT: Color32 = Color32::from_rgb(130, 153, 156);
+pub(super) const SYN_HIGHLIGHT_TEXT: Color32 = Color32::from_rgb(255, 234, 168);
+pub(super) const SYN_HIGHLIGHT_BG: Color32 = Color32::from_rgb(76, 62, 24);
+pub(super) const SYN_CALLOUT_NOTE: Color32 = Color32::from_rgb(136, 208, 250);
+pub(super) const SYN_CALLOUT_TIP: Color32 = Color32::from_rgb(180, 229, 207);
+pub(super) const SYN_CALLOUT_IMPORTANT: Color32 = Color32::from_rgb(204, 173, 255);
 
 pub(super) const CONTROL: f32 = 32.0;
 

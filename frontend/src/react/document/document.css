@@ -264,6 +264,17 @@
 .react-document__workspace {
   min-width: 0;
 }
+.react-document__workspace--split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 64rem) {
+  .react-document__workspace--split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .react-document__editor,
 .react-document__preview {
   min-height: min(64vh, 48rem);
@@ -355,6 +366,229 @@
 .react-document__editor-host .cm-focused {
   outline: 2px solid color-mix(in srgb, var(--accent) 36%, transparent);
   outline-offset: -2px;
+}
+.react-document__editor-host .cm-kos-wikilink {
+  color: #0369a1;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.react-document__editor-host .cm-kos-embed {
+  color: #b45309;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.react-document__editor-host .cm-kos-highlight {
+  padding: 0.05em 0.15em;
+  border-radius: 0.2rem;
+  background: #fef08a;
+  color: #422006;
+}
+.react-document__editor-host .cm-kos-callout {
+  color: var(--accent-strong);
+  font-weight: 750;
+}
+.react-document__editor-host .cm-kos-tag {
+  padding: 0.05em 0.38em;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.react-document__editor-host .cm-kos-kw-code {
+  color: #6d28d9;
+  font-weight: 650;
+}
+.react-document__editor-host .cm-kos-kw-warn {
+  padding: 0.05em 0.25em;
+  border-radius: 0.2rem;
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 700;
+}
+.react-document__editor-host .cm-kos-kw-danger {
+  padding: 0.05em 0.25em;
+  border-radius: 0.2rem;
+  background: #fee2e2;
+  color: #991b1b;
+  font-weight: 700;
+}
+.react-document__editor-host .cm-kos-kw-ok {
+  padding: 0.05em 0.25em;
+  border-radius: 0.2rem;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+.react-document__editor-host .cm-kos-kw-info {
+  padding: 0.05em 0.25em;
+  border-radius: 0.2rem;
+  background: #e0f2fe;
+  color: #075985;
+  font-weight: 700;
+}
+.react-document__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.55rem;
+}
+.react-document__tags .markdown-tag {
+  display: inline-block;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+.react-document__outline-toggle {
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--accent-strong);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.react-document__outline {
+  margin: 0 0 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.react-document__outline strong {
+  display: block;
+  margin-bottom: 0.45rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.react-document__outline ul {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.react-document__outline li[data-level='2'] {
+  padding-left: 0.9rem;
+}
+.react-document__outline li[data-level='3'],
+.react-document__outline li[data-level='4'] {
+  padding-left: 1.8rem;
+}
+.react-document__outline button {
+  padding: 0.22rem 0.45rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.83rem;
+  text-align: left;
+  cursor: pointer;
+}
+.react-document__outline button:hover {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.react-document__outline button span {
+  margin-right: 0.35rem;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.72rem;
+}
+.react-document__disambiguation {
+  display: grid;
+  gap: 0.5rem;
+}
+.react-document__candidate-list,
+.react-document__chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.react-document__attachment {
+  margin: 0 0 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.react-document__attachment-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+.react-document__attachment-bar strong {
+  display: block;
+  font-size: 0.88rem;
+}
+.react-document__attachment-bar small {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.73rem;
+}
+.react-document__attachment-bar a,
+.react-document__attachment-bar button {
+  min-height: 2.1rem;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.react-document__attachment-image {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  border-radius: 0.45rem;
+}
+.react-document__attachment-pdf {
+  width: 100%;
+  height: 28rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+}
+.react-document__relations {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 1.25rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.react-document__relation-group {
+  display: grid;
+  gap: 0.45rem;
+}
+.react-document__relation-group strong {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.react-document__chip-list button {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface-raised);
+  color: var(--accent-strong);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.react-document__chip-list button[data-status='ambiguous'] {
+  border-color: #d97706;
+  color: #92400e;
+}
+.react-document__chip-list button[data-status='unresolved'] {
+  color: var(--muted);
 }
 
 .react-document__preview {
@@ -470,6 +704,96 @@
 .react-document__preview .markdown-code-block pre {
   margin: 0;
   border-radius: 0;
+}
+.react-document__preview .tok-keyword {
+  color: #d0afff;
+  font-weight: 600;
+}
+.react-document__preview .tok-type {
+  color: #82d9eb;
+}
+.react-document__preview .tok-string {
+  color: #a9e3a1;
+}
+.react-document__preview .tok-number {
+  color: #f7c182;
+}
+.react-document__preview .tok-comment {
+  color: #8ea5a0;
+  font-style: italic;
+}
+.react-document__preview .markdown-frontmatter {
+  margin: 0 0 1.25rem;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--canvas);
+  font-size: 0.84rem;
+}
+.react-document__preview .markdown-frontmatter summary {
+  color: var(--muted);
+  font-weight: 650;
+  cursor: pointer;
+}
+.react-document__preview .markdown-frontmatter__body {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.55rem;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.8rem;
+}
+.react-document__preview .markdown-frontmatter .tok-type {
+  color: var(--accent-strong);
+  font-weight: 650;
+}
+.react-document__preview .markdown-highlight {
+  padding: 0.08em 0.3em;
+  border-radius: 0.25rem;
+  background: #fde68a;
+  color: #3f2e04;
+}
+.react-document__preview .markdown-tag {
+  display: inline-block;
+  padding: 0.05em 0.5em;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 0.84em;
+  font-weight: 600;
+}
+.react-document__preview .markdown-task-item {
+  list-style: none;
+  margin-left: -1.35rem;
+}
+.react-document__preview .markdown-task-item[data-checked='true'] {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.react-document__preview .markdown-task-box {
+  display: inline-block;
+  margin-right: 0.35rem;
+  color: var(--accent-strong);
+  font-weight: 700;
+  text-decoration: none;
+}
+.react-document__preview .markdown-callout {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid var(--accent);
+  border-radius: 0.5rem;
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.react-document__preview .markdown-callout[data-callout='warning'],
+.react-document__preview .markdown-callout[data-callout='caution'],
+.react-document__preview .markdown-callout[data-callout='danger'] {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+.react-document__preview .markdown-callout__title {
+  margin-bottom: 0.3rem;
+  color: var(--accent-strong);
+  font-size: 0.9rem;
+  font-weight: 700;
 }
 .react-document__preview table {
   display: block;

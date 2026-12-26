@@ -6,6 +6,7 @@ import type { OfflineSyncStore } from '@/services/offlineSyncStore'
 import type { SearchClient } from '@/services/searchClient'
 import type { SyncApiClient } from '@/services/syncClient'
 import type { TreeClient } from '@/services/treeClient'
+import type { VaultOpsClient } from '@/services/vaultOpsClient'
 
 export interface WebSession {
   id: string
@@ -22,6 +23,7 @@ export interface WorkspaceAccess {
   markdownClient: MarkdownClient & MarkdownCreateClient
   treeClient: TreeClient
   searchClient: SearchClient
+  vaultOpsClient?: VaultOpsClient
   objectClient?: ObjectClient
   aiDraftClient?: AiDraftClient
   syncClient?: SyncApiClient

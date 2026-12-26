@@ -158,3 +158,30 @@
 - [x] Mac mini macOS arm64에서 백엔드 빌드 후 `cargo test --locked --manifest-path backend/Cargo.toml --no-fail-fast` 결과 340건 성공 집계. 이 중 PostgreSQL 계정 테스트 1건은 환경변수 부재로 본문을 실행하지 않았다. Desktop `--include-ignored` 23건 통과(실제 Axum 자식 프로세스·재시작·동기화 포함).
 - [x] frontend `npm run validate` 통과(57건, 린트·타입·빌드·PWA 산출물). Galaxy Gradle 오프라인 Debug/Release 단위 테스트 각 18건 결과 확인 및 Debug APK 빌드 성공(기존 캐시 사용).
 - [ ] Ubuntu 운영 배포·실제 PostgreSQL, 상단의 Mac 확인 범위 외 OS별 GUI와 설치 패키지, Galaxy S펜·iOS Safari, 실제 Vault 및 계정 간 MCP 이관은 이번에 검증하지 않았다. 5절과 7절 절차로 별도 확인한다.
+
+<a id="markdown-ui-and-gap-todo"></a>
+## 9. Markdown 편집 툴바 · 렌더링 · 키워드 하이라이팅 및 클라이언트 미구현 기능 TODO (2026-12-27)
+
+기준 커밋 `b1c6118`. 백엔드 API·제품 명세([제품 설계](docs/product/vision.md), [Obsidian 대체 기준](docs/guides/obsidian-migration.md#obsidian-대체-완료-기준), [API 명세](docs/specs/api.md)) 대비 데스크톱(`apps/desktop`)과 웹(`frontend`)에서 빠졌거나 원문으로 노출되던 기능들을 전수 점검하여 편집·열람·보조 패널과 웹/데스크톱 기능 격차를 디자인 기준([데스크톱 UI 기준](apps/desktop/DESIGN.md))에 맞춰 배치·구현하고 남은 후속 항목을 정리했다.
+
+### 9.1 이번 단계에서 구현 · 검증 완료한 항목
+
+- [x] **데스크톱 Markdown 서식 툴바 및 단축키 (`apps/desktop/src/app/markdown_toolbar.rs`, `ui_document.rs`).** 편집·분할 카드 상단에 제목(`H1`–`H3`), 강조(`굵게` `⌘/Ctrl+B`, `기울임` `⌘/Ctrl+I`, `취소선`, `형광펜 ==`, `인라인 코드`), 목록(`글머리`, `번호`, `할 일 - [ ]`, `인용 >`, `콜아웃 [!NOTE]`), 지식 연결·구조(`[[노트]]`, `외부 링크` `⌘/Ctrl+K`, `![[첨부]]`, `코드 블록`, `2열 표`, `구분선`) 및 우측 `찾기`(`⌘/Ctrl+H`) 툴바를 일체형으로 배치했다. 문자(char) 인덱스 기반으로 다중 바이트 한글 선택 영역을 안전하게 토글하며, 창 폭(1160pt / 700×520pt / 분할 폭)에 따라 `삽입 ▾`·`더보기 ▾`·`서식 ▾` 오버플로 메뉴로 자동 수납되어 버튼 잘림이 없음을 실화면 캡처로 확인했다.
+- [x] **데스크톱 Markdown 원문 노출 버그 수정 (`apps/desktop/src/app/markdown_view.rs`).** `# 제목`과 코드 펜스 외의 문법이 원문 텍스트 그대로 출력되던 버그를 해결했다. 인라인 서식(`**굵게**`, `*기울임*`, `***굵은 기울임***`, `~~취소선~~`, `` `코드` ``, `==하이라이트==`), 다단계 글머리·번호 목록, 클릭 토글 가능한 할 일 체크리스트(`- [ ]` ↔ `- [x]`), 인용문 및 시맨틱 콜아웃(`[!NOTE]`·`[!TIP]`·`[!IMPORTANT]`·`[!WARNING]`·`[!CAUTION]`), GFM 정렬 표, 언어 배지·복사 버튼이 포함된 코드 블록 카드, 외부 하이퍼링크, 저장 전 실시간 `[[위키링크]]`·상대 링크 칩, 클릭 시 검색으로 이어지는 `#태그` 칩과 접이식 YAML 문서 속성 카드를 렌더링한다.
+- [x] **편집기 및 코드 블록 키워드별 색상 하이라이팅 (`apps/desktop/src/app/syntax_highlight.rs`, `frontend/src/react/document/useCodeMirrorEditor.ts`).**
+  - 데스크톱: `TextEdit::multiline` 전용 바이트 무손실(`job.text == source`) `LayoutJob` 하이라이터로 YAML 속성 키/값, 헤딩, 강조/형광펜, 위키링크/URL, `#태그`, 콜아웃·상태 키워드(`TODO`, `FIXME`, `NOTE`, `WARNING`, `DONE`) 및 코드 블록 다중 언어(Rust·Python·TS/JS·SQL·Shell·Kotlin·YAML/JSON) 예약어·타입·문자열·숫자·매크로·주석 색상을 구분한다.
+  - 웹 PWA: CodeMirror `HighlightStyle` + `codeLanguages`(JS/TS/JSX/TSX/HTML/CSS) + 확장 토큰 `MatchDecorator` 플러그인(`[[위키링크]]`, `![[첨부]]`, `==강조==`, `#태그`, `[!CALLOUT]`, 상태·코드 키워드) 및 미리보기 코드 블록 토큰 하이라이팅(`.tok-keyword` 등)을 적용했다.
+- [x] **실시간 분할 보기(`열람` · `편집` · `분할`, `⌘/Ctrl+E`) 및 데스크톱 미연결 기능 배치 (`ui_document.rs`, `ui_inspector.rs`, `ui_list.rs`, `ui.rs`, `api.rs`, `workspace.rs`).**
+  - `DocumentMetadata`의 `headings`·`tags`를 본문 상단 태그 바, 할 일 진행률(`☑ 완료/전체`), 우측 접이식 `목차 · 연결` 패널(섹션 점프·백링크)로 연결했다.
+  - 백엔드에 구현되어 있던 **AI 근거 초안 생성·채택(`POST /api/ai/drafts`, `POST /api/ai/drafts/accept`)** 과 **S펜 필기 Knowledge Object 열람(`GET /api/objects`, `GET /api/objects/{id}` 벡터 스트로크 캔버스)** 을 우측 접이식 보조 패널(`AI 초안` / `필기 객체`, 960pt 미만 `도구 ▾` 수납 및 760pt 미만 상단 컴팩트 전환)로 배치했다.
+  - 노트 `사본 만들기…`, 하위 폴더 `현재 폴더 이동·이름 변경…`(`POST /api/move`), 검색어 즉시 초기화(`×`), 하단 줄·단어·글자 수 상태 바를 추가했다.
+- [x] **문서 본문 내 찾기/바꾸기(`⌘/Ctrl+H`) 및 `[[` 위키링크 자동완성 바 (`apps/desktop/src/app/editor_assist.rs`, `useCodeMirrorEditor.ts`).** 데스크톱 편집기에 대소문자 무시 유니코드 본문 찾기·이전/다음 이동·단건/전체 바꾸기 바와 `[[` 입력 시 현재 문서 `#섹션`·폴더 노트·연결 문서 후보를 즉시 완성하는 위키링크 자동완성 바를 추가했고, 웹 편집기 툴바에도 CodeMirror 본문 찾기·바꾸기(`찾기`) 토글을 연결했다.
+- [x] **웹 PWA 메타데이터·목차·동명 후보 선택·첨부 미리보기·백링크 연결 (`frontend/src/services/vaultOpsClient.ts`, `DocumentPane.tsx`, `markdownRenderer.ts`).** 웹 `DocumentPane`에 `GET /api/metadata/{*path}`와 `GET /api/attachments/{*path}`를 연결해 접이식 YAML 속성 카드, 접이식 문서 목차(Outline), 태그·할 일 진행률, 동명 노트/첨부 후보 선택 배너(`status === 'ambiguous'`), 이미지·PDF 인라인 첨부 미리보기 및 하단 연결·백링크 패널을 배치했다.
+- [x] **웹 PWA Vault 정리 UI (`frontend/src/react/navigation/FileTreePanel.tsx`, `useNavigationTree.ts`).** 웹 파일 트리 상단에 `＋폴더`(`POST /api/directories`), 선택 파일·폴더 `이동`·이름 변경(`POST /api/move`, 링크 자동 갱신 건수 안내), `휴지통` 이동·목록·복원(`DELETE /api/files/{*path}`, `GET /api/trash`, `POST /api/trash/restore`) UI를 배치하고 자동 테스트로 검증했다.
+
+### 9.2 점검에서 확인된 후속 미구현 기능 TODO (외부 디코더·신규 서버 API·고급 뷰어)
+
+- [ ] **[데스크톱 · 첨부 이미지 포맷] JPG·GIF·WEBP 인라인 이미지 디코딩 확장.** 백엔드 `GET /api/attachments/{*path}`는 `.png` 외에 `.jpg`·`.jpeg`·`.gif`·`.webp`도 반환하지만 `apps/desktop/Cargo.toml`의 `image` 크레이트가 현재 `features = ["png"]`만 활성화되어 비-PNG 이미지는 시스템 뷰어 열기로 안내된다. `Cargo.lock` 갱신 및 `cargo audit` 검증과 함께 `jpeg`·`gif`·`webp` 디코더를 활성화하고 `attachment_viewer.rs`의 인라인 미리보기를 확장한다.
+- [ ] **[백엔드 · 클라이언트 공통] 일반 REST 첨부파일 직접 업로드 엔드포인트 및 로컬 파일 가져오기 UI.** 동기화 API(`POST /api/sync/v1/blobs`)와 별개로 데스크톱·웹 편집기에서 외부 이미지·PDF를 드래그 앤 드롭하거나 파일 선택기(`rfd` / `<input type="file">`)로 `_attachments/`에 바로 업로드(`POST /api/attachments`)하고 `![[파일명]]`을 자동 삽입하는 흐름을 추가한다.
+- [ ] **[데스크톱 · 호스팅 운영] 데스크톱 로그인 화면의 호스팅 초대 수락·회원가입 및 Scoped MCP 토큰(`kos_pat_...`) 발급 UI.** 현재 웹(`WebWorkspace.tsx`, `AdminPanel.tsx`)에만 구현된 초대 가입과 개인 MCP 토큰 관리 기능을 데스크톱 `서버 연결` 모드에도 선택적으로 제공한다.
+- [ ] **[비주얼 그래프 & Obsidian 고급 포맷] 노트 연결 그래프 뷰 및 Mermaid / 수식(KaTeX) / `.canvas` · `.base` 읽기 전용 뷰어.** [Obsidian 전환 가이드](docs/guides/obsidian-migration.md#obsidian-대체-완료-기준)의 전환 검토 항목에 맞춰 메타데이터 링크 기반 로컬 그래프 뷰와 코드 블록 `mermaid` 다이어그램 렌더링을 단계적으로 추가한다.

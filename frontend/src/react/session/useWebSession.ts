@@ -16,6 +16,7 @@ import {
 import { HttpSearchClient } from '@/services/searchClient'
 import { HttpSyncApiClient } from '@/services/syncClient'
 import { HttpTreeClient } from '@/services/treeClient'
+import { HttpVaultOpsClient } from '@/services/vaultOpsClient'
 
 import type { WebSession, WorkspaceAccess } from './webSession'
 
@@ -123,6 +124,7 @@ export function useWebSession() {
       markdownClient: new HttpMarkdownClient(scopedFetch),
       treeClient: new HttpTreeClient(scopedFetch),
       searchClient: new HttpSearchClient(scopedFetch),
+      vaultOpsClient: new HttpVaultOpsClient(scopedFetch),
       objectClient: new HttpObjectClient(scopedFetch),
       aiDraftClient: new HttpAiDraftClient(scopedFetch),
       syncClient: new HttpSyncApiClient(scopedFetch),

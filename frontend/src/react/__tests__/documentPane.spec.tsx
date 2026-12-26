@@ -246,4 +246,109 @@ describe('React DocumentPane', () => {
     expect(container.textContent).toContain('서버의 문서가 먼저 변경되었습니다.')
     expect(saveButton.disabled).toBe(true)
   })
+
+  it('renders split view with keyword highlighting, outline, backlinks, and disambiguation banner', async () => {
+    const onOpen = vi.fn()
+    const readMetadata = vi.fn().mockResolvedValue({
+      path: 'notes/guide.md',
+      title: '운영 가이드',
+      tags: ['설계'],
+      headings: [{ level: 1, text: '운영 가이드', anchor: '운영 가이드', line: 1 }],
+      links: [
+        {
+          kind: 'wiki',
+          raw: '[[공통 메모]]',
+          target: '공통 메모',
+          label: '공통 메모',
+          target_kind: 'note',
+          status: 'ambiguous',
+          candidates: ['team/a/공통 메모.md', 'team/b/공통 메모.md'],
+        },
+      ],
+      backlinks: [
+        {
+          path: 'notes/index.md',
+          title: '목차 노트',
+          raw: '[[guide]]',
+          ambiguous: false,
+        },
+      ],
+    })
+
+    const access = createAccess({
+      markdownClient: {
+        readFile: vi.fn().mockResolvedValue({
+          path: 'notes/guide.md',
+          content:
+            '# 운영 가이드\n\nTODO 점검 ==강조== [[공통 메모]] #아키텍처\n\n```rust\npub fn check() {}\n```\n',
+          hash: HASH_V1,
+          size: 88,
+          modifiedAt: '2026-12-18T00:00:00.000Z',
+        }),
+        updateFile: vi.fn(),
+        createFile: vi.fn(),
+      },
+      vaultOpsClient: {
+        readMetadata,
+        readAttachment: vi.fn(),
+        createDirectory: vi.fn(),
+        moveEntry: vi.fn(),
+        trashFile: vi.fn(),
+        listTrash: vi.fn(),
+        restoreTrash: vi.fn(),
+      },
+    })
+
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+
+    await act(async () =>
+      root.render(
+        <DocumentPane
+          access={access}
+          path="notes/guide.md"
+          onDirtyChange={vi.fn()}
+          onOpen={onOpen}
+        />,
+      ),
+    )
+    await flush()
+
+    expect(readMetadata).toHaveBeenCalledWith('notes/guide.md', expect.any(AbortSignal))
+    expect(container.textContent).toContain('#설계')
+    expect(container.textContent).toContain('#아키텍처')
+    expect(container.textContent).toContain('백링크 · 1건')
+
+    // Switch to Split mode -> both editor and preview are visible and keywords are decorated
+    const splitButton = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === '분할',
+    ) as HTMLButtonElement
+    await act(async () => {
+      splitButton.click()
+    })
+    await flush()
+
+    expect(container.querySelector('.react-document__workspace--split')).not.toBeNull()
+    expect(container.querySelector('.cm-kos-wikilink')?.textContent).toContain('[[공통 메모]]')
+    expect(container.querySelector('.cm-kos-highlight')?.textContent).toContain('==강조==')
+    expect(container.querySelector('.cm-kos-kw-warn')?.textContent).toBe('TODO')
+
+    // Clicking ambiguous link opens disambiguation dialog instead of guessing
+    const ambiguousChip = Array.from(
+      container.querySelectorAll('.react-document__relations button'),
+    ).find((b) => b.textContent?.includes('동명 2개')) as HTMLButtonElement
+    await act(async () => {
+      ambiguousChip.click()
+    })
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain('동명 노트 선택')
+
+    const secondCandidate = Array.from(
+      container.querySelectorAll('.react-document__candidate-list button'),
+    ).find((b) => b.textContent === 'team/b/공통 메모.md') as HTMLButtonElement
+    await act(async () => {
+      secondCandidate.click()
+    })
+    expect(onOpen).toHaveBeenCalledWith('team/b/공통 메모.md')
+  })
 })

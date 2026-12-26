@@ -69,4 +69,41 @@ describe('renderMarkdown', () => {
     expect(container.querySelectorAll('[data-copy-code]')).toHaveLength(2)
     expect(container.querySelector('script')).toBeNull()
   })
+
+  it('renders YAML frontmatter, wikilinks, task lists, highlights, tags, callouts, and code keyword tokens', () => {
+    const html = renderMarkdown(
+      [
+        '---',
+        'title: 아키텍처 노트',
+        'tags: [rust, pwa]',
+        '---',
+        '',
+        '> [!NOTE] 설계 기준',
+        '> ==핵심 맥락== 및 [[작업 메모#이번 주|작업 메모]] #지식창고',
+        '',
+        '- [x] 완료 항목',
+        '- [ ] 진행 예정',
+        '',
+        '```rust',
+        'pub async fn load() -> Result<usize, Error> { let x = 42; }',
+        '```',
+      ].join('\n'),
+    )
+
+    const container = document.createElement('div')
+    container.innerHTML = html
+
+    expect(container.querySelector('.markdown-frontmatter summary')?.textContent).toBe(
+      '문서 속성 (YAML)',
+    )
+    expect(container.querySelector('.markdown-callout')?.getAttribute('data-callout')).toBe('note')
+    expect(container.querySelector('mark.markdown-highlight')?.textContent).toBe('핵심 맥락')
+    expect(container.querySelector('.markdown-tag')?.textContent).toBe('#지식창고')
+    const wikilink = container.querySelector('a')
+    expect(wikilink?.textContent).toBe('작업 메모')
+    expect(wikilink?.getAttribute('href')).toContain('./%EC%9E%91%EC%97%85%20%EB%A9%94%EB%AA%A8.md')
+    expect(container.querySelectorAll('.markdown-task-item')).toHaveLength(2)
+    expect(container.querySelectorAll('.tok-keyword').length).toBeGreaterThanOrEqual(3)
+    expect(container.querySelector('.tok-number')?.textContent).toBe('42')
+  })
 })

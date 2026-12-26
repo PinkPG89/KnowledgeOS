@@ -182,6 +182,112 @@ pub(crate) struct RestoreResult {
     pub restored_path: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct GroundedCitation {
+    pub source_kind: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub object_id: Option<String>,
+    pub title: String,
+    pub snippet: String,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct GroundedDraft {
+    pub query: String,
+    pub title: String,
+    #[serde(default)]
+    pub citations: Vec<GroundedCitation>,
+    pub draft_markdown: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct ObjectSummary {
+    pub object_id: String,
+    pub object_type: String,
+    pub revision: u64,
+    pub title: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub manifest_hash: String,
+    pub original_blob_id: String,
+    pub original_size_bytes: u64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct InkCanvasView {
+    pub width_um: f32,
+    pub height_um: f32,
+    #[serde(default)]
+    pub background: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct InkBrushView {
+    pub color: String,
+    pub size_um: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct InkSampleView {
+    pub x_um: f32,
+    pub y_um: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct InkStrokeView {
+    pub stroke_id: String,
+    pub tool: String,
+    pub brush: InkBrushView,
+    #[serde(default)]
+    pub samples: Vec<InkSampleView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct InkLayerView {
+    pub layer_id: String,
+    pub visible: bool,
+    #[serde(default)]
+    pub strokes: Vec<InkStrokeView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct InkDocumentView {
+    pub canvas: InkCanvasView,
+    #[serde(default)]
+    pub layers: Vec<InkLayerView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(crate) struct ObjectDetail {
+    pub object: ObjectSummary,
+    #[serde(default)]
+    pub ink_document: Option<InkDocumentView>,
+}
+
+#[derive(Serialize)]
+struct GroundedDraftRequest<'a> {
+    query: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct AcceptDraftRequest<'a> {
+    path: &'a str,
+    content: &'a str,
+    citations: &'a [String],
+}
+
+#[derive(Deserialize)]
+struct ObjectListResponse {
+    objects: Vec<ObjectSummary>,
+}
+
 #[derive(Deserialize)]
 struct CreateDirectoryResponse {
     path: String,
@@ -498,6 +604,50 @@ impl Api {
             },
         )
         .await
+    }
+
+    pub async fn generate_ai_draft(
+        &self,
+        query: &str,
+        title: Option<&str>,
+    ) -> Result<GroundedDraft, Error> {
+        let url = endpoint(&self.origin, &["ai", "drafts"]);
+        self.send_json(Method::POST, &url, &GroundedDraftRequest { query, title })
+            .await
+    }
+
+    pub async fn accept_ai_draft(
+        &self,
+        path: &str,
+        content: &str,
+        citations: &[String],
+    ) -> Result<Document, Error> {
+        let url = endpoint(&self.origin, &["ai", "drafts", "accept"]);
+        let document: Document = self
+            .send_json(
+                Method::POST,
+                &url,
+                &AcceptDraftRequest {
+                    path,
+                    content,
+                    citations,
+                },
+            )
+            .await?;
+        if document.path != path || !is_valid_sha256_hash(&document.hash) {
+            return Err(Error::Response);
+        }
+        Ok(document)
+    }
+
+    pub async fn list_objects(&self) -> Result<Vec<ObjectSummary>, Error> {
+        let url = endpoint(&self.origin, &["objects"]);
+        Ok(self.get::<ObjectListResponse>(url).await?.objects)
+    }
+
+    pub async fn get_object(&self, object_id: &str) -> Result<ObjectDetail, Error> {
+        let url = path_endpoint(&self.origin, "objects", object_id)?;
+        self.get(url).await
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Error> {

@@ -12,10 +12,11 @@ use super::{Pending, Workspace};
 
 pub(super) const DRAFT_DEBOUNCE: Duration = Duration::from_millis(300);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ViewMode {
     Read,
     Edit,
+    Split,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

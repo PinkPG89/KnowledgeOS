@@ -2,7 +2,13 @@ use std::fs;
 
 use eframe::egui;
 
-use super::{Pending, SaveState, Workspace, anchor_matches, theme::apply_theme};
+use super::{
+    InspectorTab, MarkdownTool, Pending, SaveState, Workspace, anchor_matches, apply_markdown_tool,
+    apply_wikilink_completion, build_inline_styled_job, collect_wikilink_candidates,
+    detect_unclosed_wikilink, find_matches_char_ranges, highlight_markdown_editor_job,
+    replace_all_matches, replace_single_match, session::ViewMode, summarize_live_markdown,
+    theme::apply_theme, toggle_task_line_in_draft,
+};
 use crate::{
     api::{
         AttachmentData, Backlink, Directory, Document, DocumentMetadata, Entry, Error, Heading,
@@ -516,6 +522,201 @@ fn reader_groups_properties_and_avoids_a_repeated_note_title() {
     ] {
         assert_eq!(reader_parts(text, "파일"), (None, text));
     }
+}
+
+#[test]
+fn editor_syntax_highlighter_preserves_every_byte_and_assigns_keyword_colors() {
+    let source = concat!(
+        "---\r\n",
+        "title: 한글 문서\r\n",
+        "tags: [rust, 설계]\r\n",
+        "---\r\n",
+        "# 큰 제목 **강조** `코드`\n",
+        "\n",
+        "- [ ] TODO 항목 점검 #백엔드\n",
+        "- [x] 완료된 항목 ==하이라이트== ~~취소선~~\n",
+        "> [!WARNING] 주의 사항\n",
+        "> [[내부 노트#섹션]] 및 [외부](https://example.com)\n",
+        "\n",
+        "```rust\n",
+        "pub async fn load_note<'a>(path: &'a str) -> Result<usize, Error> {\n",
+        "    // 한글 주석\n",
+        "    let limit = 42;\n",
+        "    println!(\"ok: {path}\");\n",
+        "    Ok(limit)\n",
+        "}\n",
+        "```\n",
+    );
+
+    let job = highlight_markdown_editor_job(source, 640.0);
+    // Critical invariant: byte-exact match so cursor and Korean IME offsets never drift!
+    assert_eq!(job.text, source);
+    let distinct_colors: std::collections::HashSet<_> =
+        job.sections.iter().map(|s| s.format.color).collect();
+    assert!(
+        distinct_colors.len() >= 7,
+        "expected rich distinct keyword/syntax colors, got {}",
+        distinct_colors.len()
+    );
+}
+
+#[test]
+fn inline_markdown_renderer_strips_raw_syntax_markers_and_styles_spans() {
+    let raw = "일반 **굵은 한글** *기울임* ~~취소~~ ==강조== `cargo test` foo_bar_baz";
+    let job = build_inline_styled_job(raw, 16.0, super::theme::TEXT, false, 600.0);
+    assert!(!job.text.contains("**"));
+    assert!(!job.text.contains("~~"));
+    assert!(!job.text.contains("=="));
+    assert!(!job.text.contains('`'));
+    assert!(job.text.contains("굵은 한글"));
+    assert!(job.text.contains("기울임"));
+    assert!(job.text.contains("cargo test"));
+    // Mid-word snake_case underscores must remain intact!
+    assert!(job.text.contains("foo_bar_baz"));
+}
+
+#[test]
+fn markdown_toolbar_tools_and_task_toggle_handle_korean_multibyte_ranges() {
+    let mut draft = "첫 줄 한글 텍스트\n두 번째 줄".to_owned();
+    // Select "한글" (char indices 4..6) and toggle Bold on, then off.
+    let sel = apply_markdown_tool(&mut draft, (4, 6), MarkdownTool::Bold);
+    assert_eq!(draft, "첫 줄 **한글** 텍스트\n두 번째 줄");
+    assert_eq!(sel, (6, 8));
+
+    let sel_unwrapped = apply_markdown_tool(&mut draft, sel, MarkdownTool::Bold);
+    assert_eq!(draft, "첫 줄 한글 텍스트\n두 번째 줄");
+    assert_eq!(sel_unwrapped, (4, 6));
+
+    // Toggle H2 heading on line 0, then upgrade to H1, then toggle H1 off.
+    apply_markdown_tool(&mut draft, (2, 2), MarkdownTool::Heading2);
+    assert!(draft.starts_with("## 첫 줄 한글 텍스트\n"));
+    apply_markdown_tool(&mut draft, (2, 2), MarkdownTool::Heading1);
+    assert!(draft.starts_with("# 첫 줄 한글 텍스트\n"));
+    apply_markdown_tool(&mut draft, (2, 2), MarkdownTool::Heading1);
+    assert!(draft.starts_with("첫 줄 한글 텍스트\n"));
+
+    // Convert second line to a task item and toggle checkbox state in place.
+    let end_char = draft.chars().count();
+    apply_markdown_tool(&mut draft, (end_char, end_char), MarkdownTool::TaskList);
+    assert!(draft.ends_with("\n- [ ] 두 번째 줄"));
+    assert!(toggle_task_line_in_draft(&mut draft, 1));
+    assert!(draft.ends_with("\n- [x] 두 번째 줄"));
+    assert!(toggle_task_line_in_draft(&mut draft, 1));
+    assert!(draft.ends_with("\n- [ ] 두 번째 줄"));
+
+    let summary = summarize_live_markdown(
+        "---\ntags: [설계]\n---\n# 개요\n- [x] 완료 #태그A\n- [ ] 대기\n",
+        &[],
+    );
+    assert_eq!(summary.headings.len(), 1);
+    assert_eq!(summary.tags, vec!["설계".to_owned(), "태그A".to_owned()]);
+    assert_eq!((summary.tasks_done, summary.tasks_total), (1, 2));
+}
+
+#[test]
+fn split_mode_toolbar_and_inspector_render_at_wide_and_minimum_windows() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let content = concat!(
+        "---\ntitle: 렌더링 점검\ntags: [ui, markdown]\n---\n\n",
+        "# 렌더링 점검\n\n",
+        "> [!NOTE] 콜아웃 제목\n> **굵게**, *기울임*, ==형광펜==, `인라인 코드` #데스크톱\n\n",
+        "- [x] 첫 할 일\n- [ ] 둘째 할 일\n\n",
+        "| 열 A | 열 B |\n| --- | ---: |\n| 값 1 | 100 |\n\n",
+        "```rust\nfn main() { let x = 1; }\n```\n",
+    );
+
+    let mut workspace = Workspace::new(
+        "http://127.0.0.1:3000".into(),
+        "editor".into(),
+        true,
+        Directory {
+            path: String::new(),
+            entries: vec![],
+        },
+        true,
+        None,
+    );
+    workspace.apply(
+        Reply::Document {
+            document: Document {
+                path: "렌더링 점검.md".into(),
+                content: content.into(),
+                hash: sha256_prefixed(content.as_bytes()),
+            },
+            metadata: None,
+            anchor: None,
+        },
+        Some(Pending::Load),
+        None,
+    );
+
+    for mode in [ViewMode::Read, ViewMode::Edit, ViewMode::Split] {
+        workspace.document.as_mut().unwrap().mode = mode;
+        for tab in [
+            None,
+            Some(InspectorTab::Outline),
+            Some(InspectorTab::AiDraft),
+            Some(InspectorTab::Objects),
+        ] {
+            workspace.inspector_tab = tab;
+            workspace.find_replace.open = true;
+            workspace.find_replace.query = "할 일".into();
+            for size in [egui::vec2(1160.0, 740.0), egui::vec2(700.0, 520.0)] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = workspace.show(ui, false, false, None, None, None);
+                    },
+                );
+                output.textures_delta.clear();
+            }
+        }
+    }
+}
+
+#[test]
+fn in_document_find_replace_and_wikilink_autocomplete_handle_korean_and_case() {
+    let mut draft =
+        "# 설계 개요\n\nKnowledgeOS 로컬 Vault와 knowledgeos 동기화\n참고: [[작".to_owned();
+    let hits = find_matches_char_ranges(&draft, "KNOWLEDGEOS");
+    assert_eq!(hits.len(), 2);
+
+    let replaced_sel = replace_single_match(&mut draft, "knowledgeos", "KnowledgeOS 코어", 1);
+    assert!(replaced_sel.is_some());
+    assert!(draft.contains("KnowledgeOS 로컬 Vault와 KnowledgeOS 코어 동기화"));
+
+    let total = replace_all_matches(&mut draft, "KnowledgeOS", "KOS");
+    assert_eq!(total, 2);
+    assert!(draft.contains("KOS 로컬 Vault와 KOS 코어 동기화"));
+
+    let caret = draft.chars().count();
+    let (open_idx, end_idx, query) = detect_unclosed_wikilink(&draft, caret).expect("unclosed [[");
+    assert_eq!(query, "작");
+
+    let entries = vec![
+        Entry {
+            kind: Kind::File,
+            path: "작업 메모.md".into(),
+            name: "작업 메모.md".into(),
+        },
+        Entry {
+            kind: Kind::File,
+            path: "설계 개요.md".into(),
+            name: "설계 개요.md".into(),
+        },
+    ];
+    let cands = collect_wikilink_candidates("설계 개요.md", &draft, query, &entries, &[], None);
+    assert_eq!(cands.len(), 1);
+    assert_eq!(cands[0].insert_target, "작업 메모");
+
+    let new_caret =
+        apply_wikilink_completion(&mut draft, open_idx, end_idx, &cands[0].insert_target);
+    assert!(draft.ends_with("참고: [[작업 메모]]"));
+    assert_eq!(new_caret, draft.chars().count());
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -2,22 +2,43 @@ import { Fragment, useEffect, useRef, type FormEvent, type KeyboardEvent } from 
 
 import type { TreeDirectoryState } from '@/models/tree'
 import type { VisibleTreeItem } from '@/models/treeView'
+import type { TrashEntryItem } from '@/services/vaultOpsClient'
 
 type DirectoryMap = Record<string, TreeDirectoryState>
 type RootDirectory = TreeDirectoryState
 
 export interface FileTreePanelProps {
   canEdit: boolean
+  hasVaultOps?: boolean
   activePath: string | null
   selectedPath: string | null
   focusedPath: string | null
+  actionableTarget?: string | null
+  actionableFile?: string | null
   directories: DirectoryMap
   root: RootDirectory
   visibleItems: VisibleTreeItem[]
   createParent: string | null
+  createKind?: 'file' | 'folder'
   createError: string
+  moveSourcePath?: string | null
+  moveTargetInput?: string
+  organizeNotice?: string
+  organizeError?: string
+  organizeBusy?: boolean
+  trashOpen?: boolean
+  trashEntries?: TrashEntryItem[]
   registerRow: (path: string, element: HTMLLIElement | null) => void
   onBeginCreate: () => void
+  onBeginCreateFolder?: () => void
+  onBeginMove?: () => void
+  onMoveTargetChange?: (value: string) => void
+  onSubmitMove?: (event: FormEvent<HTMLFormElement>) => void
+  onCancelMove?: () => void
+  onToggleTrash?: () => void
+  onTrashSelectedFile?: () => void
+  onRestoreTrash?: (trashedPath: string) => void
+  onDismissNotice?: () => void
   onRefresh: () => void
   onCreate: (event: FormEvent<HTMLFormElement>) => void
   onCancelCreate: () => void
@@ -29,16 +50,36 @@ export interface FileTreePanelProps {
 
 export default function FileTreePanel({
   canEdit,
+  hasVaultOps = false,
   activePath,
   selectedPath,
   focusedPath,
+  actionableTarget = null,
+  actionableFile = null,
   directories,
   root,
   visibleItems,
   createParent,
+  createKind = 'file',
   createError,
+  moveSourcePath = null,
+  moveTargetInput = '',
+  organizeNotice = '',
+  organizeError = '',
+  organizeBusy = false,
+  trashOpen = false,
+  trashEntries = [],
   registerRow,
   onBeginCreate,
+  onBeginCreateFolder,
+  onBeginMove,
+  onMoveTargetChange,
+  onSubmitMove,
+  onCancelMove,
+  onToggleTrash,
+  onTrashSelectedFile,
+  onRestoreTrash,
+  onDismissNotice,
   onRefresh,
   onCreate,
   onCancelCreate,
@@ -56,22 +97,137 @@ export default function FileTreePanel({
             <button
               type="button"
               aria-label="선택 위치에 새 문서"
-              disabled={root.loadStatus !== 'loaded' || createParent !== null}
+              disabled={root.loadStatus !== 'loaded' || createParent !== null || organizeBusy}
               onClick={onBeginCreate}
             >
               <span aria-hidden="true">＋ 새 문서</span>
             </button>
           )}
+          {canEdit && hasVaultOps && onBeginCreateFolder && (
+            <button
+              type="button"
+              className="navigation__action-compact"
+              aria-label="선택 위치에 새 폴더"
+              title="새 폴더 만들기"
+              disabled={root.loadStatus !== 'loaded' || createParent !== null || organizeBusy}
+              onClick={onBeginCreateFolder}
+            >
+              ＋폴더
+            </button>
+          )}
+          {canEdit && hasVaultOps && onBeginMove && (
+            <button
+              type="button"
+              className="navigation__action-compact"
+              aria-label="선택 항목 이동 또는 이름 변경"
+              title="선택 항목 이동·이름 변경"
+              disabled={!actionableTarget || organizeBusy}
+              onClick={onBeginMove}
+            >
+              이동
+            </button>
+          )}
+          {canEdit && hasVaultOps && onToggleTrash && (
+            <button
+              type="button"
+              className="navigation__action-compact"
+              aria-label="휴지통 열기"
+              aria-pressed={trashOpen}
+              title="휴지통 관리"
+              disabled={organizeBusy}
+              onClick={onToggleTrash}
+            >
+              휴지통
+            </button>
+          )}
           <button
             type="button"
             aria-label="파일 트리 새로고침"
-            disabled={root.loadStatus === 'loading'}
+            disabled={root.loadStatus === 'loading' || organizeBusy}
             onClick={onRefresh}
           >
             ↻
           </button>
         </div>
       </div>
+
+      {(organizeNotice || organizeError) && (
+        <div
+          className={`navigation__organize-banner${organizeError ? ' is-error' : ''}`}
+          role={organizeError ? 'alert' : 'status'}
+        >
+          <span>{organizeError || organizeNotice}</span>
+          {onDismissNotice && (
+            <button type="button" aria-label="알림 닫기" onClick={onDismissNotice}>
+              ×
+            </button>
+          )}
+        </div>
+      )}
+
+      {canEdit && hasVaultOps && moveSourcePath && onSubmitMove && onMoveTargetChange && (
+        <form className="navigation__organize-card" onSubmit={onSubmitMove}>
+          <label htmlFor="vault-move-target">
+            <span>원본: {moveSourcePath}</span>
+            <strong>이동 · 이름 변경 (링크 자동 갱신)</strong>
+          </label>
+          <div className="navigation__organize-row">
+            <input
+              id="vault-move-target"
+              type="text"
+              value={moveTargetInput}
+              onChange={(event) => onMoveTargetChange(event.target.value)}
+              disabled={organizeBusy}
+              placeholder="새 경로 입력"
+            />
+            <button type="submit" disabled={organizeBusy || !moveTargetInput.trim()}>
+              적용
+            </button>
+            <button type="button" disabled={organizeBusy} onClick={onCancelMove}>
+              취소
+            </button>
+          </div>
+        </form>
+      )}
+
+      {canEdit && hasVaultOps && trashOpen && (
+        <section className="navigation__organize-card" aria-label="Vault 휴지통">
+          <div className="navigation__trash-header">
+            <strong>휴지통 ({trashEntries.length}건)</strong>
+            {actionableFile && onTrashSelectedFile && (
+              <button
+                type="button"
+                className="navigation__trash-delete"
+                disabled={organizeBusy}
+                onClick={onTrashSelectedFile}
+              >
+                &lsquo;{actionableFile.split('/').slice(-1)[0]}&rsquo; 휴지통 이동
+              </button>
+            )}
+          </div>
+          {trashEntries.length === 0 ? (
+            <p className="navigation__trash-empty">휴지통이 비어 있습니다.</p>
+          ) : (
+            <ul className="navigation__trash-list">
+              {trashEntries.map((item) => (
+                <li key={item.trashed_path}>
+                  <span title={item.original_path}>{item.original_path}</span>
+                  {onRestoreTrash && (
+                    <button
+                      type="button"
+                      disabled={organizeBusy}
+                      onClick={() => onRestoreTrash(item.trashed_path)}
+                    >
+                      복원
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {(root.loadStatus === 'idle' || root.loadStatus === 'loading') &&
       visibleItems.length === 0 ? (
         <div className="navigation__state" role="status">
@@ -102,6 +258,7 @@ export default function FileTreePanel({
           {createParent === '' && (
             <InlineCreate
               parentPath=""
+              kind={createKind}
               onSubmit={onCreate}
               onCancel={onCancelCreate}
               error={createError}
@@ -160,6 +317,7 @@ export default function FileTreePanel({
                   >
                     <InlineCreate
                       parentPath={item.node.path}
+                      kind={createKind}
                       onSubmit={onCreate}
                       onCancel={onCancelCreate}
                       error={createError}
@@ -191,11 +349,13 @@ export default function FileTreePanel({
 
 function InlineCreate({
   parentPath,
+  kind,
   onSubmit,
   onCancel,
   error,
 }: {
   parentPath: string
+  kind: 'file' | 'folder'
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
   onCancel: () => void
   error: string
@@ -204,6 +364,7 @@ function InlineCreate({
   useEffect(() => {
     input.current?.focus()
   }, [])
+  const isFolder = kind === 'folder'
   return (
     <form
       className="navigation__inline-create"
@@ -212,7 +373,7 @@ function InlineCreate({
     >
       <label htmlFor="document-name">
         <span>{parentPath ? `${parentPath}/` : 'Vault /'}</span>
-        <strong>새 문서 파일명</strong>
+        <strong>{isFolder ? '새 폴더 이름' : '새 문서 파일명'}</strong>
       </label>
       <div>
         <input
@@ -223,7 +384,7 @@ function InlineCreate({
           maxLength={255}
           autoComplete="off"
           spellCheck={false}
-          placeholder="새 문서"
+          placeholder={isFolder ? '새 폴더' : '새 문서'}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.stopPropagation()
@@ -232,10 +393,14 @@ function InlineCreate({
             }
           }}
         />
-        <button type="submit" aria-label="새 문서 생성">
+        <button type="submit" aria-label={isFolder ? '새 폴더 생성' : '새 문서 생성'}>
           ✓
         </button>
-        <button type="button" aria-label="새 문서 취소" onClick={onCancel}>
+        <button
+          type="button"
+          aria-label={isFolder ? '새 폴더 취소' : '새 문서 취소'}
+          onClick={onCancel}
+        >
           ×
         </button>
       </div>

@@ -118,6 +118,19 @@ impl Workspace {
                                     self.creating_folder = true;
                                     self.creating_note = false;
                                     self.showing_trash = false;
+                                    self.moving_folder = false;
+                                    self.create_error = None;
+                                    ui.close();
+                                }
+                                if !self.directory.path.is_empty()
+                                    && self.directory.path != self.root
+                                    && ui.button("현재 폴더 이동·이름 변경…").clicked()
+                                {
+                                    self.moving_folder = true;
+                                    self.move_folder_target_path = self.directory.path.clone();
+                                    self.creating_folder = false;
+                                    self.creating_note = false;
+                                    self.showing_trash = false;
                                     self.create_error = None;
                                     ui.close();
                                 }
@@ -132,6 +145,7 @@ impl Workspace {
                                     self.showing_trash = !self.showing_trash;
                                     self.creating_note = false;
                                     self.creating_folder = false;
+                                    self.moving_folder = false;
                                     if self.showing_trash {
                                         list_tool_action = Some((Job::ListTrash, Pending::Load));
                                     }
@@ -149,6 +163,18 @@ impl Workspace {
                 if self.creating_folder && self.can_edit && self.search.is_none() {
                     ui.add_space(6.0);
                     if let Some(act) = self.new_folder_form(ui, busy) {
+                        return Some(act);
+                    }
+                }
+
+                if self.moving_folder
+                    && self.can_edit
+                    && self.search.is_none()
+                    && !self.directory.path.is_empty()
+                    && self.directory.path != self.root
+                {
+                    ui.add_space(6.0);
+                    if let Some(act) = self.move_folder_form(ui, busy) {
                         return Some(act);
                     }
                 }
@@ -300,6 +326,44 @@ impl Workspace {
             });
         });
         folder_action
+    }
+
+    fn move_folder_form(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+        let mut move_action = None;
+        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+            ui.label(
+                RichText::new("폴더 이동·이름 변경 (하위 링크 자동 갱신)")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add_enabled(
+                !busy,
+                super::theme::field(&mut self.move_folder_target_path)
+                    .desired_width(ui.available_width())
+                    .hint_text("새 폴더 경로"),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let target = self.move_folder_target_path.trim().to_owned();
+                let ready = !busy && !target.is_empty() && target != self.directory.path;
+                if ui.add_enabled(ready, Button::new("이동 실행")).clicked() {
+                    let from = self.directory.path.clone();
+                    let next_dir = parent(&target).unwrap_or(&self.root).to_owned();
+                    move_action = Some((
+                        Job::Move {
+                            from,
+                            to: target,
+                            directory: next_dir,
+                        },
+                        Pending::Load,
+                    ));
+                }
+                if ui.add_enabled(!busy, Button::new("취소")).clicked() {
+                    self.moving_folder = false;
+                }
+            });
+        });
+        move_action
     }
 
     fn trash_box(&self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {

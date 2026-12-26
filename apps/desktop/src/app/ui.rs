@@ -8,7 +8,8 @@ use crate::{
 };
 
 use super::{
-    App, LoginTab, Pending, Workspace,
+    App, InspectorTab, LoginTab, Pending, Workspace,
+    session::ViewMode,
     theme::{ACCENT, ERROR, LIST, MUTED, SIDEBAR, TEXT, WARNING, login_field, panel_frame},
 };
 
@@ -214,6 +215,10 @@ impl Workspace {
         if let Some(list_action) = self.list(ui, busy, wide) {
             action.get_or_insert(list_action);
         }
+        let wide_inspector = ui.available_width() >= 760.0;
+        if let Some(inspector_action) = self.inspector_panel(ui, busy, wide_inspector) {
+            action.get_or_insert(inspector_action);
+        }
         if let Some(doc_action) = self.document_pane(ui, busy, ime_composing, drafts, attachments) {
             action.get_or_insert(doc_action);
         }
@@ -241,9 +246,24 @@ impl Workspace {
         {
             self.creating_folder = false;
             self.showing_trash = false;
+            self.moving_folder = false;
             self.creating_note = true;
             self.create_error = None;
             self.focus_new_note = true;
+        }
+        if !ime_composing
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::E))
+            && let Some(session) = &mut self.document
+            && session.recovered_draft.is_none()
+        {
+            session.mode = match session.mode {
+                ViewMode::Read => ViewMode::Edit,
+                ViewMode::Edit => ViewMode::Split,
+                ViewMode::Split => ViewMode::Read,
+            };
+            if matches!(session.mode, ViewMode::Edit | ViewMode::Split) {
+                self.focus_editor = true;
+            }
         }
         None
     }
@@ -282,7 +302,8 @@ impl Workspace {
                     };
 
                     let width = ui.available_width();
-                    let badge_width = if width >= 900.0 { 162.0 } else { 138.0 };
+                    let badge_width = if width >= 900.0 { 162.0 } else { 132.0 };
+                    let reserved_right = if width >= 960.0 { 380.0 } else { 276.0 };
                     let response = super::theme::leading_label(
                         ui,
                         badge_width,
@@ -294,13 +315,15 @@ impl Workspace {
                         let input = ui.add(
                             super::theme::field(&mut self.query)
                                 .id(search_id)
-                                .desired_width((width - badge_width - 318.0).clamp(140.0, 340.0))
+                                .desired_width(
+                                    (width - badge_width - reserved_right).clamp(112.0, 340.0),
+                                )
                                 .hint_text(format!(
                                     "노트 검색    {}",
                                     crate::platform::shortcut_label("F")
                                 )),
                         );
-                        let query = self.query.trim();
+                        let query = self.query.trim().to_owned();
                         let enter = input.lost_focus()
                             && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         if ui
@@ -308,8 +331,16 @@ impl Workspace {
                             .clicked()
                             || (enter && !query.is_empty())
                         {
-                            action =
-                                Some((Job::Search(query.into()), Pending::Search(query.into())));
+                            action = Some((Job::Search(query.clone()), Pending::Search(query)));
+                        }
+                        if (!self.query.is_empty() || self.search.is_some())
+                            && ui
+                                .button(RichText::new("×").color(MUTED))
+                                .on_hover_text("검색 지우기")
+                                .clicked()
+                        {
+                            self.query.clear();
+                            self.search = None;
                         }
                     });
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -323,31 +354,85 @@ impl Workspace {
                         }
                         if busy {
                             ui.spinner();
-                        } else if matches!(self.mode, WorkspaceMode::Standalone { .. }) {
-                            let (sync_label, sync_color) = if self.sync_status.auth_expired {
-                                ("동기화 인증 만료".to_owned(), ERROR)
-                            } else if !self.sync_status.conflicts.is_empty() {
-                                (
-                                    format!("동기화 충돌 {}건", self.sync_status.conflicts.len()),
-                                    WARNING,
-                                )
-                            } else if self.sync_status.connected_address.is_some() {
-                                if self.sync_status.pending_outbox > 0 {
+                        } else {
+                            if matches!(self.mode, WorkspaceMode::Standalone { .. }) {
+                                let (sync_label, sync_color) = if self.sync_status.auth_expired {
+                                    ("동기화 인증 만료".to_owned(), ERROR)
+                                } else if !self.sync_status.conflicts.is_empty() {
                                     (
-                                        format!("전송 대기 {}", self.sync_status.pending_outbox),
-                                        ACCENT,
+                                        format!(
+                                            "동기화 충돌 {}건",
+                                            self.sync_status.conflicts.len()
+                                        ),
+                                        WARNING,
                                     )
+                                } else if self.sync_status.connected_address.is_some() {
+                                    if self.sync_status.pending_outbox > 0 {
+                                        (
+                                            format!(
+                                                "전송 대기 {}",
+                                                self.sync_status.pending_outbox
+                                            ),
+                                            ACCENT,
+                                        )
+                                    } else {
+                                        ("동기화됨".to_owned(), ACCENT)
+                                    }
                                 } else {
-                                    ("동기화됨".to_owned(), ACCENT)
+                                    ("동기화".to_owned(), MUTED)
+                                };
+                                if ui
+                                    .button(RichText::new(sync_label).color(sync_color))
+                                    .clicked()
+                                {
+                                    self.showing_sync = !self.showing_sync;
+                                }
+                            }
+
+                            if width >= 960.0 {
+                                let obj_open = self.inspector_tab == Some(InspectorTab::Objects);
+                                if ui
+                                    .add(Button::selectable(obj_open, "필기 객체"))
+                                    .on_hover_text("Galaxy S펜 필기 및 Knowledge Object 열람")
+                                    .clicked()
+                                {
+                                    self.inspector_tab = if obj_open {
+                                        None
+                                    } else {
+                                        Some(InspectorTab::Objects)
+                                    };
+                                }
+                                let ai_open = self.inspector_tab == Some(InspectorTab::AiDraft);
+                                if ui
+                                    .add(Button::selectable(ai_open, "AI 초안"))
+                                    .on_hover_text("Vault 원본 근거 인용 AI 초안 작성")
+                                    .clicked()
+                                {
+                                    self.inspector_tab = if ai_open {
+                                        None
+                                    } else {
+                                        Some(InspectorTab::AiDraft)
+                                    };
                                 }
                             } else {
-                                ("동기화".to_owned(), MUTED)
-                            };
-                            if ui
-                                .button(RichText::new(sync_label).color(sync_color))
-                                .clicked()
-                            {
-                                self.showing_sync = !self.showing_sync;
+                                let active_any = self.inspector_tab.is_some();
+                                egui::containers::menu::MenuButton::from_button(
+                                    Button::selectable(active_any, "도구 ▾"),
+                                )
+                                .ui(ui, |ui| {
+                                    for (tab, label) in [
+                                        (InspectorTab::Outline, "목차 · 연결 열기"),
+                                        (InspectorTab::AiDraft, "AI 근거 초안"),
+                                        (InspectorTab::Objects, "S펜 필기 객체"),
+                                    ] {
+                                        let is_on = self.inspector_tab == Some(tab);
+                                        if ui.selectable_label(is_on, label).clicked() {
+                                            self.inspector_tab =
+                                                if is_on { None } else { Some(tab) };
+                                            ui.close();
+                                        }
+                                    }
+                                });
                             }
                         }
                     });

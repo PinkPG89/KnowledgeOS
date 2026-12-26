@@ -6,8 +6,10 @@ use zeroize::Zeroizing;
 use crate::{
     api::{
         Api, AttachmentData, Backlink, Directory, Document, DocumentMetadata, Entry, Error,
-        Heading, Kind, LinkKind, LinkStatus, LinkTargetKind, Match, MoveResult, ResolvedLink,
-        RestoreResult, TrashEntry, TrashResult,
+        GroundedCitation, GroundedDraft, Heading, InkBrushView, InkCanvasView, InkDocumentView,
+        InkLayerView, InkSampleView, InkStrokeView, Kind, LinkKind, LinkStatus, LinkTargetKind,
+        Match, MoveResult, ObjectDetail, ObjectSummary, ResolvedLink, RestoreResult, TrashEntry,
+        TrashResult,
     },
     drafts::sha256_prefixed,
     local_core::LocalCore,
@@ -69,6 +71,19 @@ pub(crate) enum Job {
     RestoreTrash {
         trashed_path: String,
         directory: String,
+    },
+    GenerateAiDraft {
+        query: String,
+    },
+    AcceptAiDraft {
+        path: String,
+        content: String,
+        citations: Vec<String>,
+        directory: String,
+    },
+    ListObjects,
+    GetObject {
+        object_id: String,
     },
     ConnectSync {
         address: String,
@@ -141,6 +156,9 @@ pub(crate) enum Reply {
         directory: Option<Directory>,
         trash: Vec<TrashEntry>,
     },
+    AiDraftGenerated(GroundedDraft),
+    ObjectsListed(Vec<ObjectSummary>),
+    ObjectLoaded(Box<ObjectDetail>),
     SyncUpdated {
         status: SyncStatusSnapshot,
         directory: Option<Directory>,
@@ -460,6 +478,30 @@ async fn local(api: &Api, job: Job) -> Result<Reply, Error> {
                 trash,
             })
         }
+        Job::GenerateAiDraft { query } => api
+            .generate_ai_draft(&query, None)
+            .await
+            .map(Reply::AiDraftGenerated),
+        Job::AcceptAiDraft {
+            path,
+            content,
+            citations,
+            directory,
+        } => {
+            let document = api.accept_ai_draft(&path, &content, &citations).await?;
+            let metadata = api.metadata(&document.path).await.ok();
+            let directory = api.directory(&directory).await.ok();
+            Ok(Reply::Created {
+                document,
+                metadata,
+                directory,
+            })
+        }
+        Job::ListObjects => api.list_objects().await.map(Reply::ObjectsListed),
+        Job::GetObject { object_id } => api
+            .get_object(&object_id)
+            .await
+            .map(|detail| Reply::ObjectLoaded(Box::new(detail))),
         _ => unreachable!("session jobs are handled by the worker"),
     }
 }
@@ -681,26 +723,61 @@ impl DemoVault {
                 to,
                 directory,
             } => {
-                let note = self
-                    .notes
-                    .iter_mut()
-                    .find(|n| n.path == from)
-                    .ok_or(Error::Response)?;
-                note.path = to.clone();
-                let document = note.to_document();
-                let metadata = Some(self.metadata_for(&to));
-                let listing = Some(self.directory(&directory));
-                Ok(Reply::Moved {
-                    result: MoveResult {
-                        from,
-                        to,
-                        kind: "file".into(),
-                        updated_links: Vec::new(),
-                    },
-                    document: Some(document),
-                    metadata,
-                    directory: listing,
-                })
+                if let Some(note) = self.notes.iter_mut().find(|n| n.path == from) {
+                    note.path = to.clone();
+                    let document = note.to_document();
+                    let metadata = Some(self.metadata_for(&to));
+                    let listing = Some(self.directory(&directory));
+                    return Ok(Reply::Moved {
+                        result: MoveResult {
+                            from,
+                            to,
+                            kind: "file".into(),
+                            updated_links: Vec::new(),
+                        },
+                        document: Some(document),
+                        metadata,
+                        directory: listing,
+                    });
+                }
+                if self.directories.iter().any(|d| d == &from) {
+                    if self.directories.iter().any(|d| d == &to) {
+                        return Err(Error::AlreadyExists);
+                    }
+                    let prefix = format!("{from}/");
+                    for dir in &mut self.directories {
+                        if *dir == from {
+                            *dir = to.clone();
+                        } else if let Some(rest) = dir.strip_prefix(&prefix) {
+                            *dir = format!("{to}/{rest}");
+                        }
+                    }
+                    for note in &mut self.notes {
+                        if let Some(rest) = note.path.strip_prefix(&prefix) {
+                            note.path = format!("{to}/{rest}");
+                        }
+                    }
+                    let refreshed = if directory == from {
+                        to.clone()
+                    } else if let Some(rest) = directory.strip_prefix(&prefix) {
+                        format!("{to}/{rest}")
+                    } else {
+                        directory
+                    };
+                    let listing = Some(self.directory(&refreshed));
+                    return Ok(Reply::Moved {
+                        result: MoveResult {
+                            from,
+                            to,
+                            kind: "directory".into(),
+                            updated_links: Vec::new(),
+                        },
+                        document: None,
+                        metadata: None,
+                        directory: listing,
+                    });
+                }
+                Err(Error::Response)
             }
             Job::Trash { path, directory } => {
                 let idx = self
@@ -742,6 +819,37 @@ impl DemoVault {
                     directory: listing,
                     trash,
                 })
+            }
+            Job::GenerateAiDraft { query } => {
+                Ok(Reply::AiDraftGenerated(self.demo_ai_draft(&query)))
+            }
+            Job::AcceptAiDraft {
+                path,
+                content,
+                directory,
+                ..
+            } => {
+                if self.notes.iter().any(|note| note.path == path) {
+                    return Err(Error::AlreadyExists);
+                }
+                let note = DemoNote { path, content };
+                let document = note.to_document();
+                self.notes.push(note);
+                let metadata = Some(self.metadata_for(&document.path));
+                let directory = Some(self.directory(&directory));
+                Ok(Reply::Created {
+                    document,
+                    metadata,
+                    directory,
+                })
+            }
+            Job::ListObjects => Ok(Reply::ObjectsListed(vec![demo_ink_summary()])),
+            Job::GetObject { object_id } => {
+                let detail = demo_ink_detail();
+                if detail.object.object_id != object_id {
+                    return Err(Error::Response);
+                }
+                Ok(Reply::ObjectLoaded(Box::new(detail)))
             }
             _ => unreachable!("session jobs are handled by the worker"),
         }
@@ -832,10 +940,67 @@ impl DemoVault {
         DocumentMetadata {
             path: current.path.clone(),
             title: current.title().into(),
-            tags: Vec::new(),
+            tags: extract_demo_tags(&current.content),
             headings,
             links,
             backlinks,
+        }
+    }
+
+    fn demo_ai_draft(&self, query: &str) -> GroundedDraft {
+        let needle = query.trim().to_lowercase();
+        let citations: Vec<GroundedCitation> = self
+            .notes
+            .iter()
+            .filter(|note| {
+                note.path.to_lowercase().contains(&needle)
+                    || note.content.to_lowercase().contains(&needle)
+            })
+            .take(5)
+            .map(|note| GroundedCitation {
+                source_kind: "markdown".into(),
+                path: Some(note.path.clone()),
+                object_id: None,
+                title: note.title().into(),
+                snippet: note
+                    .content
+                    .lines()
+                    .find(|l| l.to_lowercase().contains(&needle))
+                    .unwrap_or("관련 근거 노트")
+                    .trim()
+                    .to_owned(),
+                hash: sha256_prefixed(note.content.as_bytes()),
+            })
+            .collect();
+        let title = format!("{} 정리 초안", query.trim());
+        let mut draft_markdown = format!(
+            "---\ntitle: \"{title}\"\nstatus: draft\nai_grounded: true\n---\n\n# {title}\n\n## 근거 요약\n\n"
+        );
+        if citations.is_empty() {
+            draft_markdown.push_str(&format!(
+                "허용된 범위에서 '{}'와 일치하는 원본 근거를 찾지 못했습니다.\n\n",
+                query.trim()
+            ));
+        } else {
+            for (idx, c) in citations.iter().enumerate() {
+                if let Some(p) = &c.path {
+                    let stem = p.strip_suffix(".md").unwrap_or(p);
+                    draft_markdown.push_str(&format!(
+                        "{}. [[{stem}|{}]] (`{p}`): {}\n",
+                        idx + 1,
+                        c.title,
+                        c.snippet
+                    ));
+                }
+            }
+            draft_markdown.push('\n');
+        }
+        draft_markdown.push_str("## 채택 메모\n\n- [ ] 핵심 결정 사항 검토 후 저장\n");
+        GroundedDraft {
+            query: query.trim().to_owned(),
+            title,
+            citations,
+            draft_markdown,
         }
     }
 
@@ -1100,6 +1265,199 @@ fn demo_png_bytes() -> Vec<u8> {
 
 const DEMO_PDF_BYTES: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n%%EOF\n";
 
+fn extract_demo_tags(content: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    if let Some(rest) = content.strip_prefix("---\n")
+        && let Some(end) = rest.find("\n---")
+    {
+        for line in rest[..end].lines() {
+            if let Some(val) = line.trim().strip_prefix("tags:") {
+                for part in val.trim().trim_matches(['[', ']']).split([',', ' ']) {
+                    let clean = part
+                        .trim()
+                        .trim_matches(['"', '\''])
+                        .trim_start_matches('#');
+                    if !clean.is_empty() && !tags.iter().any(|t| t == clean) {
+                        tags.push(clean.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    tags
+}
+
+fn demo_ink_summary() -> ObjectSummary {
+    ObjectSummary {
+        object_id: "obj_demo_spen_arch_01".into(),
+        object_type: "ink_note".into(),
+        revision: 2,
+        title: "S펜 아키텍처 스케치".into(),
+        tags: vec!["spen".into(), "architecture".into()],
+        manifest_hash: format!("sha256:{}", "a".repeat(64)),
+        original_blob_id: format!("blob_{}", "b".repeat(32)),
+        original_size_bytes: 2048,
+        updated_at: "2026-12-26T10:30:00Z".into(),
+    }
+}
+
+fn demo_ink_detail() -> ObjectDetail {
+    ObjectDetail {
+        object: demo_ink_summary(),
+        ink_document: Some(InkDocumentView {
+            canvas: InkCanvasView {
+                width_um: 180_000.0,
+                height_um: 110_000.0,
+                background: "#162024".into(),
+            },
+            layers: vec![InkLayerView {
+                layer_id: "layer-1".into(),
+                visible: true,
+                strokes: vec![
+                    InkStrokeView {
+                        stroke_id: "s-hl".into(),
+                        tool: "highlighter".into(),
+                        brush: InkBrushView {
+                            color: "#4C3E18".into(),
+                            size_um: 7_500.0,
+                        },
+                        samples: vec![
+                            InkSampleView {
+                                x_um: 20_000.0,
+                                y_um: 28_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 88_000.0,
+                                y_um: 28_000.0,
+                            },
+                        ],
+                    },
+                    InkStrokeView {
+                        stroke_id: "s-box-1".into(),
+                        tool: "pen".into(),
+                        brush: InkBrushView {
+                            color: "#B4E5CF".into(),
+                            size_um: 1_800.0,
+                        },
+                        samples: vec![
+                            InkSampleView {
+                                x_um: 18_000.0,
+                                y_um: 20_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 78_000.0,
+                                y_um: 20_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 78_000.0,
+                                y_um: 60_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 18_000.0,
+                                y_um: 60_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 18_000.0,
+                                y_um: 20_000.0,
+                            },
+                        ],
+                    },
+                    InkStrokeView {
+                        stroke_id: "s-arrow".into(),
+                        tool: "pen".into(),
+                        brush: InkBrushView {
+                            color: "#88D0FA".into(),
+                            size_um: 1_800.0,
+                        },
+                        samples: vec![
+                            InkSampleView {
+                                x_um: 82_000.0,
+                                y_um: 40_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 108_000.0,
+                                y_um: 40_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 101_000.0,
+                                y_um: 33_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 108_000.0,
+                                y_um: 40_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 101_000.0,
+                                y_um: 47_000.0,
+                            },
+                        ],
+                    },
+                    InkStrokeView {
+                        stroke_id: "s-box-2".into(),
+                        tool: "pen".into(),
+                        brush: InkBrushView {
+                            color: "#CCB1FF".into(),
+                            size_um: 1_800.0,
+                        },
+                        samples: vec![
+                            InkSampleView {
+                                x_um: 112_000.0,
+                                y_um: 20_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 166_000.0,
+                                y_um: 20_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 166_000.0,
+                                y_um: 60_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 112_000.0,
+                                y_um: 60_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 112_000.0,
+                                y_um: 20_000.0,
+                            },
+                        ],
+                    },
+                    InkStrokeView {
+                        stroke_id: "s-wave".into(),
+                        tool: "pen".into(),
+                        brush: InkBrushView {
+                            color: "#F5CE86".into(),
+                            size_um: 1_600.0,
+                        },
+                        samples: vec![
+                            InkSampleView {
+                                x_um: 24_000.0,
+                                y_um: 84_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 52_000.0,
+                                y_um: 74_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 84_000.0,
+                                y_um: 90_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 118_000.0,
+                                y_um: 76_000.0,
+                            },
+                            InkSampleView {
+                                x_um: 156_000.0,
+                                y_um: 86_000.0,
+                            },
+                        ],
+                    },
+                ],
+            }],
+        }),
+    }
+}
+
 pub(crate) fn parent(path: &str) -> Option<&str> {
     (!path.is_empty()).then(|| path.rsplit_once('/').map_or("", |(parent, _)| parent))
 }
@@ -1113,7 +1471,7 @@ pub(crate) const INTRO_PATH: &str = "KnowledgeOS 시작하기.md";
 const NOTES: &[(&str, &str)] = &[
     (
         INTRO_PATH,
-        "---\ntitle: KnowledgeOS 시작하기\ntags: [guide, desktop]\n---\n\n# KnowledgeOS 시작하기\n\n생각을 기록하고, 연결하고, 다시 찾는 공간입니다.\n\n## 작업공간 둘러보기\n\n- 왼쪽에서 폴더를 선택합니다.\n- 가운데 목록에서 Markdown 문서를 열거나 `+ 새 노트`로 문서를 만듭니다.\n- 편집 모드에서 저장 단축키(`Cmd/Ctrl + S`)로 저장하고, 검색 단축키(`Cmd/Ctrl + F`)로 검색창으로 이동합니다.\n\n## 원본과 기록\n\nMarkdown 파일의 YAML 속성과 [[작업 메모#이번 주]] 같은 링크 원문을 그대로 유지합니다.\n- 상대 링크: [개발 계획](./프로젝트/개발 계획.md#이번 단계)\n- 동명 노트 선택: [[공통 메모#요약]]\n- 첨부 이미지: ![[구성도.png]]\n- 첨부 PDF: ![[설계 사양.pdf]]\n",
+        "---\ntitle: KnowledgeOS 시작하기\ntags: [guide, desktop, local-first]\n---\n\n# KnowledgeOS 시작하기\n\n**생각을 기록하고**, *연결하고*, ==핵심 맥락==을 다시 찾는 공간입니다. #knowledgeos\n\n> [!NOTE] Local-first Markdown 작업공간\n> 인터넷 없이도 로컬 Vault에서 노트를 편집·검색하고, `편집`과 `분할` 보기에서 서식 툴바와 키워드 색상 강조를 바로 확인합니다.\n\n## 작업공간 둘러보기\n\n- [x] 왼쪽에서 폴더를 선택하고 문서를 탐색합니다.\n- [ ] 상단 서식 툴바 또는 단축키(`Cmd/Ctrl + B`, `Cmd/Ctrl + I`, `Cmd/Ctrl + K`)로 서식을 적용합니다.\n- [ ] `분할` 보기(`Cmd/Ctrl + E`)로 원문 편집과 실시간 렌더링을 나란히 확인합니다.\n\n| 영역 | 주요 기능 | 단축키 |\n| --- | --- | --- |\n| 편집 툴바 | 제목, **굵게**, *기울임*, ==강조==, `코드`, 표, 콜아웃 | `Cmd/Ctrl + B/I/K` |\n| 탐색 · 저장 | 전문 한글 검색 및 안전한 원자적 저장 | `Cmd/Ctrl + F / S` |\n\n```rust\npub async fn sync_vault(path: &str, force: bool) -> Result<usize, Error> {\n    // 키워드·타입·문자열·주석 색상 하이라이팅\n    let count = 42;\n    Ok(count)\n}\n```\n\n## 원본과 기록\n\nMarkdown 파일의 YAML 속성과 [[작업 메모#이번 주]] 같은 링크 원문을 그대로 유지합니다.\n- 상대 링크: [개발 계획](./프로젝트/개발 계획.md#이번 단계)\n- 동명 노트 선택: [[공통 메모#요약]]\n- 첨부 이미지: ![[구성도.png]]\n- 첨부 PDF: ![[설계 사양.pdf]]\n",
     ),
     (
         "작업 메모.md",

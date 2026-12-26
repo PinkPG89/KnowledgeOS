@@ -1,12 +1,16 @@
 mod attachment_viewer;
+mod editor_assist;
+mod markdown_toolbar;
 mod markdown_view;
 mod replies;
 mod session;
+mod syntax_highlight;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod ui;
 mod ui_document;
+mod ui_inspector;
 mod ui_list;
 mod ui_sync;
 
@@ -17,7 +21,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     LaunchOption,
-    api::{Directory, Entry, Error, LinkTargetKind, Match, TrashEntry},
+    api::{
+        Directory, Entry, Error, GroundedDraft, LinkTargetKind, Match, ObjectDetail, ObjectSummary,
+        TrashEntry,
+    },
     attachments::AttachmentCache,
     drafts::DraftStore,
     platform,
@@ -32,9 +39,26 @@ use self::{
     theme::{CANVAS, apply_theme, panel_frame},
 };
 
-#[cfg(test)]
-pub(crate) use self::markdown_view::anchor_matches;
 pub(crate) use self::session::SaveState;
+#[cfg(test)]
+pub(crate) use self::{
+    editor_assist::{
+        apply_wikilink_completion, collect_wikilink_candidates, detect_unclosed_wikilink,
+        find_matches_char_ranges, replace_all_matches, replace_single_match,
+    },
+    markdown_toolbar::{MarkdownTool, apply_markdown_tool},
+    markdown_view::{
+        anchor_matches, build_inline_styled_job, summarize_live_markdown, toggle_task_line_in_draft,
+    },
+    syntax_highlight::highlight_markdown_editor_job,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InspectorTab {
+    Outline = 0,
+    AiDraft = 1,
+    Objects = 2,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LoginTab {
@@ -85,6 +109,10 @@ pub(crate) struct Workspace {
     new_folder_name: String,
     moving_note: bool,
     move_target_path: String,
+    duplicating_note: bool,
+    duplicate_target_path: String,
+    moving_folder: bool,
+    move_folder_target_path: String,
     showing_trash: bool,
     trash_entries: Vec<TrashEntry>,
     showing_sync: bool,
@@ -94,6 +122,17 @@ pub(crate) struct Workspace {
     sync_key: Zeroizing<String>,
     sync_device_name: String,
     sync_error: Option<String>,
+    inspector_tab: Option<InspectorTab>,
+    ai_query: String,
+    ai_draft: Option<GroundedDraft>,
+    ai_draft_body: String,
+    ai_target_path: String,
+    ai_error: Option<String>,
+    objects_list: Vec<ObjectSummary>,
+    objects_loaded_once: bool,
+    selected_object: Option<ObjectDetail>,
+    objects_error: Option<String>,
+    find_replace: editor_assist::EditorFindState,
     focus_new_note: bool,
     focus_editor: bool,
 }
@@ -117,6 +156,8 @@ pub(crate) enum Pending {
     Search(String),
     Create,
     Save { path: String },
+    AiDraft,
+    Objects,
     Sync,
     Logout,
 }
@@ -315,6 +356,16 @@ impl App {
                                 Some(error_message(&error, logged_in, pending.as_ref()));
                             return;
                         }
+                        (Some(Pending::AiDraft), _) => {
+                            workspace.ai_error =
+                                Some(error_message(&error, logged_in, pending.as_ref()));
+                            return;
+                        }
+                        (Some(Pending::Objects), _) => {
+                            workspace.objects_error =
+                                Some(error_message(&error, logged_in, pending.as_ref()));
+                            return;
+                        }
                         (Some(Pending::Save { path }), _) => {
                             workspace.apply_save_error(
                                 path,
@@ -449,6 +500,10 @@ impl Workspace {
             new_folder_name: String::new(),
             moving_note: false,
             move_target_path: String::new(),
+            duplicating_note: false,
+            duplicate_target_path: String::new(),
+            moving_folder: false,
+            move_folder_target_path: String::new(),
             showing_trash: false,
             trash_entries: Vec::new(),
             showing_sync: false,
@@ -458,6 +513,17 @@ impl Workspace {
             sync_key: Zeroizing::new(String::new()),
             sync_device_name: format!("KnowledgeOS-{}", std::env::consts::OS),
             sync_error: None,
+            inspector_tab: None,
+            ai_query: String::new(),
+            ai_draft: None,
+            ai_draft_body: String::new(),
+            ai_target_path: String::new(),
+            ai_error: None,
+            objects_list: Vec::new(),
+            objects_loaded_once: false,
+            selected_object: None,
+            objects_error: None,
+            find_replace: editor_assist::EditorFindState::default(),
             focus_new_note: false,
             focus_editor: false,
         }

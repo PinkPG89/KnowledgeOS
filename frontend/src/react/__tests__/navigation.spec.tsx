@@ -221,4 +221,140 @@ describe('React Navigation', () => {
     )
     expect(onOpen).toHaveBeenCalledWith('notes/idea.md')
   })
+
+  it('supports folder creation, move with link rewrite notice, and trash restore', async () => {
+    vi.spyOn(treeClient, 'listDirectory').mockResolvedValue({
+      path: '',
+      entries: [
+        {
+          kind: 'file',
+          name: 'idea.md',
+          path: 'idea.md',
+          size: 10,
+          modifiedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const createDirectory = vi.fn().mockResolvedValue('projects')
+    const moveEntry = vi.fn().mockResolvedValue({
+      from: 'idea.md',
+      to: 'projects/idea.md',
+      kind: 'file' as const,
+      updated_links: [{ path: 'index.md', rewrites: 2 }],
+    })
+    const listTrash = vi.fn().mockResolvedValue([
+      {
+        trashed_path: '_trash/2026-12-27/old.md',
+        original_path: 'old.md',
+        trashed_date: '2026-12-27',
+        size: 12,
+        modified_at: '2026-12-27T00:00:00.000Z',
+      },
+    ])
+    const restoreTrash = vi.fn().mockResolvedValue({
+      trashed_path: '_trash/2026-12-27/old.md',
+      restored_path: 'old.md',
+    })
+    const onOpen = vi.fn()
+
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <Navigation
+          activePath="idea.md"
+          onOpen={onOpen}
+          mode="files"
+          onModeChange={vi.fn()}
+          access={{
+            canEdit: true,
+            root: '',
+            draftNamespace: 'test',
+            markdownClient: {
+              readFile: markdownClient.readFile.bind(markdownClient),
+              updateFile: markdownClient.updateFile.bind(markdownClient),
+              createFile: markdownCreateClient.createFile.bind(markdownCreateClient),
+            },
+            treeClient,
+            searchClient,
+            vaultOpsClient: {
+              readMetadata: vi.fn(),
+              readAttachment: vi.fn(),
+              createDirectory,
+              moveEntry,
+              trashFile: vi.fn(),
+              listTrash,
+              restoreTrash,
+            },
+          }}
+        />,
+      ),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 1. Create folder
+    await act(async () =>
+      (container.querySelector('[aria-label="선택 위치에 새 폴더"]') as HTMLButtonElement).click(),
+    )
+    const folderInput = container.querySelector('#document-name') as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(folderInput, 'projects')
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () =>
+      (container.querySelector('.navigation__inline-create') as HTMLFormElement).requestSubmit(),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(createDirectory).toHaveBeenCalledWith('projects')
+
+    // 2. Move active file
+    await act(async () =>
+      (
+        container.querySelector('[aria-label="선택 항목 이동 또는 이름 변경"]') as HTMLButtonElement
+      ).click(),
+    )
+    const moveInput = container.querySelector('#vault-move-target') as HTMLInputElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(moveInput, 'projects/idea.md')
+      moveInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () =>
+      (container.querySelector('.navigation__organize-card') as HTMLFormElement).requestSubmit(),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(moveEntry).toHaveBeenCalledWith('idea.md', 'projects/idea.md')
+    expect(container.textContent).toContain('링크 2건 자동 갱신')
+
+    // 3. Open trash and restore entry
+    await act(async () =>
+      (container.querySelector('[aria-label="휴지통 열기"]') as HTMLButtonElement).click(),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(listTrash).toHaveBeenCalled()
+    const restoreBtn = Array.from(
+      container.querySelectorAll('.navigation__trash-list button'),
+    ).find((b) => b.textContent === '복원') as HTMLButtonElement
+    await act(async () => restoreBtn.click())
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(restoreTrash).toHaveBeenCalledWith('_trash/2026-12-27/old.md')
+    expect(onOpen).toHaveBeenCalledWith('old.md')
+  })
 })

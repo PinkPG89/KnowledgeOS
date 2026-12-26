@@ -11,6 +11,7 @@ import {
 import type { TreeDirectoryState, TreeNode } from '@/models/tree'
 import { buildVisibleTreeItems, resolveDocumentCreateParent } from '@/models/treeView'
 import { MarkdownClientError } from '@/services/markdownClient'
+import type { TrashEntryItem } from '@/services/vaultOpsClient'
 import { isMarkdownPath } from '@/utils/canonicalPath'
 
 import type { WorkspaceAccess } from '../session/webSession'
@@ -39,7 +40,15 @@ export function useNavigationTree(
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [focusedPath, setFocusedPath] = useState<string | null>(null)
   const [createParent, setCreateParent] = useState<string | null>(null)
+  const [createKind, setCreateKind] = useState<'file' | 'folder'>('file')
   const [createError, setCreateError] = useState('')
+  const [moveSourcePath, setMoveSourcePath] = useState<string | null>(null)
+  const [moveTargetInput, setMoveTargetInput] = useState('')
+  const [organizeNotice, setOrganizeNotice] = useState('')
+  const [organizeError, setOrganizeError] = useState('')
+  const [organizeBusy, setOrganizeBusy] = useState(false)
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [trashEntries, setTrashEntries] = useState<TrashEntryItem[]>([])
   const pendingLoads = useRef(new Map<string, Promise<boolean>>())
   const rowRefs = useRef(new Map<string, HTMLLIElement>())
 
@@ -185,7 +194,7 @@ export function useNavigationTree(
     focusItem(nextPath ?? item.node.path)
   }
 
-  const beginCreate = async () => {
+  const beginCreateWithKind = async (kind: 'file' | 'folder') => {
     if (!access.canEdit) return
     const selected = resolveDocumentCreateParent(
       focusedPath,
@@ -207,7 +216,9 @@ export function useNavigationTree(
         [path]: { ...(current[path] ?? initialRoot), expanded: true },
       }))
     }
+    setMoveSourcePath(null)
     setCreateError('')
+    setCreateKind(kind)
     setCreateParent(parent)
   }
 
@@ -221,10 +232,34 @@ export function useNavigationTree(
     const form = event.currentTarget
     const input = form.elements.namedItem('document-name')
     const raw = input instanceof HTMLInputElement ? input.value.trim() : ''
-    if (!raw || raw.includes('/') || raw.includes('\\')) {
-      setCreateError('파일명만 입력하세요. 숨김 파일과 경로 구분자는 사용할 수 없습니다.')
+    if (!raw || raw.includes('/') || raw.includes('\\') || raw.startsWith('.')) {
+      setCreateError(
+        createKind === 'folder'
+          ? '폴더명만 입력하세요. 숨김 폴더와 경로 구분자는 사용할 수 없습니다.'
+          : '파일명만 입력하세요. 숨김 파일과 경로 구분자는 사용할 수 없습니다.',
+      )
       return
     }
+
+    if (createKind === 'folder') {
+      if (!access.vaultOpsClient) return
+      const folderPath = createParent ? `${createParent}/${raw}` : raw
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submit) submit.disabled = true
+      setCreateError('')
+      try {
+        const createdPath = await access.vaultOpsClient.createDirectory(folderPath)
+        setCreateParent(null)
+        setOrganizeNotice(`새 폴더를 만들었습니다: ${createdPath}`)
+        await loadDirectory(createParent, true)
+      } catch (error) {
+        setCreateError(error instanceof Error ? error.message : '새 폴더를 생성하지 못했습니다.')
+      } finally {
+        if (submit?.isConnected) submit.disabled = false
+      }
+      return
+    }
+
     const name = raw.toLowerCase().endsWith('.md') ? `${raw.slice(0, -3)}.md` : `${raw}.md`
     const path = createParent ? `${createParent}/${name}` : name
     if (!isMarkdownPath(path)) {
@@ -248,6 +283,124 @@ export function useNavigationTree(
     }
   }
 
+  const actionableTarget = focusedPath ?? selectedPath ?? activePath
+  const actionableFile =
+    (activePath && (!focusedPath || nodes[focusedPath]?.kind === 'file')
+      ? (focusedPath ?? activePath)
+      : selectedPath) ?? null
+
+  const beginMove = () => {
+    if (!access.canEdit || !access.vaultOpsClient || !actionableTarget) return
+    setCreateParent(null)
+    setOrganizeError('')
+    setOrganizeNotice('')
+    setMoveSourcePath(actionableTarget)
+    setMoveTargetInput(actionableTarget)
+  }
+
+  const submitMove = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!access.canEdit || !access.vaultOpsClient || !moveSourcePath) return
+    const trimmed = moveTargetInput.trim()
+    if (!trimmed || trimmed === moveSourcePath) {
+      setOrganizeError('변경할 새 경로를 입력하세요.')
+      return
+    }
+    const sourceIsFile = moveSourcePath.endsWith('.md')
+    const targetPath =
+      sourceIsFile && !trimmed.toLowerCase().endsWith('.md') ? `${trimmed}.md` : trimmed
+
+    setOrganizeBusy(true)
+    setOrganizeError('')
+    try {
+      const moved = await access.vaultOpsClient.moveEntry(moveSourcePath, targetPath)
+      const rewrites = moved.updated_links.reduce((acc, item) => acc + item.rewrites, 0)
+      setMoveSourcePath(null)
+      setOrganizeNotice(
+        rewrites > 0
+          ? `'${moved.from}' → '${moved.to}' 이동 완료 (링크 ${rewrites}건 자동 갱신)`
+          : `'${moved.from}' → '${moved.to}' 이동 완료`,
+      )
+      const oldParent = parentOf(moved.from)
+      const newParent = parentOf(moved.to)
+      await loadDirectory(ROOT_DIRECTORY_PATH, true)
+      if (oldParent) await loadDirectory(oldParent, true)
+      if (newParent && newParent !== oldParent) await loadDirectory(newParent, true)
+      if (moved.kind === 'file') {
+        setSelectedPath(moved.to)
+        onOpen(moved.to)
+      }
+    } catch (error) {
+      setOrganizeError(
+        error instanceof Error ? error.message : '이동 또는 이름 변경에 실패했습니다.',
+      )
+    } finally {
+      setOrganizeBusy(false)
+    }
+  }
+
+  const toggleTrash = async () => {
+    if (!access.vaultOpsClient) return
+    const nextOpen = !trashOpen
+    setTrashOpen(nextOpen)
+    setOrganizeError('')
+    if (nextOpen) {
+      setOrganizeBusy(true)
+      try {
+        const list = await access.vaultOpsClient.listTrash()
+        setTrashEntries(list)
+      } catch (error) {
+        setOrganizeError(
+          error instanceof Error ? error.message : '휴지통 목록을 불러오지 못했습니다.',
+        )
+      } finally {
+        setOrganizeBusy(false)
+      }
+    }
+  }
+
+  const trashSelectedFile = async () => {
+    if (!access.canEdit || !access.vaultOpsClient || !actionableFile) return
+    setOrganizeBusy(true)
+    setOrganizeError('')
+    try {
+      const result = await access.vaultOpsClient.trashFile(actionableFile)
+      setOrganizeNotice(`'${result.path}' 문서를 휴지통으로 이동했습니다.`)
+      const parent = parentOf(result.path)
+      await loadDirectory(parent, true)
+      if (trashOpen) {
+        const list = await access.vaultOpsClient.listTrash()
+        setTrashEntries(list)
+      }
+    } catch (error) {
+      setOrganizeError(
+        error instanceof Error ? error.message : '문서를 휴지통으로 이동하지 못했습니다.',
+      )
+    } finally {
+      setOrganizeBusy(false)
+    }
+  }
+
+  const restoreTrashItem = async (trashedPath: string) => {
+    if (!access.canEdit || !access.vaultOpsClient) return
+    setOrganizeBusy(true)
+    setOrganizeError('')
+    try {
+      const restored = await access.vaultOpsClient.restoreTrash(trashedPath)
+      setOrganizeNotice(`'${restored.restored_path}' 문서를 복원했습니다.`)
+      const list = await access.vaultOpsClient.listTrash()
+      setTrashEntries(list)
+      const parent = parentOf(restored.restored_path)
+      await loadDirectory(ROOT_DIRECTORY_PATH, true)
+      if (parent) await loadDirectory(parent, true)
+      onOpen(restored.restored_path)
+    } catch (error) {
+      setOrganizeError(error instanceof Error ? error.message : '휴지통 복원에 실패했습니다.')
+    } finally {
+      setOrganizeBusy(false)
+    }
+  }
+
   const registerRow = (path: string, element: HTMLLIElement | null) => {
     if (element) rowRefs.current.set(path, element)
     else rowRefs.current.delete(path)
@@ -255,16 +408,39 @@ export function useNavigationTree(
 
   const panelProps: FileTreePanelProps = {
     canEdit: access.canEdit,
+    hasVaultOps: Boolean(access.vaultOpsClient),
     activePath,
     selectedPath,
     focusedPath,
+    actionableTarget,
+    actionableFile,
     directories,
     root,
     visibleItems,
     createParent,
+    createKind,
     createError,
+    moveSourcePath,
+    moveTargetInput,
+    organizeNotice,
+    organizeError,
+    organizeBusy,
+    trashOpen,
+    trashEntries,
     registerRow,
-    onBeginCreate: () => void beginCreate(),
+    onBeginCreate: () => void beginCreateWithKind('file'),
+    onBeginCreateFolder: () => void beginCreateWithKind('folder'),
+    onBeginMove: beginMove,
+    onMoveTargetChange: setMoveTargetInput,
+    onSubmitMove: (event) => void submitMove(event),
+    onCancelMove: () => setMoveSourcePath(null),
+    onToggleTrash: () => void toggleTrash(),
+    onTrashSelectedFile: () => void trashSelectedFile(),
+    onRestoreTrash: (trashedPath) => void restoreTrashItem(trashedPath),
+    onDismissNotice: () => {
+      setOrganizeNotice('')
+      setOrganizeError('')
+    },
     onRefresh: () => void refresh(),
     onCreate: (event) => void createDocument(event),
     onCancelCreate: () => setCreateParent(null),
@@ -275,6 +451,11 @@ export function useNavigationTree(
   }
 
   return panelProps
+}
+
+function parentOf(path: string): string {
+  const idx = path.lastIndexOf('/')
+  return idx >= 0 ? path.slice(0, idx) : ROOT_DIRECTORY_PATH
 }
 
 function compareCodePoints(left: string, right: string): number {
