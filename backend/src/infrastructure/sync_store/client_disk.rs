@@ -356,6 +356,7 @@ pub(super) fn write_local_markdown(
         let mut file = fs::File::create(&temp)?;
         std::io::Write::write_all(&mut file, bytes)?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temp, &target)?;
         Ok(())
     })();

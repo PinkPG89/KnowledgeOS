@@ -78,7 +78,7 @@ impl MarkdownWriter {
             .write(true)
             .create_new(true)
             .open(&absolute)
-            .map_err(|source| map_create_error(path, source))?;
+            .map_err(|source| map_create_error(path, &absolute, source))?;
 
         if let Err(source) = persist(&mut file, content.as_bytes()) {
             drop(file);
@@ -221,8 +221,10 @@ impl MarkdownWriter {
             }
         };
 
+        // Windows에서는 열린 파일 핸들을 유지한 채 rename하면 공유 위반이 발생하므로 교체 전에 닫습니다.
+        drop(temporary_file);
+
         if let Err(source) = fs::rename(&temporary, &target) {
-            drop(temporary_file);
             remove_temporary_file(&temporary, path);
             return Err(MarkdownUpdateError::Io {
                 path: path.to_string(),
@@ -247,8 +249,12 @@ fn persist_content(file: &mut File, content: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn map_create_error(path: &MarkdownPath, source: io::Error) -> MarkdownWriteError {
-    if source.kind() == io::ErrorKind::AlreadyExists {
+fn map_create_error(path: &MarkdownPath, absolute: &Path, source: io::Error) -> MarkdownWriteError {
+    // Windows에서는 기존 디렉터리 경로에 `create_new`로 파일 생성 시 `PermissionDenied`가 반환됩니다.
+    if source.kind() == io::ErrorKind::AlreadyExists
+        || (source.kind() == io::ErrorKind::PermissionDenied
+            && fs::symlink_metadata(absolute).is_ok())
+    {
         MarkdownWriteError::AlreadyExists(path.to_string())
     } else {
         MarkdownWriteError::Io {

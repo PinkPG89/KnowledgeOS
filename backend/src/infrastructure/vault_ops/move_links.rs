@@ -183,6 +183,7 @@ fn atomic_rewrite_file(
             .open(&temp)?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temp, &target)?;
         Ok(())
     })();

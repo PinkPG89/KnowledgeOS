@@ -90,6 +90,7 @@ impl DraftStore {
             let mut file = options.open(&temp)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
+            drop(file);
             fs::rename(&temp, &target)?;
             Ok(())
         })();
