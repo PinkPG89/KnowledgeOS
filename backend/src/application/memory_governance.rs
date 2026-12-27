@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-const REDACTED_CREDENTIAL_PLACEHOLDER: &str = "[REDACTED:credential]";
+pub const REDACTED_CREDENTIAL_PLACEHOLDER: &str = "[REDACTED:credential]";
 
 /// MCP/AI 소비자에게 문서 본문·발췌와 함께 전달되는 신뢰 경계 메타데이터입니다.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -55,6 +55,74 @@ pub fn govern_markdown_content(raw_content: &str) -> GovernedMarkdown {
             redacted: found_secret,
         },
     }
+}
+
+/// 문서 frontmatter가 전체 본문 credential 보호(`sensitivity: credential`)를 선언했는지 확인합니다.
+#[must_use]
+pub fn is_credential_frontmatter(raw_content: &str) -> bool {
+    parse_frontmatter_flags(raw_content).credential_sensitivity
+}
+
+/// 텍스트 내 인라인 credential 패턴(PEM 키, API 토큰 접두사)을 마스킹합니다.
+#[must_use]
+pub fn mask_inline_credentials(input: &str) -> (String, bool) {
+    mask_credential_patterns(input)
+}
+
+/// 본문에 비가역 마스킹 플레이스홀더가 포함되어 있는지 확인합니다.
+#[must_use]
+pub fn contains_redaction_placeholder(input: &str) -> bool {
+    input.contains(REDACTED_CREDENTIAL_PLACEHOLDER)
+}
+
+/// 문서 제목에 원본 문서 정책과 동일한 민감정보 보호를 적용합니다.
+#[must_use]
+pub fn govern_document_title(doc_raw_content: &str, raw_title: &str) -> String {
+    if is_credential_frontmatter(doc_raw_content) {
+        return REDACTED_CREDENTIAL_PLACEHOLDER.to_owned();
+    }
+    mask_credential_patterns(raw_title).0
+}
+
+/// 검색 결과의 제목과 발췌에 민감정보 보호를 일관 적용합니다.
+///
+/// 원본 문서 읽기에 실패(`doc_raw_content == None`)하면 정책 판단 불가 상태이므로
+/// fail-closed로 제목과 발췌를 모두 가려 이전 민감 발췌 노출을 차단합니다.
+#[must_use]
+pub fn govern_search_hit(
+    doc_raw_content: Option<&str>,
+    raw_title: &str,
+    raw_snippet: &str,
+) -> (String, String, ContentTrustSummary) {
+    let Some(raw_doc) = doc_raw_content else {
+        return (
+            REDACTED_CREDENTIAL_PLACEHOLDER.to_owned(),
+            REDACTED_CREDENTIAL_PLACEHOLDER.to_owned(),
+            ContentTrustSummary {
+                untrusted_data: true,
+                approval_status: "unverified",
+                self_claimed_approval_ignored: false,
+                sensitivity: "credential",
+                redacted: true,
+            },
+        );
+    };
+
+    let (safe_snippet, mut trust) = govern_search_snippet(raw_doc, raw_snippet);
+    if is_credential_frontmatter(raw_doc) {
+        return (
+            REDACTED_CREDENTIAL_PLACEHOLDER.to_owned(),
+            safe_snippet,
+            trust,
+        );
+    }
+
+    let (safe_title, title_had_secret) = mask_credential_patterns(raw_title);
+    if title_had_secret {
+        trust.sensitivity = "credential";
+        trust.redacted = true;
+    }
+    (safe_title, safe_snippet, trust)
 }
 
 /// 검색 발췌(snippet)에 원본 문서와 동일한 민감정보 정책 및 신뢰 메타데이터를 적용합니다.
@@ -205,7 +273,7 @@ fn mask_prefixed_tokens(input: &str) -> (String, bool) {
     let mut found = false;
 
     while idx < bytes.len() {
-        let boundary_ok = idx == 0 || !is_token_char(bytes[idx - 1]);
+        let boundary_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
         let mut matched_len: Option<usize> = None;
         if boundary_ok {
             for &(prefix, min_suffix) in TOKEN_PREFIXES {

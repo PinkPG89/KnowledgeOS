@@ -404,6 +404,15 @@ impl HostedAuthStore for PgAuthStore {
     ) -> Result<Vec<AuditEventRecord>, HostedAuthError> {
         self.list_audit_events_impl(limit, before_seq)
     }
+
+    fn health_check(&self) -> Result<(), HostedAuthError> {
+        self.with_client(|client| {
+            client
+                .simple_query("SELECT 1")
+                .map(|_| ())
+                .map_err(|_| HostedAuthError::Unavailable)
+        })
+    }
 }
 
 /// `knowledgeos_auth.users`에 호스팅 비밀번호 계정을 생성·갱신하고(PHC 해시만 저장) 감사 이벤트를 기록합니다.

@@ -37,6 +37,6 @@ ENV KNOWLEDGEOS_BIND_ADDRESS=0.0.0.0:3000 \
 EXPOSE 3000
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:3000/api/health"]
+    CMD ["curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:3000/api/ready"]
 
 ENTRYPOINT ["/usr/local/bin/knowledgeos-backend"]

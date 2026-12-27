@@ -301,10 +301,7 @@ pub struct SyncConflictDetails {
 ///
 /// 형식이 맞지 않으면 [`SyncDomainError::InvalidContentHash`]를 반환합니다.
 pub fn validate_content_hash(raw: &str) -> Result<&str, SyncDomainError> {
-    let Some(hex) = raw.strip_prefix("sha256:") else {
-        return Err(SyncDomainError::InvalidContentHash);
-    };
-    if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !super::document::is_valid_sha256_hash(raw) {
         return Err(SyncDomainError::InvalidContentHash);
     }
     Ok(raw)

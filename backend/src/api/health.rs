@@ -1,50 +1,136 @@
-use axum::{Json, Router, extract::State, routing::get};
+use std::fs;
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
 use serde::Serialize;
 
 use crate::state::AppState;
 
-/// `/api/health` 엔드포인트가 외부 클라이언트에 반환할 공공 응답 스키마(공개 계약, Public Contract)입니다.
-///
-/// ## 직렬화(Serialization)와 Serde 라이브러리
-/// `#[derive(Debug, Serialize)]`는 Rust 구조체(struct)를 웹 브라우저나 클라이언트가 읽을 수 있는
-/// JSON 텍스트 포맷으로 자동 변환해주는 직렬화 코드를 컴파일 타임에 생성해 줍니다.
-/// 이를 통해 개발자가 직접 문자열 포맷팅을 처리하지 않아도, 안전하고 빠르게 응답 데이터를 JSON으로 바꿀 수 있습니다.
+/// 공개 `/api/health` liveness 응답입니다. 내부 파일시스템 경로나 설정값은 포함하지 않습니다.
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
-    /// 서버가 정상 가동 중인지 나타내는 상태 문자열 (예: "ok")
     status: &'static str,
-    /// 빌드 시점의 애플리케이션 버전 정보
     version: &'static str,
-    /// 서버가 접근하고 있는 로컬 마크다운 지식 저장소 루트 경로
-    knowledge_root: String,
 }
 
-/// `health` 모듈의 라우터 및 상태 규격을 정의하는 생성 함수입니다.
+/// `/api/ready` 의존성별 상태 요약입니다.
+#[derive(Debug, Serialize)]
+pub struct ReadinessChecks {
+    vault: &'static str,
+    hosted_auth: &'static str,
+    search_index: &'static str,
+    sync_store: &'static str,
+    object_storage: &'static str,
+}
+
+/// `/api/ready` readiness 응답입니다.
 ///
-/// 이 함수는 검증 완료된 `AppState`를 주입받는 Axum의 `Router` 인스턴스를 생성해 리턴합니다.
-/// `get(health)`를 등록함으로써 `/health` 경로로 유입되는 HTTP GET 요청이 `health` 비동기 함수로 연결됩니다.
+/// 필수 의존성(`vault`, 활성화된 `hosted_auth`) 실패 시 HTTP `503`과 `status: "not_ready"`를 반환하고,
+/// 선택 의존성(`search_index`, `sync_store`, `object_storage`) 저하 시에는 HTTP `200`과
+/// `status: "degraded"`를 반환합니다.
+#[derive(Debug, Serialize)]
+pub struct ReadinessResponse {
+    status: &'static str,
+    version: &'static str,
+    checks: ReadinessChecks,
+}
+
 pub fn router() -> Router<AppState> {
-    Router::new().route("/health", get(health))
+    Router::new()
+        .route("/health", get(health))
+        .route("/ready", get(ready))
 }
 
-/// 서버의 정상 구동 상태를 나타내는 비동기 핸들러 함수입니다.
-///
-/// ## Axum의 상태 추출기(`State` Extractor)
-/// `State(state): State<AppState>`는 Axum이 관리하는 읽기 전용 상태로부터
-/// 설정과 검증된 `VaultRoot`를 함께 추출해 주입합니다.
-///
-/// * 성능 참고: `AppState`는 복제(Clone) 연산 비용이 낮은 값만 담고 있으므로
-///   매 요청마다 소유권을 가져오거나 클론해도 성능 손실이 미미합니다.
-///   만약 무거운 캐시 디비 커넥션 풀 등 큰 데이터를 상태로 공유해야 한다면,
-///   참조 카운팅 포인터인 `Arc<T>`를 사용하여 메모리를 공유하는 방식으로 개선할 수 있습니다.
-async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
-    // Json(HealthResponse)으로 래핑함으로써, Axum이 HTTP 응답 헤더의 Content-Type을
-    // 자동으로 "application/json"으로 설정하고 응답 데이터를 직렬화해 전달하도록 지시합니다.
-    Json(HealthResponse {
+async fn health() -> Response {
+    let body = Json(HealthResponse {
         status: "ok",
-        // `env!("CARGO_PKG_VERSION")`은 Rust 컴파일러가 빌드를 실행하는 시점에
-        // 해당 프로젝트 Cargo.toml 내의 version 항목을 가져와 정적 문자열로 코드에 하드코딩해 주는 매크로입니다.
         version: env!("CARGO_PKG_VERSION"),
-        knowledge_root: state.config.knowledge_root.display().to_string(),
-    })
+    });
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        body,
+    )
+        .into_response()
+}
+
+async fn ready(State(state): State<AppState>) -> Response {
+    let checks = tokio::task::spawn_blocking(move || evaluate_readiness(&state))
+        .await
+        .unwrap_or(ReadinessChecks {
+            vault: "failed",
+            hosted_auth: "failed",
+            search_index: "degraded",
+            sync_store: "degraded",
+            object_storage: "degraded",
+        });
+
+    let required_failed = checks.vault == "failed" || checks.hosted_auth == "failed";
+    let optional_degraded =
+        checks.search_index != "ok" || checks.sync_store != "ok" || checks.object_storage != "ok";
+
+    let (http_status, status_label) = if required_failed {
+        (StatusCode::SERVICE_UNAVAILABLE, "not_ready")
+    } else if optional_degraded {
+        (StatusCode::OK, "degraded")
+    } else {
+        (StatusCode::OK, "ok")
+    };
+
+    let body = Json(ReadinessResponse {
+        status: status_label,
+        version: env!("CARGO_PKG_VERSION"),
+        checks,
+    });
+    (
+        http_status,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        body,
+    )
+        .into_response()
+}
+
+fn evaluate_readiness(state: &AppState) -> ReadinessChecks {
+    let vault_ok = fs::metadata(state.vault.canonical_path()).is_ok_and(|meta| meta.is_dir())
+        && fs::read_dir(state.vault.canonical_path()).is_ok();
+    let vault = if vault_ok { "ok" } else { "failed" };
+
+    let hosted_auth = match state.hosted_auth.as_deref() {
+        None => "disabled",
+        Some(store) => {
+            if store.health_check().is_ok() {
+                "ok"
+            } else {
+                "failed"
+            }
+        }
+    };
+
+    let search_index = match state.search_index.as_ref() {
+        Some(index) if index.status().is_ok() => "ok",
+        _ => "degraded",
+    };
+
+    let sync_store = match state.sync_store.as_deref() {
+        Some(store) if store.health_check().is_ok() => "ok",
+        _ => "degraded",
+    };
+
+    let object_storage = match state.object_storage.as_deref() {
+        Some(storage) if storage.list_objects(None).is_ok() => "ok",
+        _ => "degraded",
+    };
+
+    ReadinessChecks {
+        vault,
+        hosted_auth,
+        search_index,
+        sync_store,
+        object_storage,
+    }
 }

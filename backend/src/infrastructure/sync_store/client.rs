@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -25,8 +28,8 @@ use super::{
         save_cursor_tx, update_journal_status_tx, upsert_local_entity_tx,
     },
     client_disk::{
-        RemoteEventOutcome, enqueue_disk_file_change, enqueue_missing_trash,
-        prepare_single_remote_event, read_local_disk_text, scan_local_markdown,
+        LocalDiskFile, RemoteEventOutcome, enqueue_disk_file_change, enqueue_missing_trash,
+        prepare_single_remote_event, read_local_disk_file, scan_local_markdown,
         write_local_markdown,
     },
     now_rfc3339, sha256_prefixed,
@@ -86,6 +89,7 @@ impl SyncStore {
     /// # Errors
     ///
     /// DB 조회 또는 갱신에 실패하면 [`SyncStoreError`]를 반환합니다.
+    #[allow(clippy::too_many_lines)]
     pub fn recover_incomplete_local_journals(
         &self,
         vault: &VaultRoot,
@@ -99,25 +103,126 @@ impl SyncStore {
         let mut report = JournalRecoveryReport::default();
 
         for entry in pending {
-            let disk_content = if entry.path.is_empty() {
-                None
+            let disk_state = if entry.path.is_empty() {
+                LocalDiskFile::Missing
             } else {
-                read_local_disk_text(vault, &entry.path)
+                read_local_disk_file(vault, &entry.path)
             };
-            let disk_hash = disk_content
-                .as_deref()
-                .map(|text| sha256_prefixed(text.as_bytes()));
 
-            if entry.target_hash.is_some() && disk_hash == entry.target_hash {
+            if entry.operation_kind == "remote_delete" && entry.target_hash.is_none() {
+                match disk_state {
+                    LocalDiskFile::Missing => {
+                        let _ = tx.execute(
+                            "UPDATE local_entities SET deleted = 1, updated_at = ?1 WHERE entity_id = ?2",
+                            params![now, entry.entity_id.to_string()],
+                        );
+                        update_journal_status_tx(
+                            &tx,
+                            &entry.journal_id,
+                            "recovered_applied",
+                            &now,
+                        )?;
+                        report.applied += 1;
+                    }
+                    LocalDiskFile::Utf8(ref text)
+                        if Some(sha256_prefixed(text.as_bytes())) == entry.expected_hash =>
+                    {
+                        update_journal_status_tx(
+                            &tx,
+                            &entry.journal_id,
+                            "recovered_rolled_back",
+                            &now,
+                        )?;
+                        report.rolled_back += 1;
+                    }
+                    LocalDiskFile::Utf8(ref text) => {
+                        let conflict_path = if entry.path.is_empty() {
+                            load_local_entity_tx(&tx, entry.entity_id)?
+                                .map_or_else(|| "unknown.md".to_owned(), |row| row.path)
+                        } else {
+                            entry.path.clone()
+                        };
+                        record_conflict_tx(
+                            &tx,
+                            entry.entity_id,
+                            &conflict_path,
+                            "interrupted delete recovery divergence",
+                            None,
+                            entry.backup_content.as_deref(),
+                            Some(text.as_str()),
+                            None,
+                            None,
+                            None,
+                            &now,
+                        )?;
+                        update_journal_status_tx(&tx, &entry.journal_id, "quarantined", &now)?;
+                        report.quarantined += 1;
+                    }
+                    LocalDiskFile::Unreadable { .. } => {
+                        let conflict_path = if entry.path.is_empty() {
+                            load_local_entity_tx(&tx, entry.entity_id)?
+                                .map_or_else(|| "unknown.md".to_owned(), |row| row.path)
+                        } else {
+                            entry.path.clone()
+                        };
+                        record_conflict_tx(
+                            &tx,
+                            entry.entity_id,
+                            &conflict_path,
+                            "interrupted delete recovery unreadable local file",
+                            None,
+                            entry.backup_content.as_deref(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            &now,
+                        )?;
+                        update_journal_status_tx(&tx, &entry.journal_id, "quarantined", &now)?;
+                        report.quarantined += 1;
+                    }
+                }
+                continue;
+            }
+
+            let (disk_content, disk_hash, unreadable) = match disk_state {
+                LocalDiskFile::Missing => (None, None, false),
+                LocalDiskFile::Utf8(text) => {
+                    let hash = sha256_prefixed(text.as_bytes());
+                    (Some(text), Some(hash), false)
+                }
+                LocalDiskFile::Unreadable { .. } => (None, None, true),
+            };
+
+            if !unreadable && entry.target_hash.is_some() && disk_hash == entry.target_hash {
                 if let Some(target_hash) = entry.target_hash.as_deref() {
-                    let _ = tx.execute(
-                        "UPDATE local_entities SET working_hash = ?1, updated_at = ?2 WHERE entity_id = ?3",
-                        params![target_hash, now, entry.entity_id.to_string()],
-                    );
+                    if let Some(prev) = load_local_entity_tx(&tx, entry.entity_id)?
+                        && !prev.deleted
+                        && prev.path != entry.path
+                        && let LocalDiskFile::Utf8(prev_text) =
+                            read_local_disk_file(vault, &prev.path)
+                        && prev.base_hash.as_deref()
+                            == Some(sha256_prefixed(prev_text.as_bytes()).as_str())
+                        && let Ok(prev_canon) = CanonicalPath::parse(&prev.path)
+                        && let Ok(prev_disk) = vault.resolve_existing(&prev_canon)
+                    {
+                        let _ = fs::remove_file(prev_disk);
+                    }
+                    if entry.path.is_empty() {
+                        let _ = tx.execute(
+                            "UPDATE local_entities SET working_hash = ?1, updated_at = ?2 WHERE entity_id = ?3",
+                            params![target_hash, now, entry.entity_id.to_string()],
+                        );
+                    } else {
+                        let _ = tx.execute(
+                            "UPDATE local_entities SET path = ?1, working_hash = ?2, updated_at = ?3 WHERE entity_id = ?4",
+                            params![entry.path, target_hash, now, entry.entity_id.to_string()],
+                        );
+                    }
                 }
                 update_journal_status_tx(&tx, &entry.journal_id, "recovered_applied", &now)?;
                 report.applied += 1;
-            } else if disk_hash == entry.expected_hash {
+            } else if !unreadable && disk_hash == entry.expected_hash {
                 update_journal_status_tx(&tx, &entry.journal_id, "recovered_rolled_back", &now)?;
                 report.rolled_back += 1;
             } else {
@@ -131,7 +236,11 @@ impl SyncStore {
                     &tx,
                     entry.entity_id,
                     &conflict_path,
-                    "interrupted write recovery divergence",
+                    if unreadable {
+                        "interrupted write recovery unreadable local file"
+                    } else {
+                        "interrupted write recovery divergence"
+                    },
                     None,
                     entry.backup_content.as_deref(),
                     disk_content.as_deref(),
@@ -158,7 +267,6 @@ impl SyncStore {
     /// # Errors
     ///
     /// 파일 쓰기 또는 DB 트랜잭션에 실패하면 [`SyncStoreError`]를 반환합니다.
-    #[allow(clippy::too_many_lines)]
     pub fn apply_snapshot_to_local<F>(
         &self,
         vault: &VaultRoot,
@@ -166,6 +274,39 @@ impl SyncStore {
         log_generation: LogGenerationId,
         snapshot_cursor: u64,
         entities: &[SyncEntityRecord],
+        fetch_content: F,
+    ) -> Result<usize, SyncStoreError>
+    where
+        F: FnMut(&SyncEntityRecord) -> Result<String, SyncStoreError>,
+    {
+        self.apply_snapshot_page_to_local(
+            vault,
+            sync_vault_id,
+            log_generation,
+            snapshot_cursor,
+            entities,
+            true,
+            fetch_content,
+        )
+    }
+
+    /// 다중 페이지 스냅샷의 한 페이지 또는 청크를 로컬에 안전하게 적용합니다.
+    ///
+    /// `commit_cursor`가 `false`이면 모든 페이지 적용이 끝날 때까지 `local_sync_cursor`를 확정하지 않아
+    /// 중간 실패·재시작 시 스냅샷을 처음부터 안전하게 재개할 수 있습니다.
+    ///
+    /// # Errors
+    ///
+    /// 파일 쓰기 또는 DB 트랜잭션에 실패하면 [`SyncStoreError`]를 반환합니다.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub fn apply_snapshot_page_to_local<F>(
+        &self,
+        vault: &VaultRoot,
+        sync_vault_id: SyncVaultId,
+        log_generation: LogGenerationId,
+        snapshot_cursor: u64,
+        entities: &[SyncEntityRecord],
+        commit_cursor: bool,
         mut fetch_content: F,
     ) -> Result<usize, SyncStoreError>
     where
@@ -188,10 +329,64 @@ impl SyncStore {
                 )));
             }
 
-            let disk_content = read_local_disk_text(vault, &entity.path);
-            let disk_hash = disk_content
-                .as_deref()
-                .map(|text| sha256_prefixed(text.as_bytes()));
+            let disk_state = read_local_disk_file(vault, &entity.path);
+            if let LocalDiskFile::Unreadable { reason, raw_hash } = disk_state {
+                // Preserve non-UTF-8 (e.g. CP949) or unreadable local originals without overwriting.
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                let local_by_id = load_local_entity_tx(&tx, entity.entity_id)?;
+                let local_by_path = load_local_entity_by_path_tx(&tx, &entity.path)?;
+                let base_rev = local_by_id
+                    .as_ref()
+                    .or(local_by_path.as_ref())
+                    .map(|row| row.base_revision);
+                record_conflict_tx(
+                    &tx,
+                    entity.entity_id,
+                    &entity.path,
+                    &format!("snapshot conflict with unreadable local file: {reason}"),
+                    base_rev,
+                    None,
+                    None,
+                    Some(entity.revision),
+                    Some(&actual_hash),
+                    Some(&content),
+                    &now,
+                )?;
+                if let Some(other) = &local_by_path
+                    && other.entity_id != entity.entity_id
+                {
+                    tx.execute(
+                        "UPDATE local_outbox SET entity_id = ?1 WHERE entity_id = ?2",
+                        params![entity.entity_id.to_string(), other.entity_id.to_string()],
+                    )
+                    .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                    tx.execute(
+                        "DELETE FROM local_entities WHERE entity_id = ?1",
+                        params![other.entity_id.to_string()],
+                    )
+                    .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                }
+                upsert_local_entity_tx(
+                    &tx,
+                    entity.entity_id,
+                    entity.kind,
+                    &entity.path,
+                    entity.revision,
+                    Some(&actual_hash),
+                    raw_hash.as_deref(),
+                    false,
+                    &now,
+                )?;
+                tx.commit()
+                    .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                conflicts_recorded += 1;
+                continue;
+            }
+
+            let disk_content = disk_state.as_utf8().map(str::to_owned);
+            let disk_hash = disk_state.utf8_hash();
 
             // Phase 1: Inspect local state & pending outbox; either record conflict or commit a durable pending journal.
             let write_journal_id: Option<String> = {
@@ -364,12 +559,14 @@ impl SyncStore {
             }
         }
 
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
-        save_cursor_tx(&tx, sync_vault_id, log_generation, snapshot_cursor, &now)?;
-        tx.commit()
-            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        if commit_cursor {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+            save_cursor_tx(&tx, sync_vault_id, log_generation, snapshot_cursor, &now)?;
+            tx.commit()
+                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+        }
         Ok(conflicts_recorded)
     }
 
@@ -386,11 +583,13 @@ impl SyncStore {
         max_markdown_bytes: u64,
     ) -> Result<Vec<LocalOutboxEntry>, SyncStoreError> {
         let mut disk_files: BTreeMap<String, String> = BTreeMap::new();
+        let mut unreadable_paths: HashSet<String> = HashSet::new();
         scan_local_markdown(
             vault.canonical_path(),
             &mut Vec::new(),
             max_markdown_bytes,
             &mut disk_files,
+            &mut unreadable_paths,
         )?;
 
         let mut conn = self.lock_conn()?;
@@ -426,7 +625,8 @@ impl SyncStore {
         }
 
         for (_, missing) in by_path {
-            if pending_entities.contains(&missing.entity_id)
+            if unreadable_paths.contains(&missing.path)
+                || pending_entities.contains(&missing.entity_id)
                 || conflicted_entities.contains(&missing.entity_id)
                 || missing.base_revision == 0
             {
@@ -449,6 +649,7 @@ impl SyncStore {
     /// # Errors
     ///
     /// 파일/DB 작업에 실패하면 [`SyncStoreError`]를 반환합니다.
+    #[allow(clippy::too_many_lines)]
     pub fn apply_remote_events_to_local<F>(
         &self,
         vault: &VaultRoot,
@@ -471,27 +672,132 @@ impl SyncStore {
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|err| SyncStoreError::Database(err.to_string()))?;
                 let res = prepare_single_remote_event(&tx, vault, event, &now, &mut fetch_content)?;
-                match &res {
-                    RemoteEventOutcome::Conflict | RemoteEventOutcome::NoOp => {
-                        tx.commit()
-                            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
-                    }
-                    RemoteEventOutcome::Write(_) => {
-                        tx.commit()
-                            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
-                    }
-                }
+                tx.commit()
+                    .map_err(|err| SyncStoreError::Database(err.to_string()))?;
                 res
             };
 
             match outcome {
                 RemoteEventOutcome::Conflict => conflicts_recorded += 1,
                 RemoteEventOutcome::NoOp => {}
+                RemoteEventOutcome::Delete(plan) => {
+                    let journal_id = Uuid::now_v7().hyphenated().to_string();
+                    // Phase 1: Durable pending delete journal before touching disk.
+                    {
+                        let tx = conn
+                            .transaction_with_behavior(TransactionBehavior::Immediate)
+                            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                        insert_journal_tx(
+                            &tx,
+                            &journal_id,
+                            "remote_delete",
+                            plan.entity_id,
+                            &plan.disk_path,
+                            plan.expected_hash.as_deref(),
+                            None,
+                            plan.backup_content.as_deref(),
+                            "pending",
+                            &now,
+                        )?;
+                        tx.commit()
+                            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                    }
+
+                    // Phase 2: Re-verify final state of existing path right before deletion.
+                    let can_delete = match read_local_disk_file(vault, &plan.disk_path) {
+                        LocalDiskFile::Missing => Ok(false),
+                        LocalDiskFile::Utf8(current) => {
+                            let current_hash = sha256_prefixed(current.as_bytes());
+                            if plan.expected_hash.as_deref() == Some(current_hash.as_str()) {
+                                Ok(true)
+                            } else {
+                                Err((
+                                    "remote deleted while local file changed before removal",
+                                    Some(current),
+                                ))
+                            }
+                        }
+                        LocalDiskFile::Unreadable { .. } => {
+                            Err(("remote deleted unreadable local file", None))
+                        }
+                    };
+
+                    match can_delete {
+                        Err((reason, latest_local)) => {
+                            let tx = conn
+                                .transaction_with_behavior(TransactionBehavior::Immediate)
+                                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                            record_conflict_tx(
+                                &tx,
+                                plan.entity_id,
+                                &plan.disk_path,
+                                reason,
+                                None,
+                                plan.backup_content.as_deref(),
+                                latest_local.as_deref(),
+                                Some(plan.revision),
+                                plan.server_hash.as_deref(),
+                                None,
+                                &now,
+                            )?;
+                            update_journal_status_tx(&tx, &journal_id, "quarantined", &now)?;
+                            tx.commit()
+                                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                            conflicts_recorded += 1;
+                        }
+                        Ok(should_remove) => {
+                            if should_remove
+                                && let Ok(canon) = CanonicalPath::parse(&plan.disk_path)
+                                && let Ok(disk_file) = vault.resolve_existing(&canon)
+                            {
+                                let _ = fs::remove_file(disk_file);
+                            }
+                            let tx = conn
+                                .transaction_with_behavior(TransactionBehavior::Immediate)
+                                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                            upsert_local_entity_tx(
+                                &tx,
+                                plan.entity_id,
+                                plan.kind,
+                                &plan.path,
+                                plan.revision,
+                                plan.server_hash.as_deref(),
+                                plan.server_hash.as_deref(),
+                                true,
+                                &now,
+                            )?;
+                            update_journal_status_tx(&tx, &journal_id, "completed", &now)?;
+                            tx.commit()
+                                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                        }
+                    }
+                }
                 RemoteEventOutcome::Write(plan) => {
-                    let pre_disk = read_local_disk_text(vault, &plan.path);
-                    let pre_hash = pre_disk
-                        .as_deref()
-                        .map(|text| sha256_prefixed(text.as_bytes()));
+                    let pre_disk_state = read_local_disk_file(vault, &plan.path);
+                    if let LocalDiskFile::Unreadable { reason, .. } = pre_disk_state {
+                        let tx = conn
+                            .transaction_with_behavior(TransactionBehavior::Immediate)
+                            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                        record_conflict_tx(
+                            &tx,
+                            plan.entity_id,
+                            &plan.path,
+                            &format!("remote write blocked by unreadable local file: {reason}"),
+                            None,
+                            None,
+                            None,
+                            Some(plan.revision),
+                            Some(&plan.server_hash),
+                            Some(&plan.server_content),
+                            &now,
+                        )?;
+                        tx.commit()
+                            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                        conflicts_recorded += 1;
+                        continue;
+                    }
+                    let pre_disk = pre_disk_state.as_utf8().map(str::to_owned);
+                    let pre_hash = pre_disk_state.utf8_hash();
                     let journal_id = Uuid::now_v7().hyphenated().to_string();
 
                     // Phase 1: Durable pending journal commit before disk mutation.
@@ -515,33 +821,138 @@ impl SyncStore {
                             .map_err(|err| SyncStoreError::Database(err.to_string()))?;
                     }
 
-                    // Phase 2: Atomic disk write (and remove stale moved source path if renamed).
-                    if let Some(prev_path) = &plan.previous_path
-                        && let Ok(prev_canon) = CanonicalPath::parse(prev_path)
-                        && let Ok(prev_disk) = vault.resolve_existing(&prev_canon)
-                    {
-                        let _ = fs::remove_file(prev_disk);
+                    // Phase 2a: Re-verify previous path BEFORE publishing moved destination.
+                    if let Some(prev_path) = plan.previous_path.as_deref() {
+                        let prev_diverged = match read_local_disk_file(vault, prev_path) {
+                            LocalDiskFile::Missing => None,
+                            LocalDiskFile::Utf8(prev_text) => {
+                                let source_hash = sha256_prefixed(prev_text.as_bytes());
+                                if plan.previous_expected_hash.as_deref()
+                                    == Some(source_hash.as_str())
+                                {
+                                    None
+                                } else {
+                                    Some((
+                                        format!(
+                                            "remote moved to {} while local file changed",
+                                            plan.path
+                                        ),
+                                        Some(prev_text),
+                                    ))
+                                }
+                            }
+                            LocalDiskFile::Unreadable { reason, .. } => Some((
+                                format!(
+                                    "remote moved to {} while unreadable local file exists: {reason}",
+                                    plan.path
+                                ),
+                                None,
+                            )),
+                        };
+                        if let Some((reason, latest_local)) = prev_diverged {
+                            let tx = conn
+                                .transaction_with_behavior(TransactionBehavior::Immediate)
+                                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                            record_conflict_tx(
+                                &tx,
+                                plan.entity_id,
+                                prev_path,
+                                &reason,
+                                None,
+                                None,
+                                latest_local.as_deref(),
+                                Some(plan.revision),
+                                Some(&plan.server_hash),
+                                Some(&plan.server_content),
+                                &now,
+                            )?;
+                            update_journal_status_tx(&tx, &journal_id, "quarantined", &now)?;
+                            tx.commit()
+                                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+                            conflicts_recorded += 1;
+                            continue;
+                        }
                     }
+
+                    // Phase 2b: Publish the new destination file atomically FIRST.
                     let canonical = MarkdownPath::parse(&plan.path)?.as_canonical().clone();
                     write_local_markdown(vault, &canonical, plan.server_content.as_bytes())?;
 
-                    // Phase 3: Commit entity metadata + complete journal.
+                    // Phase 2c: Only AFTER the new file is durably published, re-verify and remove the old source path.
+                    let mut source_preserved_conflict: Option<(String, String, Option<String>)> =
+                        None;
+                    if let Some(prev_path) = plan.previous_path.as_deref() {
+                        match read_local_disk_file(vault, prev_path) {
+                            LocalDiskFile::Missing => {}
+                            LocalDiskFile::Utf8(prev_text) => {
+                                let source_hash = sha256_prefixed(prev_text.as_bytes());
+                                if plan.previous_expected_hash.as_deref()
+                                    == Some(source_hash.as_str())
+                                {
+                                    if let Ok(prev_canon) = CanonicalPath::parse(prev_path)
+                                        && let Ok(prev_disk) = vault.resolve_existing(&prev_canon)
+                                    {
+                                        let _ = fs::remove_file(prev_disk);
+                                    }
+                                } else {
+                                    source_preserved_conflict = Some((
+                                        prev_path.to_owned(),
+                                        format!(
+                                            "remote moved to {} while original path was concurrently edited",
+                                            plan.path
+                                        ),
+                                        Some(prev_text),
+                                    ));
+                                }
+                            }
+                            LocalDiskFile::Unreadable { reason, .. } => {
+                                source_preserved_conflict = Some((
+                                    prev_path.to_owned(),
+                                    format!(
+                                        "remote moved to {} while original path became unreadable: {reason}",
+                                        plan.path
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+
+                    // Phase 3: Commit entity metadata + complete journal (or record late source conflict).
                     {
                         let tx = conn
                             .transaction_with_behavior(TransactionBehavior::Immediate)
                             .map_err(|err| SyncStoreError::Database(err.to_string()))?;
-                        upsert_local_entity_tx(
-                            &tx,
-                            plan.entity_id,
-                            plan.kind,
-                            &plan.path,
-                            plan.revision,
-                            Some(&plan.server_hash),
-                            Some(&plan.server_hash),
-                            false,
-                            &now,
-                        )?;
-                        update_journal_status_tx(&tx, &journal_id, "completed", &now)?;
+                        if let Some((prev_path, reason, latest_local)) = source_preserved_conflict {
+                            record_conflict_tx(
+                                &tx,
+                                plan.entity_id,
+                                &prev_path,
+                                &reason,
+                                None,
+                                None,
+                                latest_local.as_deref(),
+                                Some(plan.revision),
+                                Some(&plan.server_hash),
+                                Some(&plan.server_content),
+                                &now,
+                            )?;
+                            update_journal_status_tx(&tx, &journal_id, "quarantined", &now)?;
+                            conflicts_recorded += 1;
+                        } else {
+                            upsert_local_entity_tx(
+                                &tx,
+                                plan.entity_id,
+                                plan.kind,
+                                &plan.path,
+                                plan.revision,
+                                Some(&plan.server_hash),
+                                Some(&plan.server_hash),
+                                false,
+                                &now,
+                            )?;
+                            update_journal_status_tx(&tx, &journal_id, "completed", &now)?;
+                        }
                         tx.commit()
                             .map_err(|err| SyncStoreError::Database(err.to_string()))?;
                     }
@@ -744,10 +1155,9 @@ impl SyncStore {
         };
 
         let canonical = MarkdownPath::parse(&record.path)?.as_canonical().clone();
-        let pre_disk = read_local_disk_text(vault, &record.path);
-        let pre_hash = pre_disk
-            .as_deref()
-            .map(|text| sha256_prefixed(text.as_bytes()));
+        let pre_disk_state = read_local_disk_file(vault, &record.path);
+        let pre_disk = pre_disk_state.as_utf8().map(str::to_owned);
+        let pre_hash = pre_disk_state.utf8_hash();
 
         let (target_text, target_hash) = match resolution {
             ConflictResolution::AcceptServer => {

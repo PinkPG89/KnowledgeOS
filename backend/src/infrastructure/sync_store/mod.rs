@@ -265,6 +265,15 @@ impl SyncStore {
         load_meta_tx(&conn)
     }
 
+    /// Readiness 프로브용 `SQLite` 동기화 저장소 접근 가능 여부를 확인합니다.
+    ///
+    /// # Errors
+    ///
+    /// DB 조회에 실패하면 [`SyncStoreError`]를 반환합니다.
+    pub fn health_check(&self) -> Result<(), SyncStoreError> {
+        self.meta().map(|_| ())
+    }
+
     /// 서버 백업 복원 등 변경 로그 세대가 바뀐 상황을 명시적으로 표시해 기존 기기가 재스냅샷을 받도록 유도합니다.
     ///
     /// # Errors

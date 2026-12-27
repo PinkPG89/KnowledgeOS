@@ -71,6 +71,7 @@ struct MemState {
     api_tokens: Vec<MemApiToken>,
     audit_events: Vec<AuditEventRecord>,
     next_seq: i64,
+    unhealthy: bool,
 }
 
 pub struct InMemoryHostedAuthStore {
@@ -99,6 +100,13 @@ impl InMemoryHostedAuthStore {
             dummy_password_hash: hosted::dummy_hosted_password_hash().unwrap_or_else(|| {
                 "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()
             }),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_healthy(&self, healthy: bool) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.unhealthy = !healthy;
         }
     }
 
@@ -952,5 +960,17 @@ impl HostedAuthStore for InMemoryHostedAuthStore {
             .cloned()
             .collect();
         Ok(events)
+    }
+
+    fn health_check(&self) -> Result<(), HostedAuthError> {
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| HostedAuthError::Unavailable)?;
+        if guard.unhealthy {
+            Err(HostedAuthError::Unavailable)
+        } else {
+            Ok(())
+        }
     }
 }

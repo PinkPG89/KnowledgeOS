@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    application::memory_governance::govern_search_snippet,
+    application::memory_governance::{govern_search_hit, mask_inline_credentials},
     domain::{path::MarkdownPath, search::SearchQuery},
     state::AppState,
 };
@@ -102,12 +102,13 @@ async fn create_grounded_draft(
         let mut citations = Vec::new();
         for hit in hits {
             if let Ok(doc) = reader.read(&hit.path) {
-                let (safe_snippet, _) = govern_search_snippet(&doc.content, &hit.snippet);
+                let (safe_title, safe_snippet, _) =
+                    govern_search_hit(Some(&doc.content), &hit.title, &hit.snippet);
                 citations.push(CitationResponse {
                     source_kind: "markdown",
                     path: Some(hit.path.to_string()),
                     object_id: None,
-                    title: hit.title,
+                    title: safe_title,
                     snippet: safe_snippet,
                     hash: doc.hash,
                 });
@@ -125,11 +126,12 @@ async fn create_grounded_draft(
                         .iter()
                         .any(|tag| tag.to_lowercase().contains(&needle));
                 if matched {
+                    let (safe_title, _) = mask_inline_credentials(&obj.title);
                     citations.push(CitationResponse {
                         source_kind: "ink_object",
                         path: None,
                         object_id: Some(obj.object_id.to_string()),
-                        title: obj.title,
+                        title: safe_title,
                         snippet: format!(
                             "Ink Object rev {} ({} bytes)",
                             obj.revision, obj.original_size_bytes

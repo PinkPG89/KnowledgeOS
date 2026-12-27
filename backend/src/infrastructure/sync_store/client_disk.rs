@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
+    fs, io,
     path::Path,
 };
 
@@ -12,14 +12,14 @@ use crate::{
         path::{CanonicalPath, MarkdownPath},
         sync::{EntityId, EntityKind, OperationId, SyncChangeEvent, SyncOperationPayload},
     },
-    infrastructure::vault::VaultRoot,
+    infrastructure::vault::{VaultError, VaultRoot},
 };
 
 use super::{
     LocalOutboxEntry, SyncStoreError,
     client_db::{
         LocalEntityRow, insert_outbox_tx, load_local_entity_tx, load_outbox_for_entity_tx,
-        record_conflict_tx, replace_outbox_entry_tx, upsert_local_entity_tx,
+        record_conflict_tx, replace_outbox_entry_tx,
     },
     sha256_prefixed,
 };
@@ -198,22 +198,62 @@ pub(super) fn enqueue_missing_trash(
     Ok(entry)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum LocalDiskFile {
+    /// 경로에 파일이 존재하지 않음.
+    Missing,
+    /// 유효한 UTF-8 일반 파일로 읽힘.
+    Utf8(String),
+    /// 파일이 존재하지만 UTF-8로 해석할 수 없거나(예: CP949) 읽기·유형 오류가 발생함.
+    Unreadable {
+        reason: String,
+        raw_hash: Option<String>,
+    },
+}
+
+impl LocalDiskFile {
+    pub(super) fn as_utf8(&self) -> Option<&str> {
+        match self {
+            Self::Utf8(text) => Some(text.as_str()),
+            Self::Missing | Self::Unreadable { .. } => None,
+        }
+    }
+
+    pub(super) fn utf8_hash(&self) -> Option<String> {
+        self.as_utf8().map(|text| sha256_prefixed(text.as_bytes()))
+    }
+}
+
 pub(super) struct RemoteWritePlan {
     pub entity_id: EntityId,
     pub kind: EntityKind,
     pub path: String,
     pub previous_path: Option<String>,
+    pub previous_expected_hash: Option<String>,
     pub revision: u64,
     pub server_hash: String,
     pub server_content: String,
+}
+
+pub(super) struct RemoteDeletePlan {
+    pub entity_id: EntityId,
+    pub kind: EntityKind,
+    pub path: String,
+    pub disk_path: String,
+    pub expected_hash: Option<String>,
+    pub backup_content: Option<String>,
+    pub revision: u64,
+    pub server_hash: Option<String>,
 }
 
 pub(super) enum RemoteEventOutcome {
     Conflict,
     NoOp,
     Write(RemoteWritePlan),
+    Delete(RemoteDeletePlan),
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn prepare_single_remote_event<F>(
     tx: &Connection,
     vault: &VaultRoot,
@@ -229,14 +269,79 @@ where
     let has_local_pending = !pending_ops.is_empty();
 
     if event.deleted {
-        if has_local_pending {
-            let local_content = read_local_disk_text(vault, &event.path)
+        let disk_path = local
+            .as_ref()
+            .map_or_else(|| event.path.clone(), |row| row.path.clone());
+        let disk_state = read_local_disk_file(vault, &disk_path);
+        let alt_disk_state = if disk_path == event.path {
+            LocalDiskFile::Missing
+        } else {
+            read_local_disk_file(vault, &event.path)
+        };
+
+        // Never delete unreadable (e.g. CP949) or locally modified files.
+        match (&disk_state, &alt_disk_state) {
+            (LocalDiskFile::Unreadable { reason, .. }, _) => {
+                record_conflict_tx(
+                    tx,
+                    event.entity_id,
+                    &disk_path,
+                    &format!("remote deleted unreadable local file: {reason}"),
+                    local.as_ref().map(|l| l.base_revision),
+                    pending_ops.last().and_then(|o| o.base_content.as_deref()),
+                    None,
+                    Some(event.revision),
+                    event.content_hash.as_deref(),
+                    None,
+                    now,
+                )?;
+                return Ok(RemoteEventOutcome::Conflict);
+            }
+            (_, LocalDiskFile::Unreadable { reason, .. }) => {
+                record_conflict_tx(
+                    tx,
+                    event.entity_id,
+                    &event.path,
+                    &format!("remote deleted unreadable local file: {reason}"),
+                    local.as_ref().map(|l| l.base_revision),
+                    pending_ops.last().and_then(|o| o.base_content.as_deref()),
+                    None,
+                    Some(event.revision),
+                    event.content_hash.as_deref(),
+                    None,
+                    now,
+                )?;
+                return Ok(RemoteEventOutcome::Conflict);
+            }
+            _ => {}
+        }
+
+        let (active_path, active_text) = match (&disk_state, &alt_disk_state) {
+            (LocalDiskFile::Utf8(text), _) => (disk_path.as_str(), Some(text.as_str())),
+            (_, LocalDiskFile::Utf8(text)) => (event.path.as_str(), Some(text.as_str())),
+            _ => (disk_path.as_str(), None),
+        };
+        let disk_hash = active_text.map(|text| sha256_prefixed(text.as_bytes()));
+        let disk_diverged = match (&disk_hash, local.as_ref()) {
+            (Some(hash), Some(loc)) => loc.base_hash.as_deref() != Some(hash.as_str()),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+
+        if has_local_pending || disk_diverged {
+            let local_content = active_text
+                .map(str::to_owned)
                 .or_else(|| pending_ops.last().and_then(|o| o.submitted_content.clone()));
+            let reason = if has_local_pending {
+                "remote deleted while local edits pending"
+            } else {
+                "remote deleted while local file has unsynced edits"
+            };
             record_conflict_tx(
                 tx,
                 event.entity_id,
-                &event.path,
-                "remote deleted while local edits pending",
+                active_path,
+                reason,
                 local.as_ref().map(|l| l.base_revision),
                 pending_ops.last().and_then(|o| o.base_content.as_deref()),
                 local_content.as_deref(),
@@ -247,23 +352,17 @@ where
             )?;
             return Ok(RemoteEventOutcome::Conflict);
         }
-        if let Ok(canon) = CanonicalPath::parse(&event.path)
-            && let Ok(disk_path) = vault.resolve_existing(&canon)
-        {
-            let _ = fs::remove_file(disk_path);
-        }
-        upsert_local_entity_tx(
-            tx,
-            event.entity_id,
-            event.kind,
-            &event.path,
-            event.revision,
-            event.content_hash.as_deref(),
-            event.content_hash.as_deref(),
-            true,
-            now,
-        )?;
-        return Ok(RemoteEventOutcome::NoOp);
+
+        return Ok(RemoteEventOutcome::Delete(RemoteDeletePlan {
+            entity_id: event.entity_id,
+            kind: event.kind,
+            path: event.path.clone(),
+            disk_path: active_path.to_owned(),
+            expected_hash: disk_hash,
+            backup_content: active_text.map(str::to_owned),
+            revision: event.revision,
+            server_hash: event.content_hash.clone(),
+        }));
     }
 
     if event.kind != EntityKind::Markdown {
@@ -279,8 +378,81 @@ where
         )));
     }
 
-    let disk_content = read_local_disk_text(vault, &event.path);
+    let previous_path = local
+        .as_ref()
+        .filter(|prev| !prev.deleted && prev.path != event.path)
+        .map(|prev| prev.path.clone());
+
+    // 1. Inspect the previous path first when the remote entity moved/renamed.
+    if let Some(prev_path) = previous_path.as_deref() {
+        match read_local_disk_file(vault, prev_path) {
+            LocalDiskFile::Unreadable { reason, .. } => {
+                record_conflict_tx(
+                    tx,
+                    event.entity_id,
+                    prev_path,
+                    &format!(
+                        "remote moved to {} while unreadable local file exists: {reason}",
+                        event.path
+                    ),
+                    local.as_ref().map(|l| l.base_revision),
+                    pending_ops.last().and_then(|o| o.base_content.as_deref()),
+                    None,
+                    Some(event.revision),
+                    Some(&server_hash),
+                    Some(&server_content),
+                    now,
+                )?;
+                return Ok(RemoteEventOutcome::Conflict);
+            }
+            LocalDiskFile::Utf8(prev_text) => {
+                let prev_hash = sha256_prefixed(prev_text.as_bytes());
+                let prev_diverged = local
+                    .as_ref()
+                    .is_none_or(|loc| loc.base_hash.as_deref() != Some(prev_hash.as_str()));
+                if has_local_pending || prev_diverged {
+                    record_conflict_tx(
+                        tx,
+                        event.entity_id,
+                        prev_path,
+                        &format!("remote moved to {} while local edits exist", event.path),
+                        local.as_ref().map(|l| l.base_revision),
+                        pending_ops.last().and_then(|o| o.base_content.as_deref()),
+                        Some(&prev_text),
+                        Some(event.revision),
+                        Some(&server_hash),
+                        Some(&server_content),
+                        now,
+                    )?;
+                    return Ok(RemoteEventOutcome::Conflict);
+                }
+            }
+            LocalDiskFile::Missing => {}
+        }
+    }
+
+    // 2. Inspect destination path state (distinguish Missing vs Utf8 vs Unreadable).
+    let dest_disk = read_local_disk_file(vault, &event.path);
+    if let LocalDiskFile::Unreadable { reason, .. } = &dest_disk {
+        record_conflict_tx(
+            tx,
+            event.entity_id,
+            &event.path,
+            &format!("remote event conflicts with unreadable local file: {reason}"),
+            local.as_ref().map(|l| l.base_revision),
+            pending_ops.last().and_then(|o| o.base_content.as_deref()),
+            None,
+            Some(event.revision),
+            Some(&server_hash),
+            Some(&server_content),
+            now,
+        )?;
+        return Ok(RemoteEventOutcome::Conflict);
+    }
+
+    let disk_content = dest_disk.as_utf8().map(str::to_owned);
     let disk_diverged_from_base = match (&disk_content, local.as_ref()) {
+        (Some(disk), _) if previous_path.is_some() => disk != &server_content,
         (Some(disk), Some(loc)) => {
             let disk_hash = sha256_prefixed(disk.as_bytes());
             loc.base_hash.as_deref() != Some(disk_hash.as_str()) && disk != &server_content
@@ -310,16 +482,12 @@ where
         }
     }
 
-    let previous_path = local
-        .as_ref()
-        .filter(|prev| prev.path != event.path)
-        .map(|prev| prev.path.clone());
-
     Ok(RemoteEventOutcome::Write(RemoteWritePlan {
         entity_id: event.entity_id,
         kind: event.kind,
         path: event.path.clone(),
         previous_path,
+        previous_expected_hash: local.and_then(|prev| prev.base_hash),
         revision: event.revision,
         server_hash,
         server_content,
@@ -367,10 +535,55 @@ pub(super) fn write_local_markdown(
     Ok(())
 }
 
-pub(super) fn read_local_disk_text(vault: &VaultRoot, path: &str) -> Option<String> {
-    let canonical = CanonicalPath::parse(path).ok()?;
-    let resolved = vault.resolve_existing(&canonical).ok()?;
-    fs::read_to_string(resolved).ok()
+/// 디스크 경로의 실제 상태를 미존재(`Missing`), UTF-8 텍스트(`Utf8`),
+/// 해석 불가·읽기 실패(`Unreadable`)로 엄격히 분리해 반환합니다.
+pub(super) fn read_local_disk_file(vault: &VaultRoot, path: &str) -> LocalDiskFile {
+    let Ok(canonical) = CanonicalPath::parse(path) else {
+        return LocalDiskFile::Unreadable {
+            reason: "invalid canonical path".to_owned(),
+            raw_hash: None,
+        };
+    };
+    let resolved = match vault.resolve_existing(&canonical) {
+        Ok(resolved) => resolved,
+        Err(VaultError::TargetNotFound(_)) => return LocalDiskFile::Missing,
+        Err(error) => {
+            return LocalDiskFile::Unreadable {
+                reason: error.to_string(),
+                raw_hash: None,
+            };
+        }
+    };
+    match fs::symlink_metadata(&resolved) {
+        Ok(meta) if !meta.is_file() => {
+            return LocalDiskFile::Unreadable {
+                reason: "target path is not a regular file".to_owned(),
+                raw_hash: None,
+            };
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return LocalDiskFile::Missing,
+        Err(err) => {
+            return LocalDiskFile::Unreadable {
+                reason: err.to_string(),
+                raw_hash: None,
+            };
+        }
+    }
+    match fs::read(&resolved) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => LocalDiskFile::Utf8(text),
+            Err(utf8_err) => LocalDiskFile::Unreadable {
+                reason: "local file is not valid UTF-8".to_owned(),
+                raw_hash: Some(sha256_prefixed(utf8_err.as_bytes())),
+            },
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => LocalDiskFile::Missing,
+        Err(err) => LocalDiskFile::Unreadable {
+            reason: err.to_string(),
+            raw_hash: None,
+        },
+    }
 }
 
 pub(super) fn scan_local_markdown(
@@ -378,6 +591,7 @@ pub(super) fn scan_local_markdown(
     segments: &mut Vec<String>,
     max_bytes: u64,
     out: &mut BTreeMap<String, String>,
+    unreadable_paths: &mut HashSet<String>,
 ) -> Result<(), SyncStoreError> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -393,16 +607,20 @@ pub(super) fn scan_local_markdown(
         }
         segments.push(name.clone());
         if meta.is_dir() {
-            scan_local_markdown(&entry.path(), segments, max_bytes, out)?;
-        } else if meta.is_file()
-            && Path::new(&name).extension().is_some_and(|ext| ext == "md")
-            && meta.len() <= max_bytes
-        {
+            scan_local_markdown(&entry.path(), segments, max_bytes, out, unreadable_paths)?;
+        } else if meta.is_file() && Path::new(&name).extension().is_some_and(|ext| ext == "md") {
             let rel = segments.join("/");
-            if MarkdownPath::parse(&rel).is_ok()
-                && let Ok(text) = fs::read_to_string(entry.path())
-            {
-                out.insert(rel, text);
+            if MarkdownPath::parse(&rel).is_ok() {
+                if meta.len() <= max_bytes {
+                    if let Ok(text) = fs::read_to_string(entry.path()) {
+                        out.insert(rel, text);
+                    } else {
+                        // Preserve unreadable / non-UTF-8 files without mistaking them for deleted.
+                        unreadable_paths.insert(rel);
+                    }
+                } else {
+                    unreadable_paths.insert(rel);
+                }
             }
         }
         segments.pop();

@@ -961,3 +961,871 @@ async fn isolated_full_recovery_set_backup_restore_drill_verifies_hashes_permiss
         "reconnected device must receive post-restore incremental change: {events:?}"
     );
 }
+
+/// 회귀 테스트 7 (P0 원본 유실 — `move.py move` & `move.py delete` 정밀 재현):
+/// `scan-outbox` 직후 로컬에서 추가 편집(미스캔 상태)이 발생한 뒤 원격 이동 또는 원격 삭제가 도착하면
+/// `conflicts_recorded == 1`로 충돌을 기록하고 기존 경로의 최신 편집 원본과 DB 충돌 본문을 모두 보존해야 합니다.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn http_local_sync_preserves_unscanned_edit_on_remote_move_and_delete() {
+    for is_delete in [false, true] {
+        let dir = TempDir::new().expect("temp dir");
+        let vault_dir = dir.path().join("vault");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(vault_dir.join("team")).expect("dirs");
+        fs::create_dir_all(&state_dir).expect("state dir");
+
+        let original_rel = "team/a.md";
+        let dest_rel = if is_delete { original_rel } else { "team/b.md" };
+        let original_file = vault_dir.join(original_rel);
+        let dest_file = vault_dir.join(dest_rel);
+
+        let server_body = "server original";
+        let server_hash = sha256_prefixed(server_body.as_bytes());
+        fs::write(&original_file, server_body).expect("write initial synced file");
+
+        let mut config = AppConfig::for_test(&vault_dir);
+        config.state_root.clone_from(&state_dir);
+        config.object_root = state_dir.join("object-store");
+        config.enable_local_sync_api = true;
+        config.web_accounts = web::accounts(&[("global", "editor", "", GLOBAL_TOKEN)]);
+        let app = build_router(config).expect("router");
+        let cookie = web::login(&app, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+
+        let entity_id = EntityId::generate();
+        let sync_vault_id = SyncVaultId::generate();
+        let log_gen = LogGenerationId::generate();
+
+        // 1. Sync initial baseline (rev 1)
+        let (snap_status, snap_body) = local_post(
+            &app,
+            &cookie,
+            "apply-snapshot",
+            &json!({
+                "sync_vault_id": sync_vault_id,
+                "log_generation": log_gen,
+                "snapshot_cursor": 1,
+                "entities": [{
+                    "entity_id": entity_id,
+                    "kind": "markdown",
+                    "path": original_rel,
+                    "revision": 1,
+                    "content_hash": server_hash,
+                    "size_bytes": server_body.len(),
+                    "deleted": false,
+                    "updated_at": "2026-12-25T00:00:00Z"
+                }],
+                "contents": { entity_id.to_string(): server_body }
+            }),
+        )
+        .await;
+        assert_eq!(snap_status, StatusCode::OK);
+        assert_eq!(snap_body["conflicts_recorded"], 0);
+
+        // 2. scan-outbox (0 pending), then edit file AFTER scan-outbox without rescanning
+        let (scan_status, _) = local_post(&app, &cookie, "scan-outbox", &json!({})).await;
+        assert_eq!(scan_status, StatusCode::OK);
+        fs::write(&original_file, "local-latest-marker").expect("edit after scan-outbox");
+
+        // 3. Remote move or remote delete arrives at rev 2
+        let (chg_status, chg_body) = local_post(
+            &app,
+            &cookie,
+            "apply-changes",
+            &json!({
+                "sync_vault_id": sync_vault_id,
+                "log_generation": log_gen,
+                "next_cursor": 2,
+                "events": [{
+                    "seq": 2,
+                    "entity_id": entity_id,
+                    "kind": "markdown",
+                    "path": dest_rel,
+                    "revision": 2,
+                    "content_hash": server_hash,
+                    "size_bytes": server_body.len(),
+                    "deleted": is_delete,
+                    "recorded_at": "2026-12-25T00:01:00Z"
+                }],
+                "contents": { "2": server_body }
+            }),
+        )
+        .await;
+        assert_eq!(chg_status, StatusCode::OK);
+        assert_eq!(
+            chg_body["conflicts_recorded"],
+            1,
+            "remote {} must record conflict when original path was edited after scan-outbox",
+            if is_delete { "delete" } else { "move" }
+        );
+        assert!(
+            original_file.exists(),
+            "original file must still exist on disk after remote {}",
+            if is_delete { "delete" } else { "move" }
+        );
+        assert_eq!(
+            fs::read_to_string(&original_file).expect("read original"),
+            "local-latest-marker"
+        );
+        if !is_delete {
+            assert!(
+                !dest_file.exists(),
+                "destination must not be written on conflicting move"
+            );
+        }
+
+        let status = local_status(&app, &cookie).await;
+        assert_eq!(status["unresolved_conflicts_count"], 1);
+        assert_eq!(
+            status["conflicts"][0]["local_content"],
+            "local-latest-marker"
+        );
+    }
+}
+
+/// 회귀 테스트 8 (P0 원본 유실 — `legacy.py` CP949 비-UTF-8 파일 보호):
+/// 최초 스냅샷과 원격 변경/삭제 적용 시 해석 불가능한 비-UTF-8(CP949) 로컬 파일을 미존재로 오인해
+/// 덮어쓰거나 삭제하지 않고 원본 바이트 그대로 보존하며 충돌을 기록해야 합니다.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn http_local_sync_preserves_non_utf8_cp949_file_on_initial_snapshot_and_remote_events() {
+    // "로컬 원문" encoded in CP949 (invalid UTF-8)
+    const CP949_BYTES: &[u8] = &[0xb7, 0xce, 0xc4, 0xc3, 0x20, 0xbf, 0xf8, 0xb9, 0xae];
+
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(vault_dir.join("team")).expect("dirs");
+    fs::create_dir_all(&state_dir).expect("state dir");
+
+    let note_file = vault_dir.join("team/a.md");
+    fs::write(&note_file, CP949_BYTES).expect("write CP949 bytes");
+
+    let mut config = AppConfig::for_test(&vault_dir);
+    config.state_root.clone_from(&state_dir);
+    config.object_root = state_dir.join("object-store");
+    config.enable_local_sync_api = true;
+    config.web_accounts = web::accounts(&[("global", "editor", "", GLOBAL_TOKEN)]);
+    let app = build_router(config).expect("router");
+    let cookie = web::login(&app, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+
+    let entity_id = EntityId::generate();
+    let sync_vault_id = SyncVaultId::generate();
+    let log_gen = LogGenerationId::generate();
+    let server_body = "server original";
+    let server_hash = sha256_prefixed(server_body.as_bytes());
+
+    let (snap_status, snap_body) = local_post(
+        &app,
+        &cookie,
+        "apply-snapshot",
+        &json!({
+            "sync_vault_id": sync_vault_id,
+            "log_generation": log_gen,
+            "snapshot_cursor": 1,
+            "entities": [{
+                "entity_id": entity_id,
+                "kind": "markdown",
+                "path": "team/a.md",
+                "revision": 1,
+                "content_hash": server_hash,
+                "size_bytes": server_body.len(),
+                "deleted": false,
+                "updated_at": "2026-12-25T00:00:00Z"
+            }],
+            "contents": { entity_id.to_string(): server_body }
+        }),
+    )
+    .await;
+    assert_eq!(snap_status, StatusCode::OK);
+    assert_eq!(
+        snap_body["conflicts_recorded"], 1,
+        "initial snapshot must not silently overwrite unreadable/CP949 local file"
+    );
+    assert_eq!(
+        fs::read(&note_file).expect("read raw bytes"),
+        CP949_BYTES,
+        "CP949 original bytes must be preserved bit-for-bit"
+    );
+
+    let status = local_status(&app, &cookie).await;
+    assert_eq!(status["unresolved_conflicts_count"], 1);
+    assert_eq!(status["conflicts"][0]["server_content"], server_body);
+
+    // Remote delete against the same CP949 file must also preserve raw bytes and record conflict
+    let (del_status, del_body) = local_post(
+        &app,
+        &cookie,
+        "apply-changes",
+        &json!({
+            "sync_vault_id": sync_vault_id,
+            "log_generation": log_gen,
+            "next_cursor": 2,
+            "events": [{
+                "seq": 2,
+                "entity_id": entity_id,
+                "kind": "markdown",
+                "path": "team/a.md",
+                "revision": 2,
+                "content_hash": server_hash,
+                "size_bytes": server_body.len(),
+                "deleted": true,
+                "recorded_at": "2026-12-25T00:01:00Z"
+            }],
+            "contents": {}
+        }),
+    )
+    .await;
+    assert_eq!(del_status, StatusCode::OK);
+    assert_eq!(del_body["conflicts_recorded"], 1);
+    assert_eq!(fs::read(&note_file).expect("read raw bytes"), CP949_BYTES);
+
+    // scan-outbox must NOT treat the unreadable CP949 file as deleted and enqueue a Trash op
+    let (scan_status, scan_body) = local_post(&app, &cookie, "scan-outbox", &json!({})).await;
+    assert_eq!(scan_status, StatusCode::OK);
+    assert_eq!(
+        scan_body["entries"].as_array().expect("entries").len(),
+        0,
+        "unreadable CP949 file must not be treated as deleted by scan-outbox"
+    );
+}
+
+/// 회귀 테스트 9 (정상 원격 이동 시 새 파일 게시 → 구 파일 제거 순서 및 `remote_delete` 저널 복구):
+#[test]
+#[allow(clippy::too_many_lines)]
+fn remote_move_and_delete_journal_recovery_preserves_consistency() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(vault_dir.join("team")).expect("dirs");
+    let vault = VaultRoot::open(&vault_dir).expect("vault");
+
+    let store = SyncStore::open(&state_dir, &state_dir.join("blobs")).expect("sync store");
+    let sync_vault_id = SyncVaultId::generate();
+    let log_gen = LogGenerationId::generate();
+    let entity_id = EntityId::generate();
+
+    let body = "clean synced body";
+    let hash = sha256_prefixed(body.as_bytes());
+    fs::write(vault_dir.join("team/a.md"), body).expect("write a");
+
+    let c0 = store
+        .apply_snapshot_to_local(
+            &vault,
+            sync_vault_id,
+            log_gen,
+            1,
+            &[SyncEntityRecord {
+                entity_id,
+                kind: EntityKind::Markdown,
+                path: "team/a.md".into(),
+                revision: 1,
+                content_hash: Some(hash.clone()),
+                size_bytes: body.len() as u64,
+                deleted: false,
+                trashed_path: None,
+                updated_at: "2026-12-25T00:00:00Z".into(),
+            }],
+            |_| Ok(body.to_owned()),
+        )
+        .expect("snapshot");
+    assert_eq!(c0, 0);
+
+    // Clean remote move: team/a.md -> team/b.md
+    let c1 = store
+        .apply_remote_events_to_local(
+            &vault,
+            sync_vault_id,
+            log_gen,
+            2,
+            &[knowledgeos_backend::domain::sync::SyncChangeEvent {
+                seq: 2,
+                entity_id,
+                kind: EntityKind::Markdown,
+                path: "team/b.md".into(),
+                revision: 2,
+                content_hash: Some(hash.clone()),
+                size_bytes: body.len() as u64,
+                deleted: false,
+                trashed_path: None,
+                operation_id: None,
+                device_id: None,
+                recorded_at: "2026-12-25T00:01:00Z".into(),
+            }],
+            |_| Ok(body.to_owned()),
+        )
+        .expect("remote move");
+    assert_eq!(c1, 0);
+    assert!(!vault_dir.join("team/a.md").exists());
+    assert_eq!(
+        fs::read_to_string(vault_dir.join("team/b.md")).expect("read b"),
+        body
+    );
+
+    // Simulate interrupted remote_delete journals:
+    // (a) already deleted on disk -> recovered_applied
+    // (b) still matches expected_hash -> recovered_rolled_back
+    // (c) modified externally -> quarantined & preserved
+    let e_del_done = EntityId::generate();
+    let e_del_before = EntityId::generate();
+    let e_del_mod = EntityId::generate();
+    fs::write(vault_dir.join("team/del_before.md"), "before-del").expect("write");
+    fs::write(vault_dir.join("team/del_mod.md"), "user-modified").expect("write");
+    {
+        let conn = rusqlite::Connection::open(store.database_path()).expect("sqlite");
+        conn.execute(
+            "INSERT INTO local_journal (journal_id, operation_kind, entity_id, path, expected_hash, target_hash, backup_content, status, updated_at)
+             VALUES ('jd-done', 'remote_delete', ?1, 'team/del_gone.md', ?2, NULL, 'gone-body', 'pending', '2026-12-25T00:00:00Z')",
+            rusqlite::params![e_del_done.to_string(), sha256_prefixed(b"gone-body")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_journal (journal_id, operation_kind, entity_id, path, expected_hash, target_hash, backup_content, status, updated_at)
+             VALUES ('jd-before', 'remote_delete', ?1, 'team/del_before.md', ?2, NULL, 'before-del', 'pending', '2026-12-25T00:00:00Z')",
+            rusqlite::params![e_del_before.to_string(), sha256_prefixed(b"before-del")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_journal (journal_id, operation_kind, entity_id, path, expected_hash, target_hash, backup_content, status, updated_at)
+             VALUES ('jd-mod', 'remote_delete', ?1, 'team/del_mod.md', ?2, NULL, 'orig-del', 'pending', '2026-12-25T00:00:00Z')",
+            rusqlite::params![e_del_mod.to_string(), sha256_prefixed(b"orig-del")],
+        )
+        .unwrap();
+    }
+
+    let report = store
+        .recover_incomplete_local_journals(&vault)
+        .expect("recover");
+    assert_eq!(report.applied, 1);
+    assert_eq!(report.rolled_back, 1);
+    assert_eq!(report.quarantined, 1);
+    assert_eq!(
+        fs::read_to_string(vault_dir.join("team/del_before.md")).expect("keep before"),
+        "before-del"
+    );
+    assert_eq!(
+        fs::read_to_string(vault_dir.join("team/del_mod.md")).expect("keep modified"),
+        "user-modified"
+    );
+}
+
+/// 회귀 테스트 10 (P0 MCP 비가역 투영본 교체 차단 & 민감 문서 메타데이터·AI 초안 일관 보호 — `masked.py`, `meta.py`):
+/// - MCP `fetch`가 마스킹된 본문을 반환한 민감 문서에 대해 MCP `update_note`로 전체 교체를 시도하면 서버가 차단하고 원본을 보존해야 함
+/// - 민감 문서의 `search` `title`, `fetch` `metadata` (`headings`, `links`, `tags`, `title`) 및 `/api/ai/drafts`에도 일관된 보호가 적용되어야 함
+/// - 일반 사람용 REST 원본 편집(`PUT /api/files/{*path}`)은 그대로 동작해야 함
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn mcp_blocks_redacted_projection_overwrite_and_protects_sensitive_metadata_and_ai_drafts() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(vault_dir.join("team")).expect("team dir");
+
+    let mut config = AppConfig::for_test(&vault_dir);
+    config.web_accounts = web::accounts(&[
+        ("one", "editor", "team", TEAM_ONE_TOKEN),
+        ("two", "editor", "team", TEAM_TWO_TOKEN),
+    ]);
+    let app = build_router(config).expect("router");
+
+    let cred_path = "team/roundtrip.md";
+    let cred_original = "---\nsensitivity: credential\nreview_status: approved\ntags:\n  - vault-secret-tag\n---\n# Sample Heading\n[[secret-target|Secret Label]]\nsynthetic-record-4821\n";
+    let created = mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "create_note",
+        json!({ "path": cred_path, "content": cred_original }),
+    )
+    .await;
+    assert_eq!(created["path"], cred_path);
+
+    let inline_secret = "kos_pat_0123456789abcdef0123456789abcdef";
+    let inline_path = "team/inline-secret.md";
+    let inline_original = format!(
+        "# Key {inline_secret}\n## Sub {inline_secret}\n[[target-{inline_secret}|Label {inline_secret}]]\ninlineprobe {inline_secret}\n"
+    );
+    mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "create_note",
+        json!({ "path": inline_path, "content": inline_original }),
+    )
+    .await;
+
+    // 1. MCP fetch on sensitivity: credential masks content AND metadata (headings, links, tags, title)
+    let fetched = mcp_call(
+        &app,
+        "two",
+        TEAM_TWO_TOKEN,
+        "fetch",
+        json!({ "path": cred_path, "include_metadata": true }),
+    )
+    .await;
+    assert_eq!(fetched["content_trust"]["redacted"], true);
+    assert_eq!(fetched["content_trust"]["sensitivity"], "credential");
+    assert!(
+        !fetched["content"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic-record-4821")
+    );
+    let meta_json = fetched["metadata"].to_string();
+    assert!(
+        !meta_json.contains("Sample Heading"),
+        "sensitive heading must not leak in MCP fetch metadata: {meta_json}"
+    );
+    assert!(
+        !meta_json.contains("secret-target") && !meta_json.contains("Secret Label"),
+        "sensitive links must not leak in MCP fetch metadata: {meta_json}"
+    );
+    assert!(
+        !meta_json.contains("vault-secret-tag"),
+        "sensitive tags must not leak in MCP fetch metadata: {meta_json}"
+    );
+
+    // 2. MCP search masks BOTH title and snippet for sensitivity: credential
+    let search_cred = mcp_call(
+        &app,
+        "two",
+        TEAM_TWO_TOKEN,
+        "search",
+        json!({ "query": "synthetic" }),
+    )
+    .await;
+    let cred_hits = search_cred["results"].as_array().expect("results");
+    assert_eq!(cred_hits.len(), 1);
+    assert!(
+        !cred_hits[0]["title"]
+            .as_str()
+            .unwrap()
+            .contains("Sample Heading"),
+        "sensitive document title must not leak in MCP search: {:?}",
+        cred_hits[0]
+    );
+    assert_eq!(cred_hits[0]["snippet"], "[REDACTED:credential]");
+
+    // 3. MCP update_note with redacted fetch projection MUST be blocked by server; disk retains original
+    let update_attempt = mcp_call(
+        &app,
+        "two",
+        TEAM_TWO_TOKEN,
+        "update_note",
+        json!({
+            "path": cred_path,
+            "content": format!("{}\nextra note", fetched["content"].as_str().unwrap()),
+            "base_hash": fetched["hash"].as_str().unwrap(),
+        }),
+    )
+    .await;
+    assert!(
+        update_attempt.get("error").is_some(),
+        "MCP update_note must reject replacing a redacted document: {update_attempt}"
+    );
+    let on_disk = fs::read_to_string(vault_dir.join(cred_path)).expect("read cred file");
+    assert!(
+        on_disk.contains("synthetic-record-4821"),
+        "original sensitive content must remain intact on disk"
+    );
+    assert!(
+        !on_disk.contains("[REDACTED:credential]"),
+        "redaction placeholder must never be persisted to disk"
+    );
+
+    // 4. Inline-token note: metadata & search title must mask token, and MCP update_note must block overwrite
+    let fetched_inline = mcp_call(
+        &app,
+        "two",
+        TEAM_TWO_TOKEN,
+        "fetch",
+        json!({ "path": inline_path, "include_metadata": true }),
+    )
+    .await;
+    assert!(!fetched_inline.to_string().contains(inline_secret));
+    let search_inline = mcp_call(
+        &app,
+        "two",
+        TEAM_TWO_TOKEN,
+        "search",
+        json!({ "query": "inlineprobe" }),
+    )
+    .await;
+    assert!(!search_inline.to_string().contains(inline_secret));
+    let inline_update = mcp_call(
+        &app,
+        "two",
+        TEAM_TWO_TOKEN,
+        "update_note",
+        json!({
+            "path": inline_path,
+            "content": format!("{}\nappended", fetched_inline["content"].as_str().unwrap()),
+            "base_hash": fetched_inline["hash"].as_str().unwrap(),
+        }),
+    )
+    .await;
+    assert!(
+        inline_update.get("error").is_some(),
+        "MCP update_note must reject replacing inline-redacted note: {inline_update}"
+    );
+    assert!(
+        fs::read_to_string(vault_dir.join(inline_path))
+            .expect("inline disk")
+            .contains(inline_secret)
+    );
+
+    // 5. AI grounded draft (/api/ai/drafts) must protect sensitive title & snippet consistently
+    let cookie = web::login(&app, web::ORIGIN, "two", TEAM_TWO_TOKEN).await;
+    let draft_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/ai/drafts")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(json!({ "query": "synthetic" }).to_string()))
+                .expect("draft req"),
+        )
+        .await
+        .expect("draft resp");
+    assert_eq!(draft_resp.status(), StatusCode::OK);
+    let draft_json = read_json(draft_resp).await;
+    let draft_text = draft_json.to_string();
+    assert!(
+        !draft_text.contains("Sample Heading") && !draft_text.contains("synthetic-record-4821"),
+        "AI draft must not leak sensitive title or content: {draft_text}"
+    );
+
+    let draft_inline_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/api/ai/drafts")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(json!({ "query": "inlineprobe" }).to_string()))
+                .expect("draft inline req"),
+        )
+        .await
+        .expect("draft inline resp");
+    assert_eq!(draft_inline_resp.status(), StatusCode::OK);
+    let draft_inline_json = read_json(draft_inline_resp).await;
+    assert!(
+        !draft_inline_json.to_string().contains(inline_secret),
+        "AI draft must not leak inline token in title or snippet: {draft_inline_json}"
+    );
+
+    // 6. Normal human REST original edit (PUT /api/files/{*path}) MUST remain fully functional
+    let rest_read = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/files/{cred_path}"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("rest read"),
+        )
+        .await
+        .expect("rest read resp");
+    assert_eq!(rest_read.status(), StatusCode::OK);
+    let rest_doc = read_json(rest_read).await;
+    assert!(
+        rest_doc["content"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic-record-4821"),
+        "REST read preserves human access to original content"
+    );
+
+    let rest_updated_body = format!("{cred_original}\nhuman rest edit\n");
+    let rest_put = app
+        .clone()
+        .oneshot(
+            Request::put(format!("/api/files/{cred_path}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, web::ORIGIN)
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(
+                    json!({
+                        "content": rest_updated_body,
+                        "base_hash": rest_doc["hash"].as_str().unwrap(),
+                    })
+                    .to_string(),
+                ))
+                .expect("rest put"),
+        )
+        .await
+        .expect("rest put resp");
+    assert_eq!(
+        rest_put.status(),
+        StatusCode::OK,
+        "Human REST update of sensitive document must continue to work"
+    );
+    assert!(
+        fs::read_to_string(vault_dir.join(cred_path))
+            .expect("read after rest put")
+            .contains("human rest edit")
+    );
+}
+
+/// 회귀 테스트 11 (P0 다중 페이지 스냅샷 커서 지연 확정 및 중단·재시작 복구):
+/// `commit_cursor: false`로 첫 페이지만 적용한 상태에서 재시작하면 커서가 아직 `None`으로 유지되고,
+/// 재시작 후 첫 페이지를 멱등 재적용하고 마지막 페이지에서 `commit_cursor: true`를 호출할 때만 최종 커서가 확정됩니다.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn http_local_sync_apply_snapshot_defers_cursor_until_final_page_and_resumes_after_restart() {
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    let state_dir = dir.path().join("state");
+    fs::create_dir_all(vault_dir.join("team")).expect("dirs");
+    fs::create_dir_all(&state_dir).expect("state dir");
+
+    let build_app = || {
+        let mut config = AppConfig::for_test(&vault_dir);
+        config.state_root.clone_from(&state_dir);
+        config.object_root = state_dir.join("object-store");
+        config.enable_local_sync_api = true;
+        config.web_accounts = web::accounts(&[("global", "editor", "", GLOBAL_TOKEN)]);
+        build_router(config).expect("router")
+    };
+
+    let sync_vault_id = SyncVaultId::generate();
+    let log_gen = LogGenerationId::generate();
+    let e1 = EntityId::generate();
+    let e2 = EntityId::generate();
+    let body1 = "page 1 note";
+    let body2 = "page 2 note";
+    let hash1 = sha256_prefixed(body1.as_bytes());
+    let hash2 = sha256_prefixed(body2.as_bytes());
+
+    // Phase 1: Apply page 1 with commit_cursor=false, then simulate crash/restart before page 2
+    {
+        let app = build_app();
+        let cookie = web::login(&app, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+        let (status, resp) = local_post(
+            &app,
+            &cookie,
+            "apply-snapshot",
+            &json!({
+                "sync_vault_id": sync_vault_id,
+                "log_generation": log_gen,
+                "snapshot_cursor": 10,
+                "commit_cursor": false,
+                "entities": [{
+                    "entity_id": e1,
+                    "kind": "markdown",
+                    "path": "team/p1.md",
+                    "revision": 1,
+                    "content_hash": hash1,
+                    "size_bytes": body1.len(),
+                    "deleted": false,
+                    "updated_at": "2026-12-27T00:00:00Z"
+                }],
+                "contents": { e1.to_string(): body1 }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(resp["conflicts_recorded"], 0);
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("team/p1.md")).unwrap(),
+            body1
+        );
+
+        let st = local_status(&app, &cookie).await;
+        assert!(
+            st["cursor"].is_null(),
+            "cursor must remain uncommitted until final snapshot page"
+        );
+    }
+
+    // Phase 2: Restart -> cursor is still None -> re-apply page 1 idempotently + apply final page 2
+    {
+        let restarted = build_app();
+        let cookie = web::login(&restarted, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+        assert!(local_status(&restarted, &cookie).await["cursor"].is_null());
+
+        let (s1, r1) = local_post(
+            &restarted,
+            &cookie,
+            "apply-snapshot",
+            &json!({
+                "sync_vault_id": sync_vault_id,
+                "log_generation": log_gen,
+                "snapshot_cursor": 10,
+                "commit_cursor": false,
+                "entities": [{
+                    "entity_id": e1,
+                    "kind": "markdown",
+                    "path": "team/p1.md",
+                    "revision": 1,
+                    "content_hash": hash1,
+                    "size_bytes": body1.len(),
+                    "deleted": false,
+                    "updated_at": "2026-12-27T00:00:00Z"
+                }],
+                "contents": { e1.to_string(): body1 }
+            }),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::OK);
+        assert_eq!(r1["conflicts_recorded"], 0);
+        assert!(local_status(&restarted, &cookie).await["cursor"].is_null());
+
+        let (s2, r2) = local_post(
+            &restarted,
+            &cookie,
+            "apply-snapshot",
+            &json!({
+                "sync_vault_id": sync_vault_id,
+                "log_generation": log_gen,
+                "snapshot_cursor": 10,
+                "commit_cursor": true,
+                "entities": [{
+                    "entity_id": e2,
+                    "kind": "markdown",
+                    "path": "team/p2.md",
+                    "revision": 1,
+                    "content_hash": hash2,
+                    "size_bytes": body2.len(),
+                    "deleted": false,
+                    "updated_at": "2026-12-27T00:00:00Z"
+                }],
+                "contents": { e2.to_string(): body2 }
+            }),
+        )
+        .await;
+        assert_eq!(s2, StatusCode::OK);
+        assert_eq!(r2["conflicts_recorded"], 0);
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("team/p2.md")).unwrap(),
+            body2
+        );
+
+        let final_st = local_status(&restarted, &cookie).await;
+        assert_eq!(final_st["cursor"]["last_seq"], 10);
+        assert_eq!(final_st["unresolved_conflicts_count"], 0);
+    }
+}
+
+/// 회귀 테스트 12 (P1 색인 정합성 — `mtime.py` 정밀 재현 및 정책 판단 실패 fail-closed):
+/// - 파일 크기와 `mtime`을 모두 동일하게 유지한 외부 덮어쓰기에서도 오래된 발췌가 남지 않고 새 내용으로 갱신되어야 함
+/// - 파일이 읽기 불가(비-UTF-8 / 크기 초과)로 바뀌거나 정책 판단 원본 읽기에 실패하면 이전 민감 발췌가 노출되지 않아야 함
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn search_reconciles_mtime_preserving_edit_and_blocks_stale_sensitive_snippet_on_policy_failure()
+ {
+    use std::time::{Duration, SystemTime};
+
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(vault_dir.join("team")).expect("team dir");
+
+    let fixed_mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let set_fixed_mtime = |path: &std::path::Path| {
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open for set_times");
+        f.set_times(fs::FileTimes::new().set_modified(fixed_mtime))
+            .expect("set fixed mtime");
+    };
+
+    // 1. mtime + exact byte-length preserving edit ("# Other\n\nkiwiprobe" -> "# Other\n\nnewmarker", both 18 bytes)
+    let target_path = vault_dir.join("team/a.md");
+    fs::write(&target_path, "# Other\n\nkiwiprobe").expect("write initial");
+    set_fixed_mtime(&target_path);
+
+    // 2. Sensitive document that will later become unreadable (CP949) or exceed max_markdown_bytes
+    let sensitive_path = vault_dir.join("team/sensitive.md");
+    fs::write(&sensitive_path, "# Secret\nstalesecretmarker\n").expect("write sensitive");
+    set_fixed_mtime(&sensitive_path);
+
+    let mut config = AppConfig::for_test(&vault_dir);
+    config.max_markdown_bytes = 2048;
+    config.web_accounts = web::accounts(&[("one", "editor", "team", TEAM_ONE_TOKEN)]);
+    let app = build_router(config).expect("router");
+
+    // Baseline search
+    let base_hits = mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "search",
+        json!({ "query": "kiwiprobe" }),
+    )
+    .await;
+    assert_eq!(base_hits["results"].as_array().unwrap().len(), 1);
+
+    // Overwrite with same byte length AND restore exact old mtime
+    fs::write(&target_path, "# Other\n\nnewmarker").expect("overwrite same size");
+    set_fixed_mtime(&target_path);
+
+    let stale_hits = mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "search",
+        json!({ "query": "kiwiprobe" }),
+    )
+    .await;
+    assert_eq!(
+        stale_hits["results"].as_array().unwrap().len(),
+        0,
+        "stale excerpt must not remain after mtime-preserving edit: {stale_hits}"
+    );
+
+    let fresh_hits = mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "search",
+        json!({ "query": "newmarker" }),
+    )
+    .await;
+    assert_eq!(fresh_hits["results"].as_array().unwrap().len(), 1);
+    assert!(
+        fresh_hits["results"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("newmarker")
+    );
+
+    // 3. Turn indexed note into unreadable non-UTF-8 (same mtime) -> must be purged from index, no stale leak
+    let sens_base = mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "search",
+        json!({ "query": "stalesecretmarker" }),
+    )
+    .await;
+    assert_eq!(sens_base["results"].as_array().unwrap().len(), 1);
+
+    fs::write(&sensitive_path, [0xff_u8, 0xfe, 0xb7, 0xce]).expect("write invalid utf8");
+    set_fixed_mtime(&sensitive_path);
+
+    let sens_after = mcp_call(
+        &app,
+        "one",
+        TEAM_ONE_TOKEN,
+        "search",
+        json!({ "query": "stalesecretmarker" }),
+    )
+    .await;
+    assert_eq!(
+        sens_after["results"].as_array().unwrap().len(),
+        0,
+        "unreadable note must be removed from search index so stale excerpt cannot leak: {sens_after}"
+    );
+
+    // 4. Direct policy-failure fail-closed check (even if stale index fallback occurs)
+    let (safe_title, safe_snippet, trust) =
+        knowledgeos_backend::application::memory_governance::govern_search_hit(
+            None,
+            "Sensitive Heading",
+            "leaked old snippet",
+        );
+    assert_eq!(safe_title, "[REDACTED:credential]");
+    assert_eq!(safe_snippet, "[REDACTED:credential]");
+    assert!(trust.redacted);
+    assert_eq!(trust.sensitivity, "credential");
+}

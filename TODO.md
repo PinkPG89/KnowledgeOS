@@ -138,7 +138,7 @@
 ### P0 · 데이터 보존과 동기화
 
 - [ ] **Obsidian 재이전 시 대상 편집 보존 · 재현.** `scripts/migrate-obsidian-vault.sh:50–75,145–161`에서 합성 한글 노트를 이전하고 대상만 수정했다. `--dry-run`은 빈 임시 폴더를 비교해 신규로 표시했고 `--execute` 재실행은 수정본을 원본으로 덮었다. `--verify`도 통과했다. 실제 대상과 사전 비교하고 기존 변경은 기본 중단 또는 별도 보존한다. 활성 노트·휴지통 각각 재실행 전후 두 버전의 hash를 대조한다. 전환 가이드의 재실행 안내도 고친다.
-- [ ] **최초 연결·재스냅샷 누락 · 코드 확인.** 서버 기본 100건(`backend/src/api/sync.rs:32,222`)에 이어지는 `next_after_entity_id`를 Desktop `sync.rs:257`, PWA `syncClient.ts:235`, Galaxy `PortableVaultSyncEngine.kt:172` 모두 소비하지 않고 첫 페이지에서 전체 커서를 기록한다. 모든 페이지 적용 후 커서를 확정하고 도중 변경분도 이어받는다. 101·250개 자료, 중간 실패·재시작, 마지막 페이지에만 있는 선택 노트로 검증한다. 서버는 삭제 항목을 제외하므로 재스냅샷 때 사라진 캐시와 미전송 편집을 구분해 정리·격리한다.
+- [ ] **최초 연결·재스냅샷 누락 · Desktop 완료, PWA·Galaxy 잔여.** 서버 기본 100건(`backend/src/api/sync.rs:32,222`)에 이어지는 `next_after_entity_id`를 Desktop(`apps/desktop/src/sync.rs`, `backend/src/api/sync_local.rs` `commit_cursor` 지연 확정, 16MiB 안전 청크 분할, 첫 페이지 `snapshot_cursor` 고정 후 `/changes` 추격, `has_more` 루프)은 수정·검증 완료(10절). PWA `syncClient.ts:235`, Galaxy `PortableVaultSyncEngine.kt:172`의 다중 페이지 소비와 재스냅샷 삭제 캐시 정리·격리가 남아 있다.
 - [ ] **다른 기기 변경 건너뛰기 · PWA 모의 재현, Galaxy 코드 확인.** `syncClient.ts:169–195,446–449`와 `PortableVaultSyncEngine.kt:101–137`에서 수신한 마지막 번호가 1이어도 전송 영수증이 3이면 커서가 3이 된다. 사이에 다른 기기가 기록한 2번을 다음 조회에서 놓칠 수 있다. 수신 적용이 끝난 번호만 저장하고 `has_more`를 처리한다. 두 기기 교차 저장·100건 초과 증분에서 누락 없이 수렴하는지 확인한다.
 - [ ] **PWA 본문·전송 대기열 원자성 · 메모리 저장소 재현.** `frontend/src/services/syncClient.ts:63–87,435–444`에서 기존 대기 본문 b, 용량 한도 5바이트로 cccc 저장 시 오류 뒤 본문은 cccc, 대기열은 비었다. 전송 중 후속 편집 시 이전 응답이 새 본문의 `localDirty`를 false로 바꾸고 대기열에는 옛 revision이 남았다. 본문·대기열을 단일 IndexedDB 트랜잭션으로 저장하고 응답은 작업 ID별로 반영한다. 실제 브라우저에서 용량 초과·탭 종료·후속 편집 후 재시작과 재전송을 검증한다.
 - [ ] **Galaxy Ink 충돌 처리 · 코드 확인.** `LocalVaultRepository.kt:298–329,403–456`에서 다른 revision의 원격 Ink가 미전송 편집 파일을 교체할 수 있고 충돌 해결 양쪽 분기가 Markdown으로 기록한다. `PortableVaultSyncEngine.kt:150`은 Ink JSON도 충돌 본문으로 전달한다. 양쪽 Ink 사본을 보존하고 유형별로 해결한다. 두 기기에서 같은 필기를 수정한 뒤 각 선택·재시작·재전송에서 Ink 유형, 획과 manifest hash를 검증한다.
@@ -185,3 +185,27 @@
 - [ ] **[백엔드 · 클라이언트 공통] 일반 REST 첨부파일 직접 업로드 엔드포인트 및 로컬 파일 가져오기 UI.** 동기화 API(`POST /api/sync/v1/blobs`)와 별개로 데스크톱·웹 편집기에서 외부 이미지·PDF를 드래그 앤 드롭하거나 파일 선택기(`rfd` / `<input type="file">`)로 `_attachments/`에 바로 업로드(`POST /api/attachments`)하고 `![[파일명]]`을 자동 삽입하는 흐름을 추가한다.
 - [ ] **[데스크톱 · 호스팅 운영] 데스크톱 로그인 화면의 호스팅 초대 수락·회원가입 및 Scoped MCP 토큰(`kos_pat_...`) 발급 UI.** 현재 웹(`WebWorkspace.tsx`, `AdminPanel.tsx`)에만 구현된 초대 가입과 개인 MCP 토큰 관리 기능을 데스크톱 `서버 연결` 모드에도 선택적으로 제공한다.
 - [ ] **[비주얼 그래프 & Obsidian 고급 포맷] 노트 연결 그래프 뷰 및 Mermaid / 수식(KaTeX) / `.canvas` · `.base` 읽기 전용 뷰어.** [Obsidian 전환 가이드](docs/guides/obsidian-migration.md#obsidian-대체-완료-기준)의 전환 검토 항목에 맞춰 메타데이터 링크 기반 로컬 그래프 뷰와 코드 블록 `mermaid` 다이어그램 렌더링을 단계적으로 추가한다.
+
+## 10. 백엔드 운영 차단 결함 수정과 보안·코드 정리 (2026-12-27)
+
+기준 커밋 `69173b5` (`msg_8a87937e84dc` 이관 작업). 실측 결함별 실패 회귀 테스트를 먼저 작성해 재현한 뒤 수정·검증했다.
+
+### 10.1 구현 · 검증 완료
+
+- [x] **P0 · 동기화 원본 유실(원격 이동·삭제 및 CP949 비-UTF-8 원본 보존).** `backend/src/infrastructure/sync_store/{client_disk.rs,client_db.rs,client.rs}`에서 ① `LocalDiskFile`(`Missing`/`Utf8`/`Unreadable`) 도입으로 읽기 실패·비-UTF-8(CP949) 파일과 미존재를 분리해 최초 스냅샷·원격 이벤트·`scan-outbox`가 원본 바이트를 덮어쓰거나 삭제(`Trash`)하지 않고 충돌로 격리하도록 수정, ② 원격 이동·삭제 시 기존 경로 최종 상태를 재검사해 `scan-outbox` 직후 추가 편집 원본과 DB 충돌 본문을 보존, ③ 정상 원격 이동을 **새 파일 atomic 게시 → 기존 경로 해시 재검증 후 제거** 순서로 바로잡고 `remote_delete` 2PC journal 복구 3분기(적용/롤백/격리)를 구현·검증했다(`p0_sync_and_memory_regression`, `move.py move/delete`, `legacy.py`, `resolved.py`).
+- [x] **P0 · MCP 비가역 마스킹 교체 차단 및 민감 문서 메타데이터·AI 초안 일관 보호.** `backend/src/application/memory_governance.rs`, `backend/src/mcp/tools.rs`, `backend/src/api/ai_drafts.rs`에서 ① `tool_update_note`가 민감(마스킹 대상) 문서 전체 교체(`redacted_document_write_blocked`) 및 `[REDACTED:credential]` 마커 영속화(`redacted_content_rejected`)를 서버에서 차단(일반 사람용 REST `PUT /api/files/{*path}` 원본 편집은 보존), ② 민감 문서의 `search` `title`, `fetch` `metadata`(`title`·`tags`·`headings`·`links`·`backlinks`, 하이픈 뒤 토큰 앵커 포함) 및 `/api/ai/drafts` 인용 제목·초안에 일관된 보호를 적용·검증했다(`p0_sync_and_memory_regression`, `mcp_contract`, `masked.py`, `meta.py`).
+- [x] **P0 · Desktop 다중 페이지 스냅샷·커서 지연 확정·32MiB 청크 분할·증분 `has_more` 추격.** `backend/src/api/sync_local.rs`(`ApplySnapshotBody.commit_cursor`, 기본 `true`로 기존 API 하위 호환), `backend/src/infrastructure/sync_store/client.rs`(`apply_snapshot_page_to_local`), `apps/desktop/src/sync.rs`에서 `next_after_entity_id` 전체 페이지 소비, 첫 페이지 `snapshot_cursor` 고정 후 마지막 청크에서만 커서 확정(중단·재시작 시 미확정 커서에서 멱등 재개), 16MiB 안전 청크 분할(32MiB 한도 준수), `changes` `has_more` 루프 및 스냅샷 직후 `/changes` 추격으로 다른 기기 변경 보존을 구현·검증했다(`p0_sync_and_memory_regression`, `apps/desktop` 106건+ 다중 페이지/증분/청크 통합 테스트, `pages.py`).
+- [x] **P1 · `mtime` 유지 편집 색인 정합성 및 정책 실패 fail-closed.** `backend/src/infrastructure/index_sync.rs`의 `reconcile_scope_if_drifted`가 파일 크기·`mtime` 유지 덮어쓰기도 콘텐츠 해시 대조로 즉시 갱신하고 읽기 불가 전환 파일은 색인에서 제거하도록 수정했다. `govern_search_hit(None, ...)` fail-closed로 정책 판단 실패 시 이전 민감 발췌·제목 노출을 차단했다(`p0_sync_and_memory_regression`, `mtime.py`).
+- [x] **P1 · 공개 `/api/health` 내부 경로 제거 및 `/api/ready` 의존성 readiness 분리.** `backend/src/api/health.rs`에서 `/api/health`의 `knowledge_root`를 제거하고, `/api/ready`에서 필수 의존성(`vault`, 활성 `hosted_auth` → 실패 시 `503 not_ready`)과 선택 의존성(`search_index`, `sync_store`, `object_storage` → 저하 시 `200 degraded`)을 분리했다. `deploy/k3s/backend.yaml`, `docker/backend.Dockerfile`, `docker/smoke.sh`, `docs/specs/api.md`, `backend/tests/health_contract.rs`를 로컬에서 갱신·검증했다.
+- [x] **슬롭 정리 및 OSV 3건 구분.** `api/health.rs`, `api/mod.rs`, `api/files.rs`, `error.rs`, `domain/document.rs`, `tests/health_contract.rs`의 문법 해설형 주석을 정리하고 `is_valid_sha256_hash` 3곳 중복(`api/files.rs`, `mcp/tools.rs`, `domain/sync.rs`)을 `domain::document::is_valid_sha256_hash`로 단일화했다. OSV 3건(`RUSTSEC-2026-0370` `zvariant 4.2.0`, `RUSTSEC-2026-0371` `zbus_names 3.0.0`, `RUSTSEC-2026-0372` `zvariant_derive 4.2.0`)은 `cargo tree --manifest-path backend/Cargo.toml --target all -i zvariant` 기준 기본 Linux·전체 타깃 백엔드 빌드 트리에 포함되지 않는 lockfile 잔재 및 유지보수 중단 공지로 구분 확인했다(`apps/desktop`은 `zvariant 5.15.1`·`zbus_names 4.3.5` 사용).
+
+### 10.2 검증 결과 및 남은 항목
+
+- **검증 환경·결과 (Linux x86_64, 임시 `postgres:18.7-alpine` 포함)**:
+  - `cargo fmt --check` 및 `cargo clippy --locked --all-targets -- -D warnings` (backend·desktop 모두 0 경고 통과)
+  - 백엔드 전체 테스트 25개 스위트 **348건 통과** (`KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL` 임시 PostgreSQL 18.7 실연동 `postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured` 포함)
+  - 데스크톱 전체 테스트 `--include-ignored` **30건 통과** (실제 Axum 자식 프로세스·다중 페이지 106건+ 스냅샷·105건+ 증분·청크 분할·재시작·충돌 해결 포함)
+  - 실바이너리 합성 HTTP 스크립트 8종(`move.py move/delete`, `legacy.py`, `masked.py`, `meta.py`, `mtime.py`, `resolved.py`, `pages.py`) 및 `deploy/k3s/backend.yaml` YAML 파싱 검증 통과
+- **남은 항목 (별도 승인·후속 작업 범위)**:
+  - PWA(`frontend/src/services/syncClient.ts`) 및 Galaxy(`PortableVaultSyncEngine.kt`)의 다중 페이지 스냅샷/증분 커서·원자성·Ink 충돌 처리(8절 미체크 항목)
+  - 실제 운영 배포 서버(`/api/web/auth-config` 404 상태의 구 배포) 갱신, 실제 k3s 매니페스트 적용, 실제 Vault·인증/네트워크 설정 변경(별도 승인 필요)

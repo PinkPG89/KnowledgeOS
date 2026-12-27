@@ -63,9 +63,9 @@ API는 원본 파일과 Object 저장소에 인증·권한 및 도메인 조건�
 
 ## Endpoints
 
-### Health
+### Health & Readiness
 
-상태: Implemented — backend는 제공 전에 단일 활성 Vault의 존재·directory 여부·접근 가능성을 검증한다.
+상태: Implemented — 공개 liveness(`/api/health`)와 의존성 readiness(`/api/ready`)를 분리하며, 두 엔드포인트 모두 서버 내부 파일시스템 경로(`knowledge_root` 등)를 노출하지 않는다.
 
 ```http
 GET /api/health
@@ -74,10 +74,31 @@ GET /api/health
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
-  "knowledge_root": "knowledge"
+  "version": "0.1.0"
 }
 ```
+
+```http
+GET /api/ready
+```
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "checks": {
+    "vault": "ok",
+    "hosted_auth": "disabled",
+    "search_index": "ok",
+    "sync_store": "ok",
+    "object_storage": "ok"
+  }
+}
+```
+
+- 필수 의존성(`vault`, 호스팅 모드가 활성화된 경우 `hosted_auth`) 실패 시 `503 Service Unavailable`과 `status: "not_ready"`를 반환한다.
+- 선택 의존성(`search_index`, `sync_store`, `object_storage`)이 초기화되지 않았거나 일시 장애 상태이면 핵심 Markdown CRUD를 유지한 채 `200 OK`와 `status: "degraded"`를 반환한다.
+- k3s `livenessProbe`는 `/api/health`, `startupProbe`·`readinessProbe`와 Docker `HEALTHCHECK`는 `/api/ready`를 사용한다.
 
 ### Tree
 

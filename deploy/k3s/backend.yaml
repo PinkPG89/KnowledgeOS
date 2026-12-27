@@ -114,13 +114,13 @@ spec:
               drop: ["ALL"]
           startupProbe:
             httpGet:
-              path: /api/health
+              path: /api/ready
               port: http
             periodSeconds: 3
             failureThreshold: 30
           readinessProbe:
             httpGet:
-              path: /api/health
+              path: /api/ready
               port: http
             periodSeconds: 10
             failureThreshold: 3

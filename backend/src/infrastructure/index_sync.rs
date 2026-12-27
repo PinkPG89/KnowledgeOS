@@ -3,11 +3,9 @@ use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
 };
 
 use thiserror::Error;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::domain::{
     document::MarkdownDocument,
@@ -131,8 +129,8 @@ impl SearchIndexSynchronizer {
         })
     }
 
-    /// 지정 범위(또는 전체 Vault)의 디스크 메타데이터(`mtime` + racy-clean 2초 창)를 빠르게 대조해
-    /// 외부에서 직접 생성·수정·삭제된 파일만 증분 반영합니다.
+    /// 지정 범위(또는 전체 Vault)의 디스크 파일 콘텐츠 해시를 색인과 대조해
+    /// 외부에서 직접 생성·수정(`mtime` 유지 편집 포함)·삭제·읽기 불가 전환된 파일을 증분 반영합니다.
     ///
     /// # Errors
     ///
@@ -166,7 +164,6 @@ impl SearchIndexSynchronizer {
             None => (self.vault.canonical_path().to_path_buf(), Vec::new()),
         };
 
-        let now = SystemTime::now();
         let mut seen = HashSet::new();
         let mut report = IndexReconciliation::default();
         scan_scope_drift(
@@ -175,7 +172,6 @@ impl SearchIndexSynchronizer {
             &self.reader,
             &self.index,
             &indexed,
-            now,
             &mut seen,
             &mut report,
         )?;
@@ -192,16 +188,12 @@ impl SearchIndexSynchronizer {
     }
 }
 
-const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
-
-#[allow(clippy::too_many_arguments)]
 fn scan_scope_drift(
     absolute: &Path,
     relative_segments: &mut Vec<String>,
     reader: &MarkdownReader,
     index: &SearchIndex,
     indexed: &HashMap<String, (String, String)>,
-    now: SystemTime,
     seen: &mut HashSet<String>,
     report: &mut IndexReconciliation,
 ) -> Result<(), IndexSyncError> {
@@ -239,7 +231,6 @@ fn scan_scope_drift(
                     reader,
                     index,
                     indexed,
-                    now,
                     seen,
                     report,
                 )?;
@@ -262,27 +253,26 @@ fn scan_scope_drift(
         };
         seen.insert(raw_path.clone());
 
-        let mtime = meta.modified().ok();
-        let mtime_rfc3339 = mtime.and_then(|t| OffsetDateTime::from(t).format(&Rfc3339).ok());
-        let is_racy = mtime.is_none_or(|t| {
-            now.duration_since(t)
-                .map_or(true, |elapsed| elapsed <= RACY_CLEAN_WINDOW)
-        });
-        let stored_matches_mtime = indexed
-            .get(&raw_path)
-            .zip(mtime_rfc3339.as_deref())
-            .is_some_and(|((stored_mtime, _), current_mtime)| stored_mtime == current_mtime);
-
-        if stored_matches_mtime && !is_racy {
-            report.unchanged += 1;
-            continue;
-        }
-
-        if let Ok(document) = reader.read(&md_path) {
-            match index.upsert(&index_document(&document))? {
-                IndexMutation::Inserted => report.inserted += 1,
-                IndexMutation::Updated => report.updated += 1,
-                IndexMutation::Unchanged => report.unchanged += 1,
+        match reader.read(&md_path) {
+            Ok(document) => {
+                if indexed
+                    .get(&raw_path)
+                    .is_some_and(|(_, stored_hash)| stored_hash == &document.hash)
+                {
+                    report.unchanged += 1;
+                    continue;
+                }
+                match index.upsert(&index_document(&document))? {
+                    IndexMutation::Inserted => report.inserted += 1,
+                    IndexMutation::Updated => report.updated += 1,
+                    IndexMutation::Unchanged => report.unchanged += 1,
+                }
+            }
+            Err(_) => {
+                // Remove unreadable/oversized/non-UTF-8 files from the search projection so stale excerpts cannot leak.
+                if indexed.contains_key(&raw_path) && index.delete(&md_path)? {
+                    report.deleted += 1;
+                }
             }
         }
     }

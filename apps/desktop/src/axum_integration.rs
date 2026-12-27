@@ -1107,3 +1107,231 @@ fn standalone_desktop_preserves_preexisting_local_note_on_first_connect_and_conv
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "spawns live central + desktop backend processes; run with -- --include-ignored"]
+fn standalone_desktop_hydrates_101_plus_paginated_snapshot_preserves_concurrent_changes_and_resumes_after_interruption()
+ {
+    use crate::{local_core::LocalCore, sync};
+
+    let central = BackendServer::start();
+    // Create 105 markdown notes on central server (> default 100 snapshot page size -> 100 + 5 + sample.md = 106).
+    for i in 0..105 {
+        fs::write(
+            central.vault_file(&format!("team/notes/page-{i:03}.md")),
+            format!("# Page {i:03}\ncontent for page {i:03}\n"),
+        )
+        .unwrap();
+    }
+
+    let seq = SERVER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "knowledgeos-desktop-paginated-sync-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+
+    let desk1_vault = root.join("desk1/vault");
+    let desk1_state = root.join("desk1/state");
+    let desk2_vault = root.join("desk2/vault");
+    let desk2_state = root.join("desk2/state");
+    fs::create_dir_all(desk1_vault.join("team/notes")).unwrap();
+    fs::create_dir_all(desk2_vault.join("team/notes")).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let desk1_core =
+        LocalCore::start_with_state_root(&desk1_vault, &desk1_state).expect("desk1 core");
+    let desk1_api = runtime
+        .block_on(Api::login(
+            &desk1_core.address_string(),
+            desk1_core.account(),
+            desk1_core.ephemeral_key(),
+        ))
+        .expect("desk1 login");
+    let desk1_conn = runtime
+        .block_on(sync::connect_device(
+            &central.address,
+            "editor",
+            &central.editor_key,
+            "Paginated-Desk1",
+        ))
+        .expect("connect desk1");
+
+    // 1. Initial multi-page snapshot hydrate MUST fetch all 106 notes (100 + 6).
+    let status1 = runtime
+        .block_on(sync::run_sync_cycle(&desk1_api, &desk1_conn))
+        .expect("desk1 initial paginated sync");
+    assert_eq!(status1.conflicts, Vec::new());
+    assert!(status1.last_seq.is_some());
+    for i in 0..105 {
+        let path = desk1_vault.join(format!("team/notes/page-{i:03}.md"));
+        assert!(
+            path.is_file(),
+            "paginated snapshot missed note {}",
+            path.display()
+        );
+    }
+
+    // 2. Desk2 connects, hydrates all 106 notes, then Desk1 creates 105 MORE notes (testing >100 incremental changes has_more + cross-device preservation).
+    let desk2_core =
+        LocalCore::start_with_state_root(&desk2_vault, &desk2_state).expect("desk2 core");
+    let desk2_api = runtime
+        .block_on(Api::login(
+            &desk2_core.address_string(),
+            desk2_core.account(),
+            desk2_core.ephemeral_key(),
+        ))
+        .expect("desk2 login");
+    let desk2_conn = runtime
+        .block_on(sync::connect_device(
+            &central.address,
+            "editor",
+            &central.editor_key,
+            "Paginated-Desk2",
+        ))
+        .expect("connect desk2");
+
+    let status2_init = runtime
+        .block_on(sync::run_sync_cycle(&desk2_api, &desk2_conn))
+        .expect("desk2 initial sync");
+    assert_eq!(status2_init.conflicts, Vec::new());
+    for i in 0..105 {
+        assert!(
+            desk2_vault
+                .join(format!("team/notes/page-{i:03}.md"))
+                .is_file()
+        );
+    }
+
+    // Create 105 new notes on central (simulating other device edits exceeding 100 change page limit)
+    // AND edit one existing note on desk2 simultaneously so desk2 pushes + pulls without skipping other device's changes.
+    for i in 0..105 {
+        fs::write(
+            central.vault_file(&format!("team/notes/delta-{i:03}.md")),
+            format!("# Delta {i:03}\nfrom other device\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        desk2_vault.join("team/notes/desk2-local.md"),
+        "# Desk2 Local\nconcurrent edit preserved\n",
+    )
+    .unwrap();
+
+    let status2_after = runtime
+        .block_on(sync::run_sync_cycle(&desk2_api, &desk2_conn))
+        .expect("desk2 incremental paginated sync");
+    assert_eq!(status2_after.conflicts, Vec::new());
+    for i in 0..105 {
+        let path = desk2_vault.join(format!("team/notes/delta-{i:03}.md"));
+        assert!(
+            path.is_file(),
+            "paginated changes missed other device note {}",
+            path.display()
+        );
+    }
+    assert!(
+        central.vault_file("team/notes/desk2-local.md").is_file(),
+        "desk2 local note must be pushed cleanly alongside >100 remote deltas"
+    );
+
+    // 3. Chunked snapshot transfer (exercising the 32MiB body-limit chunking path with small 4KiB limit)
+    //    and interrupted-before-commit restart recovery.
+    let desk3_vault = root.join("desk3/vault");
+    let desk3_state = root.join("desk3/state");
+    fs::create_dir_all(desk3_vault.join("team/notes")).unwrap();
+    let desk3_conn = runtime
+        .block_on(sync::connect_device(
+            &central.address,
+            "editor",
+            &central.editor_key,
+            "Chunked-Desk3",
+        ))
+        .expect("connect desk3");
+
+    // Pre-write a subset of matching notes to simulate an interrupted partial hydrate before cursor commit,
+    // then restart LocalCore and run chunked hydrate.
+    fs::write(
+        desk3_vault.join("team/notes/page-000.md"),
+        "# Page 000\ncontent for page 000\n",
+    )
+    .unwrap();
+    {
+        let core_a =
+            LocalCore::start_with_state_root(&desk3_vault, &desk3_state).expect("desk3 core a");
+        let api_a = runtime
+            .block_on(Api::login(
+                &core_a.address_string(),
+                core_a.account(),
+                core_a.ephemeral_key(),
+            ))
+            .expect("desk3 login a");
+        let before = runtime
+            .block_on(sync::fetch_local_status(
+                &api_a,
+                Some(&desk3_conn),
+                None,
+                false,
+            ))
+            .expect("status before restart");
+        assert_eq!(before.last_seq, None);
+        let _ = runtime.block_on(api_a.logout());
+        drop(core_a);
+    }
+    {
+        let core_b =
+            LocalCore::start_with_state_root(&desk3_vault, &desk3_state).expect("desk3 core b");
+        let api_b = runtime
+            .block_on(Api::login(
+                &core_b.address_string(),
+                core_b.account(),
+                core_b.ephemeral_key(),
+            ))
+            .expect("desk3 login b");
+
+        // Force multi-chunk apply-snapshot (4 KiB target chunk size across 211+ notes -> dozens of chunks).
+        let conflicts = runtime
+            .block_on(sync::hydrate_from_snapshot_with_chunk_limit(
+                &api_b,
+                &desk3_conn,
+                4096,
+            ))
+            .expect("chunked hydrate");
+        assert_eq!(conflicts, 0);
+        let after = runtime
+            .block_on(sync::fetch_local_status(
+                &api_b,
+                Some(&desk3_conn),
+                None,
+                false,
+            ))
+            .expect("status after chunked hydrate");
+        assert!(after.last_seq.is_some());
+        for i in 0..105 {
+            assert!(
+                desk3_vault
+                    .join(format!("team/notes/page-{i:03}.md"))
+                    .is_file()
+            );
+            assert!(
+                desk3_vault
+                    .join(format!("team/notes/delta-{i:03}.md"))
+                    .is_file()
+            );
+        }
+        assert!(desk3_vault.join("team/notes/desk2-local.md").is_file());
+
+        let _ = runtime.block_on(api_b.logout());
+        drop(core_b);
+    }
+
+    let _ = runtime.block_on(desk1_api.logout());
+    let _ = runtime.block_on(desk2_api.logout());
+    drop(desk1_core);
+    drop(desk2_core);
+    let _ = fs::remove_dir_all(&root);
+}

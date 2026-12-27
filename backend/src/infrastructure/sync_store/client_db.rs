@@ -22,6 +22,7 @@ pub(super) struct LocalEntityRow {
 
 pub(super) struct PendingJournalRow {
     pub journal_id: String,
+    pub operation_kind: String,
     pub entity_id: EntityId,
     pub path: String,
     pub expected_hash: Option<String>,
@@ -400,7 +401,7 @@ pub(super) fn load_pending_journals_tx(
 ) -> Result<Vec<PendingJournalRow>, SyncStoreError> {
     let mut stmt = tx
         .prepare(
-            "SELECT journal_id, entity_id, path, expected_hash, target_hash, backup_content
+            "SELECT journal_id, operation_kind, entity_id, path, expected_hash, target_hash, backup_content
              FROM local_journal
              WHERE status = 'pending'
              ORDER BY rowid ASC",
@@ -412,18 +413,20 @@ pub(super) fn load_pending_journals_tx(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
+                r.get::<_, String>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|err| SyncStoreError::Database(err.to_string()))?;
     let mut out = Vec::new();
     for row in rows {
-        let (journal_id, raw_eid, path, expected_hash, target_hash, backup_content) =
+        let (journal_id, operation_kind, raw_eid, path, expected_hash, target_hash, backup_content) =
             row.map_err(|err| SyncStoreError::Database(err.to_string()))?;
         out.push(PendingJournalRow {
             journal_id,
+            operation_kind,
             entity_id: EntityId::parse(&raw_eid)?,
             path,
             expected_hash,

@@ -16,7 +16,10 @@ trap cleanup EXIT
 rm -f "${host_path}"
 
 health_payload=$(curl --fail --silent --show-error "${base_url}/api/health")
-python3 -c 'import json,sys; payload=json.load(sys.stdin); assert payload["status"] == "ok"' <<<"${health_payload}"
+python3 -c 'import json,sys; payload=json.load(sys.stdin); assert payload["status"] == "ok"; assert "knowledge_root" not in payload' <<<"${health_payload}"
+
+ready_payload=$(curl --fail --silent --show-error "${base_url}/api/ready")
+python3 -c 'import json,sys; payload=json.load(sys.stdin); assert payload["status"] in ("ok", "degraded"); assert payload["checks"]["vault"] == "ok"' <<<"${ready_payload}"
 
 create_status=$(curl --silent --show-error \
   --output "${temporary_directory}/create.json" \

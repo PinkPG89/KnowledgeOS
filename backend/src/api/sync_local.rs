@@ -147,6 +147,10 @@ async fn scan_outbox(
     Ok(Json(ScanOutboxResponse { entries }))
 }
 
+const fn default_commit_cursor() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplySnapshotBody {
@@ -156,6 +160,8 @@ struct ApplySnapshotBody {
     entities: Vec<SyncEntityRecord>,
     #[serde(default)]
     contents: HashMap<EntityId, String>,
+    #[serde(default = "default_commit_cursor")]
+    commit_cursor: bool,
 }
 
 async fn apply_snapshot(
@@ -180,12 +186,13 @@ async fn apply_snapshot(
     let search_index = state.search_index.clone();
 
     let conflicts_recorded = tokio::task::spawn_blocking(move || {
-        let conflicts = store.apply_snapshot_to_local(
+        let conflicts = store.apply_snapshot_page_to_local(
             &vault,
             payload.sync_vault_id,
             payload.log_generation,
             payload.snapshot_cursor,
             &payload.entities,
+            payload.commit_cursor,
             |entity| {
                 payload
                     .contents
@@ -199,7 +206,9 @@ async fn apply_snapshot(
                     })
             },
         )?;
-        if let Some(index) = search_index {
+        if payload.commit_cursor
+            && let Some(index) = search_index
+        {
             let sync = SearchIndexSynchronizer::new(vault, max_bytes, index);
             let _ = sync.reconcile();
         }

@@ -59,12 +59,18 @@ struct LocalStatusResponse {
     conflicts: Vec<SyncConflictItem>,
 }
 
+/// 로컬 `apply-snapshot`/`apply-changes` 32 MiB 요청 본문 한도 대비 안전한 JSON 청크 상한입니다.
+const LOCAL_SYNC_CHUNK_TARGET_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SNAPSHOT_GENERATION_RETRIES: usize = 3;
+
 #[derive(Deserialize)]
 struct SnapshotPage {
     sync_vault_id: String,
     log_generation: String,
     snapshot_cursor: u64,
     entities: Vec<SyncEntity>,
+    #[serde(default)]
+    next_after_entity_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -87,6 +93,8 @@ struct ChangesPage {
     sync_vault_id: String,
     log_generation: String,
     next_cursor: u64,
+    #[serde(default)]
+    has_more: bool,
     events: Vec<SyncChangeEvent>,
 }
 
@@ -187,6 +195,10 @@ pub(crate) async fn run_sync_cycle(
     match initial_status.cursor {
         None => {
             pulled_conflicts += hydrate_from_snapshot(local_api, conn).await?;
+            // Pull changes that occurred on other devices while multi-page snapshot was in progress.
+            if let Some(cursor) = get_local_status(local_api).await?.cursor {
+                pulled_conflicts += pull_changes_or_resnapshot(local_api, conn, &cursor).await?;
+            }
         }
         Some(cursor) => {
             // Capture any offline/external edits into the durable outbox BEFORE pulling remote changes.
@@ -255,34 +267,155 @@ pub(crate) async fn resolve_conflict(
 }
 
 async fn hydrate_from_snapshot(local_api: &Api, conn: &SyncConnection) -> Result<usize, Error> {
-    let url = endpoint(&conn.remote_address, &["sync", "v1", "snapshot"]);
-    let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
-    if !status.is_success() {
-        return Err(classify_status(status));
-    }
-    let page: SnapshotPage = serde_json::from_slice(&bytes).map_err(|_| Error::Response)?;
-    let mut contents = HashMap::new();
-    for entity in &page.entities {
-        if entity.kind == "markdown"
-            && let Some(hash) = &entity.content_hash
-        {
-            let text = fetch_remote_blob_text(conn, &entity.entity_id, hash).await?;
-            contents.insert(entity.entity_id.clone(), text);
-        }
-    }
+    hydrate_from_snapshot_with_chunk_limit(local_api, conn, LOCAL_SYNC_CHUNK_TARGET_BYTES).await
+}
+
+pub(crate) async fn hydrate_from_snapshot_with_chunk_limit(
+    local_api: &Api,
+    conn: &SyncConnection,
+    chunk_limit_bytes: usize,
+) -> Result<usize, Error> {
     let apply_url = endpoint(
         local_api.server_origin(),
         &["sync", "v1", "local", "apply-snapshot"],
     );
+    let chunk_limit = chunk_limit_bytes.max(1024);
+
+    for _attempt in 0..MAX_SNAPSHOT_GENERATION_RETRIES {
+        let mut total_conflicts = 0usize;
+        let mut after_entity_id: Option<String> = None;
+        let mut base_vault_id: Option<String> = None;
+        let mut base_generation: Option<String> = None;
+        // Always commit the conservative cursor captured from the FIRST page so concurrent
+        // changes written by other devices during pagination are replayed via /changes.
+        let mut base_cursor: Option<u64> = None;
+
+        loop {
+            let mut url = endpoint(&conn.remote_address, &["sync", "v1", "snapshot"]);
+            if let Some(after) = after_entity_id.as_deref() {
+                url.query_pairs_mut().append_pair("after_entity_id", after);
+            }
+            let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
+            if !status.is_success() {
+                return Err(classify_status(status));
+            }
+            let page: SnapshotPage = serde_json::from_slice(&bytes).map_err(|_| Error::Response)?;
+
+            match (&base_vault_id, &base_generation) {
+                (None, None) => {
+                    base_vault_id = Some(page.sync_vault_id.clone());
+                    base_generation = Some(page.log_generation.clone());
+                    base_cursor = Some(page.snapshot_cursor);
+                }
+                (Some(expected_vault), Some(expected_gen)) => {
+                    if *expected_vault != page.sync_vault_id || *expected_gen != page.log_generation
+                    {
+                        break;
+                    }
+                    if let Some(cur) = base_cursor.as_mut() {
+                        *cur = (*cur).min(page.snapshot_cursor);
+                    }
+                }
+                _ => unreachable!(),
+            }
+
+            let is_last_page = page.next_after_entity_id.is_none();
+            let vault_id = base_vault_id.as_deref().unwrap_or(&page.sync_vault_id);
+            let log_gen = base_generation.as_deref().unwrap_or(&page.log_generation);
+            let commit_seq = base_cursor.unwrap_or(page.snapshot_cursor);
+
+            let mut chunk_entities: Vec<SyncEntity> = Vec::new();
+            let mut chunk_contents: HashMap<String, String> = HashMap::new();
+            let mut chunk_bytes = 0usize;
+
+            for entity in page.entities {
+                let mut text_opt = None;
+                let mut entry_bytes = entity.path.len().saturating_add(256);
+                if entity.kind == "markdown"
+                    && let Some(hash) = &entity.content_hash
+                {
+                    let text = fetch_remote_blob_text(conn, &entity.entity_id, hash).await?;
+                    // Account for JSON escaping overhead conservatively (~2x text length).
+                    entry_bytes = entry_bytes.saturating_add(text.len().saturating_mul(2));
+                    text_opt = Some(text);
+                }
+
+                if !chunk_entities.is_empty()
+                    && chunk_bytes.saturating_add(entry_bytes) > chunk_limit
+                {
+                    total_conflicts += send_snapshot_chunk(
+                        local_api,
+                        &apply_url,
+                        vault_id,
+                        log_gen,
+                        commit_seq,
+                        &chunk_entities,
+                        &chunk_contents,
+                        false,
+                    )
+                    .await?;
+                    chunk_entities.clear();
+                    chunk_contents.clear();
+                    chunk_bytes = 0;
+                }
+
+                if let Some(text) = text_opt {
+                    chunk_contents.insert(entity.entity_id.clone(), text);
+                }
+                chunk_entities.push(entity);
+                chunk_bytes = chunk_bytes.saturating_add(entry_bytes);
+            }
+
+            if !chunk_entities.is_empty() || is_last_page {
+                total_conflicts += send_snapshot_chunk(
+                    local_api,
+                    &apply_url,
+                    vault_id,
+                    log_gen,
+                    commit_seq,
+                    &chunk_entities,
+                    &chunk_contents,
+                    is_last_page,
+                )
+                .await?;
+            }
+
+            match page.next_after_entity_id {
+                None => return Ok(total_conflicts),
+                Some(next_id) => {
+                    if after_entity_id.as_deref() == Some(next_id.as_str()) {
+                        return Err(Error::Response);
+                    }
+                    after_entity_id = Some(next_id);
+                }
+            }
+        }
+    }
+
+    Err(Error::Response)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_snapshot_chunk(
+    local_api: &Api,
+    apply_url: &Url,
+    sync_vault_id: &str,
+    log_generation: &str,
+    snapshot_cursor: u64,
+    entities: &[SyncEntity],
+    contents: &HashMap<String, String>,
+    commit_cursor: bool,
+) -> Result<usize, Error> {
     let resp_bytes = post_local_json(
         local_api,
-        &apply_url,
+        apply_url,
         &json!({
-            "sync_vault_id": page.sync_vault_id,
-            "log_generation": page.log_generation,
-            "snapshot_cursor": page.snapshot_cursor,
-            "entities": page.entities,
+            "sync_vault_id": sync_vault_id,
+            "log_generation": log_generation,
+            "snapshot_cursor": snapshot_cursor,
+            "entities": entities,
             "contents": contents,
+            "commit_cursor": commit_cursor,
         }),
     )
     .await?;
@@ -296,50 +429,123 @@ async fn pull_changes_or_resnapshot(
     conn: &SyncConnection,
     cursor: &LocalCursor,
 ) -> Result<usize, Error> {
-    let mut url = endpoint(&conn.remote_address, &["sync", "v1", "changes"]);
-    url.query_pairs_mut()
-        .append_pair("cursor", &cursor.last_seq.to_string())
-        .append_pair("log_generation", &cursor.log_generation);
-    let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
-    if status == StatusCode::CONFLICT
-        && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
-        && val["error"]["code"].as_str() == Some("resnapshot_required")
-    {
-        // Capture latest local edits before resetting cursor and re-hydrating from snapshot.
-        let _ = scan_local_outbox(local_api).await?;
-        let reset_url = endpoint(
-            local_api.server_origin(),
-            &["sync", "v1", "local", "reset-cursor"],
-        );
-        post_local_json(local_api, &reset_url, &json!({})).await?;
-        return hydrate_from_snapshot(local_api, conn).await;
-    }
-    if !status.is_success() {
-        return Err(classify_status(status));
-    }
-    let page: ChangesPage = serde_json::from_slice(&bytes).map_err(|_| Error::Response)?;
-    let mut contents = HashMap::new();
-    for ev in &page.events {
-        if !ev.deleted
-            && ev.kind == "markdown"
-            && let Some(hash) = &ev.content_hash
-        {
-            let text = fetch_remote_blob_text(conn, &ev.entity_id, hash).await?;
-            contents.insert(ev.seq, text);
-        }
-    }
     let apply_url = endpoint(
         local_api.server_origin(),
         &["sync", "v1", "local", "apply-changes"],
     );
+    let mut current_cursor = cursor.last_seq;
+    let mut total_conflicts = 0usize;
+
+    loop {
+        let mut url = endpoint(&conn.remote_address, &["sync", "v1", "changes"]);
+        url.query_pairs_mut()
+            .append_pair("cursor", &current_cursor.to_string())
+            .append_pair("log_generation", &cursor.log_generation);
+        let (status, _, bytes) = send_bearer(conn, Method::GET, &url, None).await?;
+        if status == StatusCode::CONFLICT
+            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+            && val["error"]["code"].as_str() == Some("resnapshot_required")
+        {
+            // Capture latest local edits before resetting cursor and re-hydrating from snapshot.
+            let _ = scan_local_outbox(local_api).await?;
+            let reset_url = endpoint(
+                local_api.server_origin(),
+                &["sync", "v1", "local", "reset-cursor"],
+            );
+            post_local_json(local_api, &reset_url, &json!({})).await?;
+            total_conflicts += hydrate_from_snapshot(local_api, conn).await?;
+            if let Some(new_cursor) = get_local_status(local_api).await?.cursor {
+                total_conflicts +=
+                    Box::pin(pull_changes_or_resnapshot(local_api, conn, &new_cursor)).await?;
+            }
+            return Ok(total_conflicts);
+        }
+        if !status.is_success() {
+            return Err(classify_status(status));
+        }
+        let page: ChangesPage = serde_json::from_slice(&bytes).map_err(|_| Error::Response)?;
+
+        let mut chunk_events: Vec<SyncChangeEvent> = Vec::new();
+        let mut chunk_contents: HashMap<u64, String> = HashMap::new();
+        let mut chunk_bytes = 0usize;
+
+        for ev in page.events {
+            let mut text_opt = None;
+            let mut entry_bytes = ev.path.len().saturating_add(256);
+            if !ev.deleted
+                && ev.kind == "markdown"
+                && let Some(hash) = &ev.content_hash
+            {
+                let text = fetch_remote_blob_text(conn, &ev.entity_id, hash).await?;
+                entry_bytes = entry_bytes.saturating_add(text.len().saturating_mul(2));
+                text_opt = Some(text);
+            }
+
+            if !chunk_events.is_empty()
+                && chunk_bytes.saturating_add(entry_bytes) > LOCAL_SYNC_CHUNK_TARGET_BYTES
+            {
+                let chunk_cursor = chunk_events.last().map_or(current_cursor, |last| last.seq);
+                total_conflicts += send_changes_chunk(
+                    local_api,
+                    &apply_url,
+                    &page.sync_vault_id,
+                    &page.log_generation,
+                    chunk_cursor,
+                    &chunk_events,
+                    &chunk_contents,
+                )
+                .await?;
+                chunk_events.clear();
+                chunk_contents.clear();
+                chunk_bytes = 0;
+            }
+
+            if let Some(text) = text_opt {
+                chunk_contents.insert(ev.seq, text);
+            }
+            chunk_events.push(ev);
+            chunk_bytes = chunk_bytes.saturating_add(entry_bytes);
+        }
+
+        if !chunk_events.is_empty() || page.next_cursor > current_cursor {
+            total_conflicts += send_changes_chunk(
+                local_api,
+                &apply_url,
+                &page.sync_vault_id,
+                &page.log_generation,
+                page.next_cursor,
+                &chunk_events,
+                &chunk_contents,
+            )
+            .await?;
+        }
+
+        if !page.has_more || page.next_cursor <= current_cursor {
+            break;
+        }
+        current_cursor = page.next_cursor;
+    }
+
+    Ok(total_conflicts)
+}
+
+async fn send_changes_chunk(
+    local_api: &Api,
+    apply_url: &Url,
+    sync_vault_id: &str,
+    log_generation: &str,
+    next_cursor: u64,
+    events: &[SyncChangeEvent],
+    contents: &HashMap<u64, String>,
+) -> Result<usize, Error> {
     let resp_bytes = post_local_json(
         local_api,
-        &apply_url,
+        apply_url,
         &json!({
-            "sync_vault_id": page.sync_vault_id,
-            "log_generation": page.log_generation,
-            "next_cursor": page.next_cursor,
-            "events": page.events,
+            "sync_vault_id": sync_vault_id,
+            "log_generation": log_generation,
+            "next_cursor": next_cursor,
+            "events": events,
             "contents": contents,
         }),
     )

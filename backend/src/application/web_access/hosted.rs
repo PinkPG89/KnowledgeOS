@@ -744,4 +744,10 @@ pub trait HostedAuthStore: Send + Sync + fmt::Debug {
         limit: usize,
         before_seq: Option<i64>,
     ) -> Result<Vec<AuditEventRecord>, HostedAuthError>;
+
+    /// Readiness 프로브용 호스팅 인증 저장소 연결 상태를 점검합니다.
+    ///
+    /// # Errors
+    /// 저장소에 접근할 수 없으면 [`HostedAuthError::Unavailable`]를 반환합니다.
+    fn health_check(&self) -> Result<(), HostedAuthError>;
 }
