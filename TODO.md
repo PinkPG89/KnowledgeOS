@@ -137,11 +137,11 @@
 
 ### P0 · 데이터 보존과 동기화
 
-- [ ] **Obsidian 재이전 시 대상 편집 보존 · 재현.** `scripts/migrate-obsidian-vault.sh:50–75,145–161`에서 합성 한글 노트를 이전하고 대상만 수정했다. `--dry-run`은 빈 임시 폴더를 비교해 신규로 표시했고 `--execute` 재실행은 수정본을 원본으로 덮었다. `--verify`도 통과했다. 실제 대상과 사전 비교하고 기존 변경은 기본 중단 또는 별도 보존한다. 활성 노트·휴지통 각각 재실행 전후 두 버전의 hash를 대조한다. 전환 가이드의 재실행 안내도 고친다.
-- [ ] **최초 연결·재스냅샷 누락 · Desktop 완료, PWA·Galaxy 잔여.** 서버 기본 100건(`backend/src/api/sync.rs:32,222`)에 이어지는 `next_after_entity_id`를 Desktop(`apps/desktop/src/sync.rs`, `backend/src/api/sync_local.rs` `commit_cursor` 지연 확정, 16MiB 안전 청크 분할, 첫 페이지 `snapshot_cursor` 고정 후 `/changes` 추격, `has_more` 루프)은 수정·검증 완료(10절). PWA `syncClient.ts:235`, Galaxy `PortableVaultSyncEngine.kt:172`의 다중 페이지 소비와 재스냅샷 삭제 캐시 정리·격리가 남아 있다.
-- [ ] **다른 기기 변경 건너뛰기 · PWA 모의 재현, Galaxy 코드 확인.** `syncClient.ts:169–195,446–449`와 `PortableVaultSyncEngine.kt:101–137`에서 수신한 마지막 번호가 1이어도 전송 영수증이 3이면 커서가 3이 된다. 사이에 다른 기기가 기록한 2번을 다음 조회에서 놓칠 수 있다. 수신 적용이 끝난 번호만 저장하고 `has_more`를 처리한다. 두 기기 교차 저장·100건 초과 증분에서 누락 없이 수렴하는지 확인한다.
-- [ ] **PWA 본문·전송 대기열 원자성 · 메모리 저장소 재현.** `frontend/src/services/syncClient.ts:63–87,435–444`에서 기존 대기 본문 b, 용량 한도 5바이트로 cccc 저장 시 오류 뒤 본문은 cccc, 대기열은 비었다. 전송 중 후속 편집 시 이전 응답이 새 본문의 `localDirty`를 false로 바꾸고 대기열에는 옛 revision이 남았다. 본문·대기열을 단일 IndexedDB 트랜잭션으로 저장하고 응답은 작업 ID별로 반영한다. 실제 브라우저에서 용량 초과·탭 종료·후속 편집 후 재시작과 재전송을 검증한다.
-- [ ] **Galaxy Ink 충돌 처리 · 코드 확인.** `LocalVaultRepository.kt:298–329,403–456`에서 다른 revision의 원격 Ink가 미전송 편집 파일을 교체할 수 있고 충돌 해결 양쪽 분기가 Markdown으로 기록한다. `PortableVaultSyncEngine.kt:150`은 Ink JSON도 충돌 본문으로 전달한다. 양쪽 Ink 사본을 보존하고 유형별로 해결한다. 두 기기에서 같은 필기를 수정한 뒤 각 선택·재시작·재전송에서 Ink 유형, 획과 manifest hash를 검증한다.
+- [x] **Obsidian 재이전 시 대상 편집 보존 · 수정·검증 완료 (2026-12-27).** `scripts/migrate-obsidian-vault.sh`가 `--dry-run` 시 실제 대상(`$ACTIVE_IMPORT`·`$TRASH_IMPORT`)과 SHA-256 대조해 충돌을 보고하고, `--execute` 기본 재실행은 대상 변경 감지 시 덮어쓰지 않고 종료 코드 3으로 중단하며, `--execute --preserve-target`는 대상 편집본을 보존하고 상이한 원본 사본만 `import-conflicts/<timestamp>/{active,trash}/`(`chmod go-rwx`)에 격리 저장한다. 합성 한글 Vault 활성 노트·휴지통 양쪽 해시 대조 및 `docs/guides/obsidian-migration.md` 재실행 안내 갱신까지 검증했다.
+- [x] **최초 연결·재스냅샷 누락 · Desktop·PWA·Galaxy 수정·검증 완료 (2026-12-27).** Desktop(10절)에 이어 PWA(`frontend/src/services/{syncHttpClient,syncClient,offlineSyncStore}.ts`)와 Galaxy(`apps/galaxy/.../{PortableVaultSyncEngine,LocalVaultRepository}.kt`)도 `next_after_entity_id` 전체 페이지 소비, 첫 페이지 `snapshot_cursor` 고정 및 최종 페이지 커서 지연 확정(중단 시 `logGeneration` 미확정으로 멱등 재개), 재스냅샷 삭제 캐시 정리(clean 삭제)·격리(dirty/outbox 충돌 보존)를 구현하고 다중 페이지·중단 재개·재스냅샷 회귀 테스트로 검증했다.
+- [x] **다른 기기 변경 건너뛰기 · PWA·Galaxy 수정·검증 완료 (2026-12-27).** PWA(`syncClient.ts`)와 Galaxy(`PortableVaultSyncEngine.kt`) 모두 전송 영수증 `change_seq`로 `lastSeq`를 앞당기지 않고 수신 적용 완료 커서만 저장하며 `has_more` 전체 페이지를 소비하고 push 후 `/changes` 추격을 수행하도록 수정했다. `change_seq=3` 영수증 직후 다른 기기의 `seq=2`·`seq=4`(`has_more=true`) 누락 없이 수렴하는 회귀 테스트를 PWA·Galaxy 양쪽에서 검증했다.
+- [x] **PWA 본문·전송 대기열 원자성 · 수정·자동 검증 완료 (2026-12-27).** `frontend/src/services/{offlineSyncStore,syncClient}.ts`에서 `saveDocumentAndOutboxAtomic`(단일 IndexedDB readwrite 트랜잭션 및 메모리 저장소 사전 용량 검사 롤백)과 `applyPushReceiptAtomic`(`operationId`별 영수증 제거, 전송 중 후속 편집의 `localDirty=true` 보존 및 `baseRevision`/`baseHash` 갱신)을 구현하고 `offlineSync.spec.tsx`에서 `QuotaExceededError`(한도 5바이트) 원자 롤백 및 후속 편집 재전송을 검증했다. (실제 브라우저 강제 탭 종료 수동 확인은 별도 실기기 검증 범위.)
+- [x] **Galaxy Ink 충돌 처리 · 수정·검증 완료 (2026-12-27).** `LocalVaultRepository.kt`·`VaultPersistenceCodec.kt`·`PortableVaultSyncEngine.kt`에서 원격 Ink 수신(`applyRemoteInk`) 및 push 409 시 미전송 로컬 `.kosink.json`을 덮어쓰지 않고 `VaultNoteKind.INK` 충돌(`serverTitle` 포함)로 양쪽 Ink 사본을 보존하며, `keepLocal`/`acceptServer` 해결 시 검증된 Ink JSON(`.kosink.json`·`upsert_ink_object`)으로 처리하도록 수정했다. 재시작·재전송 후 `VaultNoteKind.INK`, 획 수, manifest hash 일치와 `.md` 미생성을 `LocalVaultRepositoryTest`·`PortableVaultSyncEngineTest`(Debug/Release)로 검증했다.
 
 ### P1 · 사용자가 실제로 수행할 수 있는 기능
 
@@ -206,6 +206,15 @@
   - 백엔드 전체 테스트 25개 스위트 **348건 통과** (`KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL` 임시 PostgreSQL 18.7 실연동 `postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured` 포함)
   - 데스크톱 전체 테스트 `--include-ignored` **30건 통과** (실제 Axum 자식 프로세스·다중 페이지 106건+ 스냅샷·105건+ 증분·청크 분할·재시작·충돌 해결 포함)
   - 실바이너리 합성 HTTP 스크립트 8종(`move.py move/delete`, `legacy.py`, `masked.py`, `meta.py`, `mtime.py`, `resolved.py`, `pages.py`) 및 `deploy/k3s/backend.yaml` YAML 파싱 검증 통과
+- **후속 추가 완료 (2026-12-27, 8절 잔여 P0 전량 및 백엔드 복잡도 리팩터링)**:
+  - `backend/src/infrastructure/sync_store/{client.rs,client_disk.rs}` 고복잡도 4개 함수 분리 리팩터링 완료 (Archify Backend 코드 진단 경고 6건 → 2건, `sync_store` 경고 4건 해소)
+  - 8절 잔여 P0 5건(Obsidian 재이전 대상 보존, PWA·Galaxy 다중 페이지 스냅샷/재스냅샷 삭제 정리·격리, 커서 건너뛰기 방지·`has_more`, PWA 원자 저장/작업 ID별 영수증, Galaxy Ink 충돌 보존·유형별 해결) 수정 및 전체 회귀 검증 통과:
+    - Backend 25개 스위트 **348건 통과** (임시 `postgres:18.7-alpine` 실연동 `hosted_accounts_contract` 4/4 포함), `fmt`·`clippy -D warnings` 0 경고
+    - Desktop `--include-ignored` **30건 통과**, `fmt`·`clippy -D warnings` 0 경고
+    - Frontend `npm run validate` 통과 (`oxlint`/`eslint`/`prettier`/`tsc`/Vitest **15개 파일 63건**/PWA 빌드)
+    - Galaxy `knowledgeos-android-builder:local` 컨테이너 `verifyInkFixture` 통과 및 Debug/Release 단위 테스트 **각 22건 통과**
+    - Obsidian 이관 스크립트 `bash -n` 및 합성 한글 활성·휴지통 해시 대조 회귀 시나리오 통과
 - **남은 항목 (별도 승인·후속 작업 범위)**:
-  - PWA(`frontend/src/services/syncClient.ts`) 및 Galaxy(`PortableVaultSyncEngine.kt`)의 다중 페이지 스냅샷/증분 커서·원자성·Ink 충돌 처리(8절 미체크 항목)
+  - 8절 P1(Galaxy 올가미 연결, PDF 원본 배경+주석 합성) 및 9.2절 후속 기능
+  - 실기기/실브라우저 수동 검증(Galaxy S펜, iOS Safari, 브라우저 탭 강제 종료 용량 초과)
   - 실제 운영 배포 서버(`/api/web/auth-config` 404 상태의 구 배포) 갱신, 실제 k3s 매니페스트 적용, 실제 Vault·인증/네트워크 설정 변경(별도 승인 필요)

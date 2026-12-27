@@ -2,6 +2,7 @@ package dev.pinkpg.knowledgeos.galaxy.storage
 
 import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.ink.InkSample
+import dev.pinkpg.knowledgeos.ink.encode
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -157,6 +158,145 @@ class LocalVaultRepositoryTest {
             )
             val legacyLoaded = LocalVaultRepository(dir, protector).loadSyncMeta()
             assertEquals(rawSecret, legacyLoaded.deviceToken)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preservesInkConflictAndResolvesKeepLocalAndAcceptServerAcrossRestart() {
+        val dir = Files.createTempDirectory("galaxy-vault-ink-conflict").toFile()
+        try {
+            val repo = LocalVaultRepository(dir)
+            val entityId = "01985000-0000-7000-8000-000000000601"
+
+            val v1Controller = InkCanvasController()
+            v1Controller.addStroke(
+                listOf(
+                    InkSample(1_000, 1_000, 0L, 400, 0, 0),
+                    InkSample(2_000, 2_000, 5_000L, 450, 0, 0),
+                ),
+            )
+            val docV1 = v1Controller.toDocument().copy(id = entityId)
+            val hashV1 = LocalInkRepository.sha256Prefixed(docV1.encode())
+
+            assertFalse(
+                repo.applyRemoteInk(
+                    entityId = entityId,
+                    path = "team/필기충돌.ink",
+                    title = "초기 필기",
+                    revision = 1L,
+                    manifestHash = hashV1,
+                    document = docV1,
+                ),
+            )
+
+            // Offline local edit adds a second stroke.
+            val localController = InkCanvasController()
+            localController.addStroke(
+                listOf(
+                    InkSample(1_000, 1_000, 0L, 400, 0, 0),
+                    InkSample(2_000, 2_000, 5_000L, 450, 0, 0),
+                ),
+            )
+            localController.addStroke(
+                listOf(
+                    InkSample(5_000, 5_000, 0L, 600, 0, 0),
+                    InkSample(9_000, 7_000, 8_000L, 650, 0, 0),
+                ),
+            )
+            val localDoc = localController.toDocument().copy(id = entityId)
+            repo.saveInkNoteOffline("team/필기충돌.ink", "로컬 필기", localDoc, nowMs = 2_000L)
+
+            // Remote rev 2 with 3 strokes arrives while local is dirty -> conflict preserved, local untouched.
+            val serverV2Controller = InkCanvasController()
+            repeat(3) { idx ->
+                val base = (idx + 1) * 1_500
+                serverV2Controller.addStroke(
+                    listOf(
+                        InkSample(base, base, 0L, 500, 0, 0),
+                        InkSample(base + 500, base + 500, 4_000L, 520, 0, 0),
+                    ),
+                )
+            }
+            val serverDocV2 = serverV2Controller.toDocument().copy(id = entityId)
+            val hashV2 = LocalInkRepository.sha256Prefixed(serverDocV2.encode())
+
+            assertTrue(
+                repo.applyRemoteInk(
+                    entityId = entityId,
+                    path = "team/필기충돌.ink",
+                    title = "서버 필기 v2",
+                    revision = 2L,
+                    manifestHash = hashV2,
+                    document = serverDocV2,
+                    nowMs = 3_000L,
+                ),
+            )
+
+            // Reopen from disk to ensure conflict kind & both copies survive restart.
+            val reopened = LocalVaultRepository(dir)
+            val conflict = reopened.listConflicts().single()
+            assertEquals(VaultNoteKind.INK, conflict.kind)
+            assertEquals("서버 필기 v2", conflict.serverTitle)
+            assertEquals(2L, conflict.serverRevision)
+            assertEquals(hashV2, conflict.serverHash)
+            assertEquals(2, reopened.loadNote(entityId)?.inkDocument?.layers?.single()?.strokes?.size)
+            assertFalse("must not write markdown file for ink conflict", File(dir, "notes/$entityId.md").exists())
+            assertTrue(File(dir, "notes/$entityId.kosink.json").isFile)
+
+            // Resolve with keepLocal -> preserves Ink kind, 2 strokes, and queues upsert_ink_object targeting rev 2/hashV2.
+            assertTrue(reopened.resolveConflict(entityId, keepLocal = true, nowMs = 4_000L))
+            assertTrue(reopened.listConflicts().isEmpty())
+            val afterKeepLocal = LocalVaultRepository(dir)
+            val keptNote = afterKeepLocal.loadNote(entityId)
+            assertEquals(VaultNoteKind.INK, keptNote?.summary?.kind)
+            assertEquals(2, keptNote?.inkDocument?.layers?.single()?.strokes?.size)
+            val queued = afterKeepLocal.listOutbox().single { it.entityId == entityId }
+            assertEquals("upsert_ink_object", queued.op)
+            assertEquals(VaultNoteKind.INK, queued.kind)
+            assertEquals(2L, queued.baseRevision)
+            assertEquals(hashV2, queued.baseHash)
+            assertNotNull(queued.inkJson)
+            assertFalse(File(dir, "notes/$entityId.md").exists())
+
+            // Next remote rev 3 conflicts again -> acceptServer writes validated server Ink JSON & manifest hash.
+            val serverV3Controller = InkCanvasController()
+            repeat(4) { idx ->
+                val base = (idx + 1) * 1_200
+                serverV3Controller.addStroke(
+                    listOf(
+                        InkSample(base, base, 0L, 450, 0, 0),
+                        InkSample(base + 300, base + 400, 3_000L, 480, 0, 0),
+                    ),
+                )
+            }
+            val serverDocV3 = serverV3Controller.toDocument().copy(id = entityId)
+            val hashV3 = LocalInkRepository.sha256Prefixed(serverDocV3.encode())
+            assertTrue(
+                afterKeepLocal.applyRemoteInk(
+                    entityId = entityId,
+                    path = "team/필기충돌.ink",
+                    title = "서버 필기 v3",
+                    revision = 3L,
+                    manifestHash = hashV3,
+                    document = serverDocV3,
+                    nowMs = 5_000L,
+                ),
+            )
+            assertTrue(afterKeepLocal.resolveConflict(entityId, keepLocal = false, nowMs = 6_000L))
+
+            val afterAcceptServer = LocalVaultRepository(dir)
+            assertTrue(afterAcceptServer.listConflicts().isEmpty())
+            assertTrue(afterAcceptServer.listOutbox().none { it.entityId == entityId })
+            val acceptedNote = afterAcceptServer.loadNote(entityId)
+            assertEquals(VaultNoteKind.INK, acceptedNote?.summary?.kind)
+            assertEquals("서버 필기 v3", acceptedNote?.summary?.title)
+            assertEquals(3L, acceptedNote?.summary?.revision)
+            assertEquals(hashV3, acceptedNote?.summary?.contentHash)
+            assertFalse(acceptedNote?.summary?.localDirty ?: true)
+            assertEquals(4, acceptedNote?.inkDocument?.layers?.single()?.strokes?.size)
+            assertFalse(File(dir, "notes/$entityId.md").exists())
         } finally {
             dir.deleteRecursively()
         }

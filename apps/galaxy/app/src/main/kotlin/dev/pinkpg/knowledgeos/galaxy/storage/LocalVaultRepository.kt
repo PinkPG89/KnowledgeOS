@@ -57,6 +57,8 @@ data class GalaxySyncConflict(
     val serverHash: String?,
     val serverContent: String?,
     val createdAtMs: Long,
+    val kind: VaultNoteKind = VaultNoteKind.MARKDOWN,
+    val serverTitle: String? = null,
 )
 
 data class GalaxySyncMeta(
@@ -303,16 +305,39 @@ class LocalVaultRepository(
         manifestHash: String,
         document: InkDocumentV1,
         nowMs: Long = System.currentTimeMillis(),
-    ) {
+    ): Boolean {
         val existing = VaultPersistenceCodec.readIndex(indexFile)
             .firstOrNull { it.entityId == entityId }
-        if (existing != null && existing.localDirty && existing.revision == revision && existing.contentHash == manifestHash) {
-            return
+        val serverBytes = document.encode()
+        if (existing != null && existing.localDirty) {
+            if (existing.revision == revision && existing.contentHash == manifestHash) {
+                return false
+            }
+            val localBytes = noteFileFor(entityId, VaultNoteKind.INK)
+                .takeIf { it.isFile }
+                ?.readBytes()
+            if (localBytes == null || !localBytes.contentEquals(serverBytes)) {
+                putConflict(
+                    GalaxySyncConflict(
+                        entityId = entityId,
+                        path = path,
+                        reason = "concurrent offline ink edit conflict",
+                        localContent = localBytes?.decodeToString() ?: "",
+                        serverRevision = revision,
+                        serverHash = manifestHash,
+                        serverContent = serverBytes.decodeToString(),
+                        createdAtMs = nowMs,
+                        kind = VaultNoteKind.INK,
+                        serverTitle = title,
+                    ),
+                )
+                return true
+            }
         }
         ensureDirs()
         VaultPersistenceCodec.atomicWriteBytes(
             noteFileFor(entityId, VaultNoteKind.INK),
-            document.encode(),
+            serverBytes,
         )
         upsertIndexEntry(
             VaultNoteSummary(
@@ -326,6 +351,58 @@ class LocalVaultRepository(
                 updatedAtMs = nowMs,
             ),
         )
+        return false
+    }
+
+    /**
+     * 전체 스냅샷에 존재하지 않는 로컬 캐시 항목을 정리(clean)하거나 충돌로 격리(dirty/outbox 존재)합니다.
+     * 격리된 충돌 건수를 반환합니다.
+     */
+    @Synchronized
+    fun reconcileMissingFromSnapshot(
+        seenEntityIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val currentIndex = VaultPersistenceCodec.readIndex(indexFile)
+        val outboxEntityIds = VaultPersistenceCodec.readOutbox(outboxFile).map { it.entityId }.toSet()
+        val kept = mutableListOf<VaultNoteSummary>()
+        var conflicts = 0
+
+        for (item in currentIndex) {
+            if (item.entityId in seenEntityIds) {
+                kept += item
+                continue
+            }
+            if (item.localDirty || item.entityId in outboxEntityIds) {
+                val localPayload = noteFileFor(item.entityId, item.kind)
+                    .takeIf { it.isFile }
+                    ?.readText(Charsets.UTF_8)
+                    ?: ""
+                putConflict(
+                    GalaxySyncConflict(
+                        entityId = item.entityId,
+                        path = item.path,
+                        reason = "remote deleted before resnapshot while local edits pending",
+                        localContent = localPayload,
+                        serverRevision = null,
+                        serverHash = null,
+                        serverContent = null,
+                        createdAtMs = nowMs,
+                        kind = item.kind,
+                        serverTitle = item.title,
+                    ),
+                )
+                kept += item
+                conflicts += 1
+            } else {
+                noteFileFor(item.entityId, item.kind).delete()
+            }
+        }
+
+        if (kept.size != currentIndex.size) {
+            VaultPersistenceCodec.writeIndex(indexFile, kept)
+        }
+        return conflicts
     }
 
     @Synchronized
@@ -352,6 +429,8 @@ class LocalVaultRepository(
                     serverHash = null,
                     serverContent = null,
                     createdAtMs = nowMs,
+                    kind = existing.kind,
+                    serverTitle = existing.title,
                 ),
             )
             return true
@@ -373,18 +452,31 @@ class LocalVaultRepository(
         contentHash: String?,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        VaultPersistenceCodec.writeOutbox(
-            outboxFile,
-            VaultPersistenceCodec.readOutbox(outboxFile).filterNot { it.operationId == operationId },
-        )
         val existing = VaultPersistenceCodec.readIndex(indexFile)
-            .firstOrNull { it.entityId == entityId } ?: return
+            .firstOrNull { it.entityId == entityId }
+        val nextHash = contentHash ?: existing?.contentHash ?: ""
+        val remainingOutbox = VaultPersistenceCodec.readOutbox(outboxFile)
+            .filterNot { it.operationId == operationId }
+            .map { pending ->
+                if (pending.entityId == entityId) {
+                    pending.copy(
+                        op = if (pending.kind == VaultNoteKind.INK) "upsert_ink_object" else "replace",
+                        baseRevision = revision,
+                        baseHash = nextHash,
+                    )
+                } else {
+                    pending
+                }
+            }
+        VaultPersistenceCodec.writeOutbox(outboxFile, remainingOutbox)
+        if (existing == null) return
+        val stillDirty = remainingOutbox.any { it.entityId == entityId }
         upsertIndexEntry(
             existing.copy(
                 path = path,
                 revision = revision,
-                contentHash = contentHash ?: existing.contentHash,
-                localDirty = false,
+                contentHash = nextHash,
+                localDirty = stillDirty,
                 updatedAtMs = nowMs,
             ),
         )
@@ -409,6 +501,7 @@ class LocalVaultRepository(
             .firstOrNull { it.entityId == entityId } ?: return false
         val existing = VaultPersistenceCodec.readIndex(indexFile)
             .firstOrNull { it.entityId == entityId }
+        val resolvedKind = existing?.kind ?: conflict.kind
         val serverRev = conflict.serverRevision ?: existing?.revision ?: 1L
         val serverHash = conflict.serverHash ?: existing?.contentHash ?: ""
         VaultPersistenceCodec.writeOutbox(
@@ -416,7 +509,15 @@ class LocalVaultRepository(
             VaultPersistenceCodec.readOutbox(outboxFile).filterNot { it.entityId == entityId },
         )
 
-        if (!keepLocal && conflict.serverContent != null) {
+        if (resolvedKind == VaultNoteKind.INK) {
+            resolveInkConflict(entityId, conflict, existing, keepLocal, serverRev, serverHash, nowMs)
+        } else if (!keepLocal && conflict.serverContent == null) {
+            noteFileFor(entityId, VaultNoteKind.MARKDOWN).delete()
+            VaultPersistenceCodec.writeIndex(
+                indexFile,
+                VaultPersistenceCodec.readIndex(indexFile).filterNot { it.entityId == entityId },
+            )
+        } else if (!keepLocal && conflict.serverContent != null) {
             ensureDirs()
             VaultPersistenceCodec.atomicWriteBytes(
                 noteFileFor(entityId, VaultNoteKind.MARKDOWN),
@@ -475,6 +576,82 @@ class LocalVaultRepository(
             VaultPersistenceCodec.readConflicts(conflictsFile).filterNot { it.entityId == entityId },
         )
         return true
+    }
+
+    private fun resolveInkConflict(
+        entityId: String,
+        conflict: GalaxySyncConflict,
+        existing: VaultNoteSummary?,
+        keepLocal: Boolean,
+        serverRev: Long,
+        serverHash: String,
+        nowMs: Long,
+    ) {
+        ensureDirs()
+        if (!keepLocal && conflict.serverContent.isNullOrBlank()) {
+            noteFileFor(entityId, VaultNoteKind.INK).delete()
+            VaultPersistenceCodec.writeIndex(
+                indexFile,
+                VaultPersistenceCodec.readIndex(indexFile).filterNot { it.entityId == entityId },
+            )
+        } else if (!keepLocal && !conflict.serverContent.isNullOrBlank()) {
+            val serverBytes = conflict.serverContent.encodeToByteArray()
+            val validatedDoc = decodeInkDocumentV1(serverBytes)
+            val encoded = validatedDoc.encode()
+            val effectiveHash = serverHash.ifBlank { LocalInkRepository.sha256Prefixed(encoded) }
+            VaultPersistenceCodec.atomicWriteBytes(
+                noteFileFor(entityId, VaultNoteKind.INK),
+                encoded,
+            )
+            upsertIndexEntry(
+                VaultNoteSummary(
+                    entityId = entityId,
+                    kind = VaultNoteKind.INK,
+                    path = conflict.path,
+                    title = conflict.serverTitle ?: existing?.title ?: "Galaxy 필기 노트",
+                    revision = serverRev,
+                    contentHash = effectiveHash,
+                    localDirty = false,
+                    updatedAtMs = nowMs,
+                ),
+            )
+        } else {
+            val localRaw = noteFileFor(entityId, VaultNoteKind.INK)
+                .takeIf { it.isFile }
+                ?.readBytes()
+                ?: conflict.localContent.encodeToByteArray()
+            val validatedDoc = decodeInkDocumentV1(localRaw)
+            val encoded = validatedDoc.encode()
+            VaultPersistenceCodec.atomicWriteBytes(
+                noteFileFor(entityId, VaultNoteKind.INK),
+                encoded,
+            )
+            upsertIndexEntry(
+                VaultNoteSummary(
+                    entityId = entityId,
+                    kind = VaultNoteKind.INK,
+                    path = conflict.path,
+                    title = existing?.title ?: conflict.serverTitle ?: "Galaxy 필기 노트",
+                    revision = serverRev,
+                    contentHash = serverHash,
+                    localDirty = true,
+                    updatedAtMs = nowMs,
+                ),
+            )
+            replaceOutboxForEntity(
+                GalaxyOutboxEntry(
+                    operationId = UuidV7.generate(nowMs),
+                    entityId = entityId,
+                    kind = VaultNoteKind.INK,
+                    path = conflict.path,
+                    op = "upsert_ink_object",
+                    baseRevision = serverRev,
+                    baseHash = serverHash.ifBlank { null },
+                    inkJson = encoded.decodeToString(),
+                    createdAtMs = nowMs,
+                ),
+            )
+        }
     }
 
     @Synchronized

@@ -7,6 +7,7 @@ import dev.pinkpg.knowledgeos.galaxy.storage.GalaxySyncMeta
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalVaultRepository
 import dev.pinkpg.knowledgeos.galaxy.storage.VaultNoteKind
 import dev.pinkpg.knowledgeos.ink.decodeInkDocumentV1
+import dev.pinkpg.knowledgeos.ink.encode
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -97,22 +98,19 @@ class PortableVaultSyncEngine(
             pulled += snap.pulled
             conflicts += snap.conflicts
             meta = snap.meta
-        } else {
-            when (val res = fetchChanges(origin, token, meta.lastSeq, meta.logGeneration!!)) {
-                is ChangesFetchResult.ResnapshotRequired -> {
-                    resnapshotted = true
-                    val snap = applySnapshot(origin, token, meta)
-                    pulled += snap.pulled
-                    conflicts += snap.conflicts
-                    meta = snap.meta
-                }
-                is ChangesFetchResult.Page -> {
-                    val applied = applyChangesPage(origin, token, meta, res.page)
-                    pulled += applied.pulled
-                    conflicts += applied.conflicts
-                    meta = applied.meta
-                }
+            if (snap.hadMultiplePages) {
+                val catchup = pullAllChanges(origin, token, meta)
+                pulled += catchup.pulled
+                conflicts += catchup.conflicts
+                resnapshotted = resnapshotted || catchup.resnapshotted
+                meta = catchup.meta
             }
+        } else {
+            val pull = pullAllChanges(origin, token, meta)
+            pulled += pull.pulled
+            conflicts += pull.conflicts
+            resnapshotted = resnapshotted || pull.resnapshotted
+            meta = pull.meta
         }
 
         val conflictedIds = repository.listConflicts().map { it.entityId }.toSet()
@@ -124,6 +122,7 @@ class PortableVaultSyncEngine(
             when (val submit = submitOperation(origin, token, entry)) {
                 is OpSubmitResult.Accepted -> {
                     pushed += 1
+                    // 전송 영수증의 changeSeq로 lastSeq를 앞당기지 않아 다른 기기의 중간 변경을 건너뛰지 않는다.
                     repository.recordPushReceipt(
                         operationId = entry.operationId,
                         entityId = submit.entityId,
@@ -131,15 +130,17 @@ class PortableVaultSyncEngine(
                         revision = submit.revision,
                         contentHash = submit.contentHash,
                     )
-                    if (submit.changeSeq > meta.lastSeq) {
-                        meta = meta.copy(lastSeq = submit.changeSeq)
-                        repository.saveSyncMeta(meta)
-                    }
                 }
                 is OpSubmitResult.Conflict -> {
                     conflicts += 1
-                    val serverContent = submit.currentHash?.let { hash ->
-                        runCatching { fetchBlobText(origin, token, entry.entityId, hash) }.getOrNull()
+                    val (serverContent, serverTitle) = if (entry.kind == VaultNoteKind.INK) {
+                        val remoteInk = runCatching { fetchSyncObject(origin, token, entry.entityId) }.getOrNull()
+                        Pair(remoteInk?.document?.encode()?.decodeToString(), remoteInk?.title)
+                    } else {
+                        val text = submit.currentHash?.let { hash ->
+                            runCatching { fetchBlobText(origin, token, entry.entityId, hash) }.getOrNull()
+                        }
+                        Pair(text, null)
                     }
                     repository.recordPushConflict(
                         operationId = entry.operationId,
@@ -147,15 +148,29 @@ class PortableVaultSyncEngine(
                             entityId = entry.entityId,
                             path = submit.currentPath ?: entry.path,
                             reason = submit.reason,
-                            localContent = entry.contentUtf8 ?: entry.inkJson ?: "",
+                            localContent = if (entry.kind == VaultNoteKind.INK) {
+                                entry.inkJson ?: ""
+                            } else {
+                                entry.contentUtf8 ?: ""
+                            },
                             serverRevision = submit.currentRevision,
                             serverHash = submit.currentHash,
                             serverContent = serverContent,
                             createdAtMs = System.currentTimeMillis(),
+                            kind = entry.kind,
+                            serverTitle = serverTitle,
                         ),
                     )
                 }
             }
+        }
+
+        if (pushed > 0 && meta.logGeneration != null) {
+            val afterPush = pullAllChanges(origin, token, meta)
+            pulled += afterPush.pulled
+            conflicts += afterPush.conflicts
+            resnapshotted = resnapshotted || afterPush.resnapshotted
+            meta = afterPush.meta
         }
 
         return GalaxySyncOutcome(
@@ -167,65 +182,155 @@ class PortableVaultSyncEngine(
         )
     }
 
-    private data class PullResult(val pulled: Int, val conflicts: Int, val meta: GalaxySyncMeta)
+    private data class SnapshotPullResult(
+        val pulled: Int,
+        val conflicts: Int,
+        val hadMultiplePages: Boolean,
+        val meta: GalaxySyncMeta,
+    )
 
-    private fun applySnapshot(origin: String, token: String, meta: GalaxySyncMeta): PullResult {
-        val conn = openBearer(origin, "/api/sync/v1/snapshot", "GET", token)
-        val code = conn.responseCode
-        val body = readBody(conn, code)
-        if (code == 401) throw SyncDeviceUnauthorizedException("기기 토큰이 만료/폐기되었습니다.")
-        if (code !in 200..299) throw IOException("Snapshot failed (HTTP $code): $body")
+    private data class ChangesLoopResult(
+        val pulled: Int,
+        val conflicts: Int,
+        val resnapshotted: Boolean,
+        val meta: GalaxySyncMeta,
+    )
 
-        val root = Json.parseToJsonElement(body).jsonObject
-        val syncVaultId = root.getValue("sync_vault_id").jsonPrimitive.content
-        val logGeneration = root.getValue("log_generation").jsonPrimitive.content
-        val cursor = root.getValue("snapshot_cursor").jsonPrimitive.long
-        val entities = root.getValue("entities").jsonArray
+    private data class PullResult(
+        val pulled: Int,
+        val conflicts: Int,
+        val hasMore: Boolean,
+        val meta: GalaxySyncMeta,
+    )
 
-        var pulled = 0
-        var conflicts = 0
-        for (el in entities) {
-            val obj = el.jsonObject
-            if (obj["deleted"]?.jsonPrimitive?.booleanOrNull == true) continue
-            val kind = obj.getValue("kind").jsonPrimitive.content
-            val entityId = obj.getValue("entity_id").jsonPrimitive.content
-            val path = obj.getValue("path").jsonPrimitive.content
-            val revision = obj.getValue("revision").jsonPrimitive.long
-            val contentHash = obj["content_hash"]?.jsonPrimitive?.content ?: continue
+    private fun applySnapshot(origin: String, token: String, meta: GalaxySyncMeta): SnapshotPullResult {
+        for (attempt in 0 until 3) {
+            var pulled = 0
+            var conflicts = 0
+            var pageCount = 0
+            var afterEntityId: String? = null
+            var baseSyncVaultId: String? = null
+            var baseLogGeneration: String? = null
+            var baseCursor: Long? = null
+            var generationChanged = false
+            val seenEntityIds = mutableSetOf<String>()
 
-            when (kind) {
-                "markdown" -> {
-                    val text = fetchBlobText(origin, token, entityId, contentHash)
-                    if (repository.applyRemoteMarkdown(entityId, path, revision, contentHash, text)) {
-                        conflicts += 1
-                    } else {
-                        pulled += 1
+            while (true) {
+                val query = afterEntityId?.let { "?after_entity_id=${URLEncoder.encode(it, "UTF-8")}" } ?: ""
+                val conn = openBearer(origin, "/api/sync/v1/snapshot$query", "GET", token)
+                val code = conn.responseCode
+                val body = readBody(conn, code)
+                if (code == 401) throw SyncDeviceUnauthorizedException("기기 토큰이 만료/폐기되었습니다.")
+                if (code !in 200..299) throw IOException("Snapshot failed (HTTP $code): $body")
+
+                val root = Json.parseToJsonElement(body).jsonObject
+                val syncVaultId = root.getValue("sync_vault_id").jsonPrimitive.content
+                val logGeneration = root.getValue("log_generation").jsonPrimitive.content
+                val cursor = root.getValue("snapshot_cursor").jsonPrimitive.long
+                val entities = root.getValue("entities").jsonArray
+                val nextAfter = root["next_after_entity_id"]
+                    ?.let { if (it.toString() == "null") null else it.jsonPrimitive.content }
+                    ?.takeIf { it.isNotBlank() }
+
+                pageCount += 1
+                if (baseSyncVaultId == null || baseLogGeneration == null) {
+                    baseSyncVaultId = syncVaultId
+                    baseLogGeneration = logGeneration
+                    baseCursor = cursor
+                } else if (baseSyncVaultId != syncVaultId || baseLogGeneration != logGeneration) {
+                    generationChanged = true
+                    break
+                } else if (baseCursor != null) {
+                    baseCursor = minOf(baseCursor, cursor)
+                }
+
+                for (el in entities) {
+                    val obj = el.jsonObject
+                    if (obj["deleted"]?.jsonPrimitive?.booleanOrNull == true) continue
+                    val kind = obj.getValue("kind").jsonPrimitive.content
+                    val entityId = obj.getValue("entity_id").jsonPrimitive.content
+                    val path = obj.getValue("path").jsonPrimitive.content
+                    val revision = obj.getValue("revision").jsonPrimitive.long
+                    val contentHash = obj["content_hash"]?.jsonPrimitive?.content ?: continue
+                    seenEntityIds += entityId
+
+                    when (kind) {
+                        "markdown" -> {
+                            val text = fetchBlobText(origin, token, entityId, contentHash)
+                            if (repository.applyRemoteMarkdown(entityId, path, revision, contentHash, text)) {
+                                conflicts += 1
+                            } else {
+                                pulled += 1
+                            }
+                        }
+                        "knowledge_object" -> {
+                            val syncedObj = fetchSyncObject(origin, token, entityId)
+                            if (syncedObj != null) {
+                                val inkConflicted = repository.applyRemoteInk(
+                                    entityId = entityId,
+                                    path = path,
+                                    title = syncedObj.title,
+                                    revision = revision,
+                                    manifestHash = contentHash,
+                                    document = syncedObj.document,
+                                )
+                                if (inkConflicted) conflicts += 1 else pulled += 1
+                            }
+                        }
                     }
                 }
-                "knowledge_object" -> {
-                    val syncedObj = fetchSyncObject(origin, token, entityId)
-                    if (syncedObj != null) {
-                        repository.applyRemoteInk(
-                            entityId = entityId,
-                            path = path,
-                            title = syncedObj.title,
-                            revision = revision,
-                            manifestHash = contentHash,
-                            document = syncedObj.document,
-                        )
-                        pulled += 1
-                    }
+
+                if (nextAfter == null) break
+                if (nextAfter == afterEntityId) {
+                    throw IOException("Snapshot pagination cursor did not advance")
+                }
+                afterEntityId = nextAfter
+            }
+
+            if (generationChanged) continue
+
+            conflicts += repository.reconcileMissingFromSnapshot(seenEntityIds)
+
+            val nextMeta = meta.copy(
+                syncVaultId = baseSyncVaultId,
+                logGeneration = baseLogGeneration,
+                lastSeq = baseCursor ?: 0L,
+            )
+            repository.saveSyncMeta(nextMeta)
+            return SnapshotPullResult(pulled, conflicts, pageCount > 1, nextMeta)
+        }
+
+        throw IOException("Snapshot log generation changed repeatedly during pagination")
+    }
+
+    private fun pullAllChanges(origin: String, token: String, initialMeta: GalaxySyncMeta): ChangesLoopResult {
+        var meta = initialMeta
+        var pulled = 0
+        var conflicts = 0
+        var resnapshotted = false
+
+        while (true) {
+            val gen = meta.logGeneration ?: break
+            when (val res = fetchChanges(origin, token, meta.lastSeq, gen)) {
+                is ChangesFetchResult.ResnapshotRequired -> {
+                    resnapshotted = true
+                    val snap = applySnapshot(origin, token, meta)
+                    pulled += snap.pulled
+                    conflicts += snap.conflicts
+                    meta = snap.meta
+                    if (!snap.hadMultiplePages) break
+                }
+                is ChangesFetchResult.Page -> {
+                    val prevSeq = meta.lastSeq
+                    val applied = applyChangesPage(origin, token, meta, res.page)
+                    pulled += applied.pulled
+                    conflicts += applied.conflicts
+                    meta = applied.meta
+                    if (!applied.hasMore || meta.lastSeq <= prevSeq) break
                 }
             }
         }
-
-        val nextMeta = meta.copy(
-            syncVaultId = syncVaultId,
-            logGeneration = logGeneration,
-            lastSeq = cursor,
-        )
-        repository.saveSyncMeta(nextMeta)
-        return PullResult(pulled, conflicts, nextMeta)
+        return ChangesLoopResult(pulled, conflicts, resnapshotted, meta)
     }
 
     private sealed interface ChangesFetchResult {
@@ -268,6 +373,7 @@ class PortableVaultSyncEngine(
         val syncVaultId = page.getValue("sync_vault_id").jsonPrimitive.content
         val logGeneration = page.getValue("log_generation").jsonPrimitive.content
         val nextCursor = page.getValue("next_cursor").jsonPrimitive.long
+        val hasMore = page["has_more"]?.jsonPrimitive?.booleanOrNull ?: false
         val events = page.getValue("events").jsonArray
 
         var pulled = 0
@@ -299,7 +405,7 @@ class PortableVaultSyncEngine(
                 "knowledge_object" -> {
                     val syncedObj = fetchSyncObject(origin, token, entityId)
                     if (syncedObj != null) {
-                        repository.applyRemoteInk(
+                        val inkConflicted = repository.applyRemoteInk(
                             entityId = entityId,
                             path = path,
                             title = syncedObj.title,
@@ -307,7 +413,7 @@ class PortableVaultSyncEngine(
                             manifestHash = hash,
                             document = syncedObj.document,
                         )
-                        pulled += 1
+                        if (inkConflicted) conflicts += 1 else pulled += 1
                     }
                 }
             }
@@ -319,7 +425,7 @@ class PortableVaultSyncEngine(
             lastSeq = nextCursor,
         )
         repository.saveSyncMeta(nextMeta)
-        return PullResult(pulled, conflicts, nextMeta)
+        return PullResult(pulled, conflicts, hasMore, nextMeta)
     }
 
     private sealed interface OpSubmitResult {

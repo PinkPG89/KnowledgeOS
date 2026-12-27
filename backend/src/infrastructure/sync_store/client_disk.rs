@@ -253,7 +253,6 @@ pub(super) enum RemoteEventOutcome {
     Delete(RemoteDeletePlan),
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) fn prepare_single_remote_event<F>(
     tx: &Connection,
     vault: &VaultRoot,
@@ -266,109 +265,190 @@ where
 {
     let local = load_local_entity_tx(tx, event.entity_id)?;
     let pending_ops = load_outbox_for_entity_tx(tx, event.entity_id)?;
-    let has_local_pending = !pending_ops.is_empty();
 
     if event.deleted {
-        let disk_path = local
-            .as_ref()
-            .map_or_else(|| event.path.clone(), |row| row.path.clone());
-        let disk_state = read_local_disk_file(vault, &disk_path);
-        let alt_disk_state = if disk_path == event.path {
-            LocalDiskFile::Missing
-        } else {
-            read_local_disk_file(vault, &event.path)
-        };
-
-        // Never delete unreadable (e.g. CP949) or locally modified files.
-        match (&disk_state, &alt_disk_state) {
-            (LocalDiskFile::Unreadable { reason, .. }, _) => {
-                record_conflict_tx(
-                    tx,
-                    event.entity_id,
-                    &disk_path,
-                    &format!("remote deleted unreadable local file: {reason}"),
-                    local.as_ref().map(|l| l.base_revision),
-                    pending_ops.last().and_then(|o| o.base_content.as_deref()),
-                    None,
-                    Some(event.revision),
-                    event.content_hash.as_deref(),
-                    None,
-                    now,
-                )?;
-                return Ok(RemoteEventOutcome::Conflict);
-            }
-            (_, LocalDiskFile::Unreadable { reason, .. }) => {
-                record_conflict_tx(
-                    tx,
-                    event.entity_id,
-                    &event.path,
-                    &format!("remote deleted unreadable local file: {reason}"),
-                    local.as_ref().map(|l| l.base_revision),
-                    pending_ops.last().and_then(|o| o.base_content.as_deref()),
-                    None,
-                    Some(event.revision),
-                    event.content_hash.as_deref(),
-                    None,
-                    now,
-                )?;
-                return Ok(RemoteEventOutcome::Conflict);
-            }
-            _ => {}
-        }
-
-        let (active_path, active_text) = match (&disk_state, &alt_disk_state) {
-            (LocalDiskFile::Utf8(text), _) => (disk_path.as_str(), Some(text.as_str())),
-            (_, LocalDiskFile::Utf8(text)) => (event.path.as_str(), Some(text.as_str())),
-            _ => (disk_path.as_str(), None),
-        };
-        let disk_hash = active_text.map(|text| sha256_prefixed(text.as_bytes()));
-        let disk_diverged = match (&disk_hash, local.as_ref()) {
-            (Some(hash), Some(loc)) => loc.base_hash.as_deref() != Some(hash.as_str()),
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-
-        if has_local_pending || disk_diverged {
-            let local_content = active_text
-                .map(str::to_owned)
-                .or_else(|| pending_ops.last().and_then(|o| o.submitted_content.clone()));
-            let reason = if has_local_pending {
-                "remote deleted while local edits pending"
-            } else {
-                "remote deleted while local file has unsynced edits"
-            };
-            record_conflict_tx(
-                tx,
-                event.entity_id,
-                active_path,
-                reason,
-                local.as_ref().map(|l| l.base_revision),
-                pending_ops.last().and_then(|o| o.base_content.as_deref()),
-                local_content.as_deref(),
-                Some(event.revision),
-                event.content_hash.as_deref(),
-                None,
-                now,
-            )?;
-            return Ok(RemoteEventOutcome::Conflict);
-        }
-
-        return Ok(RemoteEventOutcome::Delete(RemoteDeletePlan {
-            entity_id: event.entity_id,
-            kind: event.kind,
-            path: event.path.clone(),
-            disk_path: active_path.to_owned(),
-            expected_hash: disk_hash,
-            backup_content: active_text.map(str::to_owned),
-            revision: event.revision,
-            server_hash: event.content_hash.clone(),
-        }));
+        return prepare_remote_delete_event(tx, vault, event, local.as_ref(), &pending_ops, now);
     }
-
     if event.kind != EntityKind::Markdown {
         return Ok(RemoteEventOutcome::NoOp);
     }
+    prepare_remote_write_event(tx, vault, event, local, &pending_ops, now, fetch_content)
+}
 
+fn prepare_remote_delete_event(
+    tx: &Connection,
+    vault: &VaultRoot,
+    event: &SyncChangeEvent,
+    local: Option<&LocalEntityRow>,
+    pending_ops: &[LocalOutboxEntry],
+    now: &str,
+) -> Result<RemoteEventOutcome, SyncStoreError> {
+    let has_local_pending = !pending_ops.is_empty();
+    let base_rev = local.map(|l| l.base_revision);
+    let base_content = pending_ops.last().and_then(|o| o.base_content.as_deref());
+    let disk_path = local.map_or_else(|| event.path.clone(), |row| row.path.clone());
+    let disk_state = read_local_disk_file(vault, &disk_path);
+    let alt_disk_state = if disk_path == event.path {
+        LocalDiskFile::Missing
+    } else {
+        read_local_disk_file(vault, &event.path)
+    };
+
+    if let Some((path, reason)) =
+        first_unreadable_delete_path(&disk_path, &disk_state, &event.path, &alt_disk_state)
+    {
+        record_conflict_tx(
+            tx,
+            event.entity_id,
+            path,
+            &format!("remote deleted unreadable local file: {reason}"),
+            base_rev,
+            base_content,
+            None,
+            Some(event.revision),
+            event.content_hash.as_deref(),
+            None,
+            now,
+        )?;
+        return Ok(RemoteEventOutcome::Conflict);
+    }
+
+    let (active_path, active_text) = match (&disk_state, &alt_disk_state) {
+        (LocalDiskFile::Utf8(text), _) => (disk_path.as_str(), Some(text.as_str())),
+        (_, LocalDiskFile::Utf8(text)) => (event.path.as_str(), Some(text.as_str())),
+        _ => (disk_path.as_str(), None),
+    };
+    let disk_hash = active_text.map(|text| sha256_prefixed(text.as_bytes()));
+    let disk_diverged = match (&disk_hash, local) {
+        (Some(hash), Some(loc)) => loc.base_hash.as_deref() != Some(hash.as_str()),
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+
+    if has_local_pending || disk_diverged {
+        let local_content = active_text
+            .map(str::to_owned)
+            .or_else(|| pending_ops.last().and_then(|o| o.submitted_content.clone()));
+        let reason = if has_local_pending {
+            "remote deleted while local edits pending"
+        } else {
+            "remote deleted while local file has unsynced edits"
+        };
+        record_conflict_tx(
+            tx,
+            event.entity_id,
+            active_path,
+            reason,
+            base_rev,
+            base_content,
+            local_content.as_deref(),
+            Some(event.revision),
+            event.content_hash.as_deref(),
+            None,
+            now,
+        )?;
+        return Ok(RemoteEventOutcome::Conflict);
+    }
+
+    Ok(RemoteEventOutcome::Delete(RemoteDeletePlan {
+        entity_id: event.entity_id,
+        kind: event.kind,
+        path: event.path.clone(),
+        disk_path: active_path.to_owned(),
+        expected_hash: disk_hash,
+        backup_content: active_text.map(str::to_owned),
+        revision: event.revision,
+        server_hash: event.content_hash.clone(),
+    }))
+}
+
+fn first_unreadable_delete_path<'a>(
+    disk_path: &'a str,
+    disk_state: &'a LocalDiskFile,
+    event_path: &'a str,
+    alt_disk_state: &'a LocalDiskFile,
+) -> Option<(&'a str, &'a str)> {
+    if let LocalDiskFile::Unreadable { reason, .. } = disk_state {
+        return Some((disk_path, reason.as_str()));
+    }
+    if let LocalDiskFile::Unreadable { reason, .. } = alt_disk_state {
+        return Some((event_path, reason.as_str()));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_moved_source_conflict(
+    tx: &Connection,
+    vault: &VaultRoot,
+    event: &SyncChangeEvent,
+    prev_path: &str,
+    local: Option<&LocalEntityRow>,
+    pending_ops: &[LocalOutboxEntry],
+    server_hash: &str,
+    server_content: &str,
+    now: &str,
+) -> Result<bool, SyncStoreError> {
+    let base_rev = local.map(|l| l.base_revision);
+    let base_content = pending_ops.last().and_then(|o| o.base_content.as_deref());
+    match read_local_disk_file(vault, prev_path) {
+        LocalDiskFile::Missing => Ok(false),
+        LocalDiskFile::Unreadable { reason, .. } => {
+            record_conflict_tx(
+                tx,
+                event.entity_id,
+                prev_path,
+                &format!(
+                    "remote moved to {} while unreadable local file exists: {reason}",
+                    event.path
+                ),
+                base_rev,
+                base_content,
+                None,
+                Some(event.revision),
+                Some(server_hash),
+                Some(server_content),
+                now,
+            )?;
+            Ok(true)
+        }
+        LocalDiskFile::Utf8(prev_text) => {
+            let prev_hash = sha256_prefixed(prev_text.as_bytes());
+            let prev_diverged =
+                local.is_none_or(|loc| loc.base_hash.as_deref() != Some(prev_hash.as_str()));
+            if pending_ops.is_empty() && !prev_diverged {
+                return Ok(false);
+            }
+            record_conflict_tx(
+                tx,
+                event.entity_id,
+                prev_path,
+                &format!("remote moved to {} while local edits exist", event.path),
+                base_rev,
+                base_content,
+                Some(&prev_text),
+                Some(event.revision),
+                Some(server_hash),
+                Some(server_content),
+                now,
+            )?;
+            Ok(true)
+        }
+    }
+}
+
+fn prepare_remote_write_event<F>(
+    tx: &Connection,
+    vault: &VaultRoot,
+    event: &SyncChangeEvent,
+    local: Option<LocalEntityRow>,
+    pending_ops: &[LocalOutboxEntry],
+    now: &str,
+    fetch_content: &mut F,
+) -> Result<RemoteEventOutcome, SyncStoreError>
+where
+    F: FnMut(&SyncChangeEvent) -> Result<String, SyncStoreError>,
+{
     let server_content = fetch_content(event)?;
     let server_hash = sha256_prefixed(server_content.as_bytes());
     if event.content_hash.as_deref() != Some(server_hash.as_str()) {
@@ -383,55 +463,22 @@ where
         .filter(|prev| !prev.deleted && prev.path != event.path)
         .map(|prev| prev.path.clone());
 
-    // 1. Inspect the previous path first when the remote entity moved/renamed.
-    if let Some(prev_path) = previous_path.as_deref() {
-        match read_local_disk_file(vault, prev_path) {
-            LocalDiskFile::Unreadable { reason, .. } => {
-                record_conflict_tx(
-                    tx,
-                    event.entity_id,
-                    prev_path,
-                    &format!(
-                        "remote moved to {} while unreadable local file exists: {reason}",
-                        event.path
-                    ),
-                    local.as_ref().map(|l| l.base_revision),
-                    pending_ops.last().and_then(|o| o.base_content.as_deref()),
-                    None,
-                    Some(event.revision),
-                    Some(&server_hash),
-                    Some(&server_content),
-                    now,
-                )?;
-                return Ok(RemoteEventOutcome::Conflict);
-            }
-            LocalDiskFile::Utf8(prev_text) => {
-                let prev_hash = sha256_prefixed(prev_text.as_bytes());
-                let prev_diverged = local
-                    .as_ref()
-                    .is_none_or(|loc| loc.base_hash.as_deref() != Some(prev_hash.as_str()));
-                if has_local_pending || prev_diverged {
-                    record_conflict_tx(
-                        tx,
-                        event.entity_id,
-                        prev_path,
-                        &format!("remote moved to {} while local edits exist", event.path),
-                        local.as_ref().map(|l| l.base_revision),
-                        pending_ops.last().and_then(|o| o.base_content.as_deref()),
-                        Some(&prev_text),
-                        Some(event.revision),
-                        Some(&server_hash),
-                        Some(&server_content),
-                        now,
-                    )?;
-                    return Ok(RemoteEventOutcome::Conflict);
-                }
-            }
-            LocalDiskFile::Missing => {}
-        }
+    if let Some(prev_path) = previous_path.as_deref()
+        && check_moved_source_conflict(
+            tx,
+            vault,
+            event,
+            prev_path,
+            local.as_ref(),
+            pending_ops,
+            &server_hash,
+            &server_content,
+            now,
+        )?
+    {
+        return Ok(RemoteEventOutcome::Conflict);
     }
 
-    // 2. Inspect destination path state (distinguish Missing vs Utf8 vs Unreadable).
     let dest_disk = read_local_disk_file(vault, &event.path);
     if let LocalDiskFile::Unreadable { reason, .. } = &dest_disk {
         record_conflict_tx(
@@ -451,17 +498,13 @@ where
     }
 
     let disk_content = dest_disk.as_utf8().map(str::to_owned);
-    let disk_diverged_from_base = match (&disk_content, local.as_ref()) {
-        (Some(disk), _) if previous_path.is_some() => disk != &server_content,
-        (Some(disk), Some(loc)) => {
-            let disk_hash = sha256_prefixed(disk.as_bytes());
-            loc.base_hash.as_deref() != Some(disk_hash.as_str()) && disk != &server_content
-        }
-        (Some(disk), None) => disk != &server_content,
-        (None, _) => false,
-    };
-
-    if has_local_pending || disk_diverged_from_base {
+    let disk_diverged = is_destination_diverged(
+        disk_content.as_deref(),
+        local.as_ref(),
+        previous_path.is_some(),
+        &server_content,
+    );
+    if !pending_ops.is_empty() || disk_diverged {
         let local_content =
             disk_content.or_else(|| pending_ops.last().and_then(|o| o.submitted_content.clone()));
         if local_content.as_deref() != Some(server_content.as_str()) {
@@ -492,6 +535,27 @@ where
         server_hash,
         server_content,
     }))
+}
+
+fn is_destination_diverged(
+    disk_content: Option<&str>,
+    local: Option<&LocalEntityRow>,
+    is_move: bool,
+    server_content: &str,
+) -> bool {
+    let Some(disk) = disk_content else {
+        return false;
+    };
+    if is_move {
+        return disk != server_content;
+    }
+    match local {
+        Some(loc) => {
+            let disk_hash = sha256_prefixed(disk.as_bytes());
+            loc.base_hash.as_deref() != Some(disk_hash.as_str()) && disk != server_content
+        }
+        None => disk != server_content,
+    }
 }
 
 pub(super) fn write_local_markdown(
@@ -608,22 +672,44 @@ pub(super) fn scan_local_markdown(
         segments.push(name.clone());
         if meta.is_dir() {
             scan_local_markdown(&entry.path(), segments, max_bytes, out, unreadable_paths)?;
-        } else if meta.is_file() && Path::new(&name).extension().is_some_and(|ext| ext == "md") {
-            let rel = segments.join("/");
-            if MarkdownPath::parse(&rel).is_ok() {
-                if meta.len() <= max_bytes {
-                    if let Ok(text) = fs::read_to_string(entry.path()) {
-                        out.insert(rel, text);
-                    } else {
-                        // Preserve unreadable / non-UTF-8 files without mistaking them for deleted.
-                        unreadable_paths.insert(rel);
-                    }
-                } else {
-                    unreadable_paths.insert(rel);
-                }
-            }
+        } else if meta.is_file() {
+            record_scanned_markdown(
+                &entry.path(),
+                &name,
+                meta.len(),
+                max_bytes,
+                segments,
+                out,
+                unreadable_paths,
+            );
         }
         segments.pop();
     }
     Ok(())
+}
+
+fn record_scanned_markdown(
+    path: &Path,
+    name: &str,
+    size_bytes: u64,
+    max_bytes: u64,
+    segments: &[String],
+    out: &mut BTreeMap<String, String>,
+    unreadable_paths: &mut HashSet<String>,
+) {
+    if Path::new(name).extension().is_none_or(|ext| ext != "md") {
+        return;
+    }
+    let rel = segments.join("/");
+    if MarkdownPath::parse(&rel).is_err() {
+        return;
+    }
+    if size_bytes <= max_bytes
+        && let Ok(text) = fs::read_to_string(path)
+    {
+        out.insert(rel, text);
+    } else {
+        // Preserve unreadable / oversized / non-UTF-8 files without mistaking them for deleted.
+        unreadable_paths.insert(rel);
+    }
 }

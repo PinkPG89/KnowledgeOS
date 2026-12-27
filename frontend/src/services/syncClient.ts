@@ -71,9 +71,6 @@ export async function saveOfflineDocumentEdit(
     localDirty: true,
     updatedAt: timestamp,
   }
-  await store.putDocument(updated)
-  await store.deleteOutboxByEntityId(entityId)
-
   const entry: OfflineOutboxRecord = {
     operationId: generateOperationId(),
     entityId: existing.entityId,
@@ -84,7 +81,7 @@ export async function saveOfflineDocumentEdit(
     contentUtf8: newContent,
     createdAt: timestamp,
   }
-  await store.putOutbox(entry)
+  await store.saveDocumentAndOutboxAtomic(updated, entry)
   return updated
 }
 
@@ -167,36 +164,36 @@ export async function runPwaSyncCycle(options: {
     pulled += res.pulled
     conflicts += res.conflicts
     meta = res.meta
-  } else {
-    const changeResult = await client.getChanges(deviceAuth, meta.lastSeq, meta.logGeneration)
-    if (changeResult.kind === 'resnapshot_required') {
-      resnapshotted = true
-      const res = await applySnapshot(store, client, deviceAuth, meta, selectedPaths)
-      pulled += res.pulled
-      conflicts += res.conflicts
-      meta = res.meta
-    } else {
-      const res = await applyChangesPage(
-        store,
-        client,
-        deviceAuth,
-        meta,
-        changeResult.page,
-        selectedPaths,
-      )
-      pulled += res.pulled
-      conflicts += res.conflicts
-      meta = res.meta
+    // 다중 페이지 스냅샷 순회 도중 다른 기기가 기록한 변경분을 첫 페이지 커서부터 이어받는다.
+    if (res.hadMultiplePages) {
+      const catchup = await pullAllChanges(store, client, deviceAuth, meta, selectedPaths)
+      pulled += catchup.pulled
+      conflicts += catchup.conflicts
+      resnapshotted = resnapshotted || catchup.resnapshotted
+      meta = catchup.meta
     }
+  } else {
+    const pull = await pullAllChanges(store, client, deviceAuth, meta, selectedPaths)
+    pulled += pull.pulled
+    conflicts += pull.conflicts
+    resnapshotted = resnapshotted || pull.resnapshotted
+    meta = pull.meta
   }
 
-  const pushResult = await flushPendingOutbox(store, client, deviceAuth, meta)
+  const pushResult = await flushPendingOutbox(store, client, deviceAuth)
+  if (pushResult.pushed > 0 && meta.logGeneration) {
+    const afterPush = await pullAllChanges(store, client, deviceAuth, meta, selectedPaths)
+    pulled += afterPush.pulled
+    conflicts += afterPush.conflicts
+    resnapshotted = resnapshotted || afterPush.resnapshotted
+    meta = afterPush.meta
+  }
   return {
     pulled,
     pushed: pushResult.pushed,
     conflicts: conflicts + pushResult.conflicts,
     resnapshotted,
-    lastSeq: pushResult.meta.lastSeq,
+    lastSeq: meta.lastSeq,
   }
 }
 
@@ -232,44 +229,163 @@ async function ensureRegisteredDevice(
   return next
 }
 
+const MAX_SNAPSHOT_GENERATION_RETRIES = 3
+
 async function applySnapshot(
   store: OfflineSyncStore,
   client: SyncApiClient,
   deviceToken: string,
   meta: OfflineSyncMeta,
   selectedPaths?: ReadonlySet<string>,
-): Promise<{ pulled: number; conflicts: number; meta: OfflineSyncMeta }> {
-  const page = await client.getSnapshot(deviceToken)
+): Promise<{
+  pulled: number
+  conflicts: number
+  hadMultiplePages: boolean
+  meta: OfflineSyncMeta
+}> {
+  for (let attempt = 0; attempt < MAX_SNAPSHOT_GENERATION_RETRIES; attempt += 1) {
+    let pulled = 0
+    let conflicts = 0
+    let pageCount = 0
+    let afterEntityId: string | undefined
+    let baseSyncVaultId: string | null = null
+    let baseLogGeneration: string | null = null
+    // 첫 페이지의 가장 보수적인 snapshot_cursor를 유지해 페이지 순회 도중 다른 기기의 변경을 놓치지 않는다.
+    let baseCursor: number | null = null
+    let generationChanged = false
+    const seenEntityIds = new Set<string>()
+
+    for (;;) {
+      const page = await client.getSnapshot(deviceToken, afterEntityId)
+      pageCount += 1
+      if (baseSyncVaultId === null || baseLogGeneration === null) {
+        baseSyncVaultId = page.sync_vault_id
+        baseLogGeneration = page.log_generation
+        baseCursor = page.snapshot_cursor
+      } else if (
+        baseSyncVaultId !== page.sync_vault_id ||
+        baseLogGeneration !== page.log_generation
+      ) {
+        generationChanged = true
+        break
+      } else if (baseCursor !== null) {
+        baseCursor = Math.min(baseCursor, page.snapshot_cursor)
+      }
+
+      for (const entity of page.entities) {
+        if (entity.deleted || entity.kind !== 'markdown' || !entity.content_hash) continue
+        seenEntityIds.add(entity.entity_id)
+        const outcome = await reconcileRemoteMarkdown({
+          store,
+          client,
+          deviceToken,
+          entityId: entity.entity_id,
+          path: entity.path,
+          revision: entity.revision,
+          contentHash: entity.content_hash,
+          updatedAt: entity.updated_at,
+          conflictReason: 'concurrent offline edit during snapshot',
+          selectedPaths,
+        })
+        if (outcome === 'pulled') pulled += 1
+        else if (outcome === 'conflict') conflicts += 1
+      }
+
+      if (!page.next_after_entity_id) {
+        break
+      }
+      if (page.next_after_entity_id === afterEntityId) {
+        throw new Error('Snapshot pagination cursor did not advance')
+      }
+      afterEntityId = page.next_after_entity_id
+    }
+
+    if (generationChanged) {
+      continue
+    }
+
+    // 서버 스냅샷은 삭제 항목을 제외하므로 기존 캐시에만 남은 항목을 정리·격리한다.
+    const existingDocs = await store.listDocuments()
+    const outboxEntityIds = new Set((await store.listOutbox()).map((o) => o.entityId))
+    for (const existing of existingDocs) {
+      if (seenEntityIds.has(existing.entityId)) continue
+      if (existing.localDirty || outboxEntityIds.has(existing.entityId)) {
+        await store.putConflict({
+          entityId: existing.entityId,
+          path: existing.path,
+          reason: 'remote deleted before resnapshot while local offline edit pending',
+          localContent: existing.content,
+          serverRevision: null,
+          serverHash: null,
+          serverContent: null,
+          createdAt: nowIso(),
+        })
+        conflicts += 1
+      } else {
+        await store.deleteDocument(existing.entityId)
+      }
+    }
+
+    const nextMeta: OfflineSyncMeta = {
+      ...meta,
+      syncVaultId: baseSyncVaultId,
+      logGeneration: baseLogGeneration,
+      lastSeq: baseCursor ?? 0,
+      updatedAt: nowIso(),
+    }
+    await store.putMeta(nextMeta)
+    return { pulled, conflicts, hadMultiplePages: pageCount > 1, meta: nextMeta }
+  }
+
+  throw new Error('Snapshot log generation changed repeatedly during pagination')
+}
+
+async function pullAllChanges(
+  store: OfflineSyncStore,
+  client: SyncApiClient,
+  deviceToken: string,
+  initialMeta: OfflineSyncMeta,
+  selectedPaths?: ReadonlySet<string>,
+): Promise<{ pulled: number; conflicts: number; resnapshotted: boolean; meta: OfflineSyncMeta }> {
+  let meta = initialMeta
   let pulled = 0
   let conflicts = 0
+  let resnapshotted = false
 
-  for (const entity of page.entities) {
-    if (entity.deleted || entity.kind !== 'markdown' || !entity.content_hash) continue
-    const outcome = await reconcileRemoteMarkdown({
+  for (;;) {
+    if (!meta.logGeneration) break
+    const changeResult = await client.getChanges(deviceToken, meta.lastSeq, meta.logGeneration)
+    if (changeResult.kind === 'resnapshot_required') {
+      resnapshotted = true
+      const snap = await applySnapshot(store, client, deviceToken, meta, selectedPaths)
+      pulled += snap.pulled
+      conflicts += snap.conflicts
+      meta = snap.meta
+      if (snap.hadMultiplePages) {
+        continue
+      }
+      break
+    }
+
+    const prevSeq = meta.lastSeq
+    const applied = await applyChangesPage(
       store,
       client,
       deviceToken,
-      entityId: entity.entity_id,
-      path: entity.path,
-      revision: entity.revision,
-      contentHash: entity.content_hash,
-      updatedAt: entity.updated_at,
-      conflictReason: 'concurrent offline edit during snapshot',
+      meta,
+      changeResult.page,
       selectedPaths,
-    })
-    if (outcome === 'pulled') pulled += 1
-    else if (outcome === 'conflict') conflicts += 1
+    )
+    pulled += applied.pulled
+    conflicts += applied.conflicts
+    meta = applied.meta
+
+    if (!changeResult.page.has_more || changeResult.page.next_cursor <= prevSeq) {
+      break
+    }
   }
 
-  const nextMeta: OfflineSyncMeta = {
-    ...meta,
-    syncVaultId: page.sync_vault_id,
-    logGeneration: page.log_generation,
-    lastSeq: page.snapshot_cursor,
-    updatedAt: nowIso(),
-  }
-  await store.putMeta(nextMeta)
-  return { pulled, conflicts, meta: nextMeta }
+  return { pulled, conflicts, resnapshotted, meta }
 }
 
 async function applyChangesPage(
@@ -402,9 +518,7 @@ async function flushPendingOutbox(
   store: OfflineSyncStore,
   client: SyncApiClient,
   deviceToken: string,
-  initialMeta: OfflineSyncMeta,
-): Promise<{ pushed: number; conflicts: number; meta: OfflineSyncMeta }> {
-  let meta = initialMeta
+): Promise<{ pushed: number; conflicts: number }> {
   const currentConflicts = new Set((await store.listConflicts()).map((c) => c.entityId))
   const outbox = await store.listOutbox()
   let pushed = 0
@@ -432,21 +546,15 @@ async function flushPendingOutbox(
     const submit = await client.submitOperation(deviceToken, entry.operationId, opPayload)
     if (submit.kind === 'ok') {
       pushed += 1
-      await store.deleteOutboxByOperationId(entry.operationId)
-      const doc = await store.getDocument(entry.entityId)
-      if (doc) {
-        await store.putDocument({
-          ...doc,
-          revision: submit.receipt.revision,
-          contentHash: submit.receipt.content_hash ?? doc.contentHash,
-          localDirty: false,
-          updatedAt: nowIso(),
-        })
-      }
-      if (submit.receipt.change_seq > meta.lastSeq) {
-        meta = { ...meta, lastSeq: submit.receipt.change_seq, updatedAt: nowIso() }
-        await store.putMeta(meta)
-      }
+      // 전송 영수증으로 lastSeq를 앞당기지 않는다(다른 기기 중간 시퀀스 건너뛰기 방지).
+      // 작업 ID별로 반영하여 전송 도중 후속 편집이 생겼으면 localDirty=true와 새 outbox를 보존한다.
+      await store.applyPushReceiptAtomic({
+        operationId: entry.operationId,
+        entityId: entry.entityId,
+        revision: submit.receipt.revision,
+        contentHash: submit.receipt.content_hash ?? null,
+        updatedAt: nowIso(),
+      })
     } else {
       conflicts += 1
       let serverContent: string | null = null
@@ -461,11 +569,16 @@ async function flushPendingOutbox(
           serverContent = null
         }
       }
+      const latestOutbox = await store.listOutbox()
+      const newerEntry = latestOutbox.find(
+        (item) => item.entityId === entry.entityId && item.operationId !== entry.operationId,
+      )
+      const latestDoc = await store.getDocument(entry.entityId)
       const conflict: OfflineConflictRecord = {
         entityId: entry.entityId,
         path: submit.details.current_path ?? entry.path,
         reason: submit.details.reason ?? 'sync_conflict',
-        localContent: entry.contentUtf8,
+        localContent: newerEntry?.contentUtf8 ?? latestDoc?.content ?? entry.contentUtf8,
         serverRevision: submit.details.current_revision ?? null,
         serverHash: submit.details.current_hash ?? null,
         serverContent,
@@ -476,5 +589,5 @@ async function flushPendingOutbox(
     }
   }
 
-  return { pushed, conflicts, meta }
+  return { pushed, conflicts }
 }

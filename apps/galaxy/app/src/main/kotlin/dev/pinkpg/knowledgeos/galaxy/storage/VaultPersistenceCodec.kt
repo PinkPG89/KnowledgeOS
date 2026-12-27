@@ -141,6 +141,9 @@ internal object VaultPersistenceCodec {
                     serverHash = obj["server_hash"]?.jsonPrimitive?.content,
                     serverContent = obj["server_content"]?.jsonPrimitive?.content,
                     createdAtMs = obj.getValue("created_at_ms").jsonPrimitive.long,
+                    kind = obj["kind"]?.jsonPrimitive?.content?.let(VaultNoteKind::fromWire)
+                        ?: VaultNoteKind.MARKDOWN,
+                    serverTitle = obj["server_title"]?.jsonPrimitive?.content,
                 )
             }
         }.getOrDefault(emptyList())
@@ -152,12 +155,14 @@ internal object VaultPersistenceCodec {
                 add(
                     buildJsonObject {
                         put("entity_id", item.entityId)
+                        put("kind", item.kind.wire)
                         put("path", item.path)
                         put("reason", item.reason)
                         put("local_content", item.localContent)
                         item.serverRevision?.let { put("server_revision", it) }
                         item.serverHash?.let { put("server_hash", it) }
                         item.serverContent?.let { put("server_content", it) }
+                        item.serverTitle?.let { put("server_title", it) }
                         put("created_at_ms", item.createdAtMs)
                     },
                 )

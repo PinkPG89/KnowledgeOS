@@ -73,6 +73,14 @@ export interface LocalSearchHit {
   localDirty: boolean
 }
 
+export interface PushReceiptUpdate {
+  operationId: string
+  entityId: string
+  revision: number
+  contentHash: string | null
+  updatedAt: string
+}
+
 export interface OfflineSyncStore {
   readonly namespace: string
   getMeta(): Promise<OfflineSyncMeta | null>
@@ -85,6 +93,10 @@ export interface OfflineSyncStore {
   putOutbox(entry: OfflineOutboxRecord): Promise<void>
   deleteOutboxByOperationId(operationId: string): Promise<void>
   deleteOutboxByEntityId(entityId: string): Promise<void>
+  /** 본문과 전송 대기열을 단일 트랜잭션으로 원자 저장한다(용량 초과 시 양쪽 롤백). */
+  saveDocumentAndOutboxAtomic(doc: OfflineDocumentRecord, entry: OfflineOutboxRecord): Promise<void>
+  /** 전송 완료 영수증을 작업 ID 기준으로 반영하며, 전송 중 후속 편집이 있으면 localDirty와 새 outbox를 보존한다. */
+  applyPushReceiptAtomic(update: PushReceiptUpdate): Promise<void>
   listConflicts(): Promise<OfflineConflictRecord[]>
   putConflict(conflict: OfflineConflictRecord): Promise<void>
   deleteConflict(entityId: string): Promise<void>
@@ -237,6 +249,95 @@ export class IndexedDbOfflineSyncStore implements OfflineSyncStore {
     }
   }
 
+  async saveDocumentAndOutboxAtomic(
+    doc: OfflineDocumentRecord,
+    entry: OfflineOutboxRecord,
+  ): Promise<void> {
+    const db = await this.openDatabase()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_DOCUMENTS, STORE_OUTBOX], 'readwrite')
+      const docStore = tx.objectStore(STORE_DOCUMENTS)
+      const outboxStore = tx.objectStore(STORE_OUTBOX)
+      const existingReq = outboxStore.getAll() as IDBRequest<OfflineOutboxRecord[]>
+      existingReq.onsuccess = () => {
+        for (const item of existingReq.result ?? []) {
+          if (item.entityId === doc.entityId) {
+            outboxStore.delete(item.operationId)
+          }
+        }
+        docStore.put(doc)
+        outboxStore.put(entry)
+      }
+      tx.oncomplete = () => resolve()
+      const fail = () => {
+        const err = tx.error ?? existingReq.error ?? new Error('IndexedDB atomic edit failed')
+        reject(isQuotaExceededError(err) ? new OfflineStorageQuotaError() : err)
+      }
+      tx.onerror = fail
+      tx.onabort = fail
+    })
+  }
+
+  async applyPushReceiptAtomic(update: PushReceiptUpdate): Promise<void> {
+    const db = await this.openDatabase()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_DOCUMENTS, STORE_OUTBOX], 'readwrite')
+      const docStore = tx.objectStore(STORE_DOCUMENTS)
+      const outboxStore = tx.objectStore(STORE_OUTBOX)
+
+      outboxStore.delete(update.operationId)
+      const allOutboxReq = outboxStore.getAll() as IDBRequest<OfflineOutboxRecord[]>
+      const docReq = docStore.get(update.entityId) as IDBRequest<OfflineDocumentRecord | undefined>
+
+      let outboxItems: OfflineOutboxRecord[] | null = null
+      let docItem: OfflineDocumentRecord | undefined
+      let docLoaded = false
+
+      const tryFinalize = () => {
+        if (outboxItems === null || !docLoaded) return
+        const remainingForEntity = outboxItems.filter(
+          (item) => item.entityId === update.entityId && item.operationId !== update.operationId,
+        )
+        const nextHash = update.contentHash ?? docItem?.contentHash ?? ''
+        for (const pending of remainingForEntity) {
+          outboxStore.put({
+            ...pending,
+            op: 'replace',
+            baseRevision: update.revision,
+            baseHash: nextHash,
+          })
+        }
+        if (docItem) {
+          docStore.put({
+            ...docItem,
+            revision: update.revision,
+            contentHash: nextHash,
+            localDirty: remainingForEntity.length > 0,
+            updatedAt: update.updatedAt,
+          })
+        }
+      }
+
+      allOutboxReq.onsuccess = () => {
+        outboxItems = allOutboxReq.result ?? []
+        tryFinalize()
+      }
+      docReq.onsuccess = () => {
+        docItem = docReq.result
+        docLoaded = true
+        tryFinalize()
+      }
+
+      tx.oncomplete = () => resolve()
+      const fail = () => {
+        const err = tx.error ?? new Error('IndexedDB receipt update failed')
+        reject(isQuotaExceededError(err) ? new OfflineStorageQuotaError() : err)
+      }
+      tx.onerror = fail
+      tx.onabort = fail
+    })
+  }
+
   async listConflicts(): Promise<OfflineConflictRecord[]> {
     const items = await this.execute<OfflineConflictRecord[]>(STORE_CONFLICTS, 'readonly', (s) =>
       s.getAll(),
@@ -356,13 +457,21 @@ export class InMemoryOfflineSyncStore implements OfflineSyncStore {
     this.quotaLimitBytes = limit
   }
 
-  private assertQuota(additionalBytes: number) {
-    if (this.quotaLimitBytes === null) return
-    let current = 0
+  private usedBytes(): number {
+    const encoder = new TextEncoder()
+    let total = 0
     for (const doc of this.docs.values()) {
-      current += new TextEncoder().encode(doc.content).byteLength
+      total += encoder.encode(doc.content).byteLength
     }
-    if (current + additionalBytes > this.quotaLimitBytes) {
+    for (const entry of this.outbox.values()) {
+      total += encoder.encode(entry.contentUtf8).byteLength
+    }
+    return total
+  }
+
+  private assertQuota(deltaBytes: number) {
+    if (this.quotaLimitBytes === null) return
+    if (this.usedBytes() + deltaBytes > this.quotaLimitBytes) {
       throw new OfflineStorageQuotaError()
     }
   }
@@ -419,6 +528,64 @@ export class InMemoryOfflineSyncStore implements OfflineSyncStore {
       if (entry.entityId === entityId) {
         this.outbox.delete(opId)
       }
+    }
+  }
+
+  async saveDocumentAndOutboxAtomic(
+    doc: OfflineDocumentRecord,
+    entry: OfflineOutboxRecord,
+  ): Promise<void> {
+    const encoder = new TextEncoder()
+    const prevDocBytes = this.docs.has(doc.entityId)
+      ? encoder.encode(this.docs.get(doc.entityId)?.content ?? '').byteLength
+      : 0
+    let prevOutboxBytes = 0
+    for (const existing of this.outbox.values()) {
+      if (existing.entityId === doc.entityId) {
+        prevOutboxBytes += encoder.encode(existing.contentUtf8).byteLength
+      }
+    }
+    const nextDocBytes = encoder.encode(doc.content).byteLength
+    const nextOutboxBytes = encoder.encode(entry.contentUtf8).byteLength
+    const delta = nextDocBytes + nextOutboxBytes - (prevDocBytes + prevOutboxBytes)
+    // 용량 검사에 실패하면 기존 문서와 기존 대기열을 전혀 건드리지 않고 원자적으로 롤백한다.
+    this.assertQuota(delta)
+
+    for (const [opId, existing] of this.outbox.entries()) {
+      if (existing.entityId === doc.entityId) {
+        this.outbox.delete(opId)
+      }
+    }
+    this.docs.set(doc.entityId, { ...doc })
+    this.outbox.set(entry.operationId, { ...entry })
+  }
+
+  async applyPushReceiptAtomic(update: PushReceiptUpdate): Promise<void> {
+    this.outbox.delete(update.operationId)
+    const doc = this.docs.get(update.entityId)
+    const nextHash = update.contentHash ?? doc?.contentHash ?? ''
+
+    let hasRemainingForEntity = false
+    for (const [opId, pending] of this.outbox.entries()) {
+      if (pending.entityId === update.entityId) {
+        hasRemainingForEntity = true
+        this.outbox.set(opId, {
+          ...pending,
+          op: 'replace',
+          baseRevision: update.revision,
+          baseHash: nextHash,
+        })
+      }
+    }
+
+    if (doc) {
+      this.docs.set(update.entityId, {
+        ...doc,
+        revision: update.revision,
+        contentHash: nextHash,
+        localDirty: hasRemainingForEntity,
+        updatedAt: update.updatedAt,
+      })
     }
   }
 

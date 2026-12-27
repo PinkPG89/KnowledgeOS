@@ -81,7 +81,7 @@ export type OperationSubmitResult =
 export interface SyncApiClient {
   registerDevice(deviceName: string): Promise<RegisterDeviceDto>
   revokeDevice(deviceId: string): Promise<void>
-  getSnapshot(deviceToken: string): Promise<SnapshotPageDto>
+  getSnapshot(deviceToken: string, afterEntityId?: string): Promise<SnapshotPageDto>
   getChanges(deviceToken: string, cursor: number, logGeneration: string): Promise<ChangesResult>
   submitOperation(
     deviceToken: string,
@@ -133,8 +133,11 @@ export class HttpSyncApiClient implements SyncApiClient {
     }
   }
 
-  async getSnapshot(deviceAuth: string): Promise<SnapshotPageDto> {
-    const response = await this.fetchImpl('/api/sync/v1/snapshot', {
+  async getSnapshot(deviceAuth: string, afterEntityId?: string): Promise<SnapshotPageDto> {
+    const query = afterEntityId
+      ? `?${new URLSearchParams({ after_entity_id: afterEntityId }).toString()}`
+      : ''
+    const response = await this.fetchImpl(`/api/sync/v1/snapshot${query}`, {
       method: 'GET',
       credentials: 'same-origin',
       headers: this.authHeaders(deviceAuth),

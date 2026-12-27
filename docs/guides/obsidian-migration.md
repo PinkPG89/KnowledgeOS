@@ -37,13 +37,17 @@ KnowledgeOS application source repository에 사용자 문서를 복사하지 �
 
 ## 전환 단계
 
-### Phase 1: Initial Copy (완료)
+### Phase 1: Initial Copy 및 안전한 재실행
 
 ```bash
 ./scripts/migrate-obsidian-vault.sh --dry-run
 ./scripts/migrate-obsidian-vault.sh --execute
 ./scripts/migrate-obsidian-vault.sh --verify
 ```
+
+- `--dry-run`은 실제 대상 디렉터리(`imports/obsidian/`, `_trash/obsidian/`)가 존재하면 해당 대상과 SHA-256을 사전 비교해 신규 파일과 수정 충돌을 함께 보고한다.
+- `--execute` 재실행 시 활성 노트 또는 휴지통에 대상만 수정된 파일(해시 불일치)이 있으면 **기본적으로 중단(exit 3)** 하여 대상 편집본을 덮어쓰지 않는다.
+- 기존 대상 편집본을 유지하면서 신규 파일만 반영하고 충돌한 원본 사본을 따로 보존하려면 `./scripts/migrate-obsidian-vault.sh --execute --preserve-target`를 사용한다. 충돌 원본은 `${TARGET_ROOT}/import-conflicts/<timestamp>/{active,trash}/`에 `0700/0600` 권한으로 분리 저장된다.
 
 - 초기 복제 결과: 활성 콘텐츠 43개(`imports/obsidian/`), 기존 휴지통 7개(`_trash/obsidian/`), hidden entry 0개, source·target checksum 일치 확인. source `/data/AppData/obsidian`은 무손실 유지.
 - 2026-12-13 Mac mini(arm64) 합성 Vault 검증: 한글·공백 경로, 동명 노트, YAML, 링크, PNG, PDF, Canvas·Bases·Excalidraw 파일 8개 SHA-256 일치 확인.
@@ -69,7 +73,7 @@ Mac에서 기존 Vault 사본을 열고 일상적인 노트 작업을 이어갈 
 ### Phase 3: Write Freeze 및 Final Sync
 
 1. Obsidian, Syncthing과 AI writer를 일시 중지한다(SilverBullet은 2026-08-15 퇴역 완료).
-2. source Vault snapshot 생성 → migration script 재실행 및 checksum 검증 → application state archive 생성.
+2. source Vault snapshot 생성 → `--dry-run`으로 실제 대상과의 차이·충돌 사전 확인 → 충돌이 없으면 `--execute` 및 `--verify`, 대상 수정본이 있으면 `--execute --preserve-target`로 두 버전의 SHA-256을 보존한 뒤 수동 병합 → application state archive 생성.
 3. k3s 정식 배포 정의에서 검증한 Vault 저장소와 영속 상태를 연결한다. 운영 계정의 Vaultwarden·ExternalSecret 연결, 모니터링 등록, 중앙 DB와 파일의 일관된 백업 및 격리 복원을 확인한다. 합성 Vault 리허설 절차는 [k3s 가이드](../../deploy/k3s/README.md)를 따른다.
 
 ### Phase 4: Cutover Validation
