@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{fmt, io, path::Path, sync::Arc};
 
 use crate::{
     application::{
@@ -29,6 +29,37 @@ use crate::{
     native_provisioning::{NativeProvisioningResources, NativeProvisioningResourcesError},
 };
 
+type VaultWriteProbeFn = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
+
+/// `/api/ready`에서 Vault 쓰기 가능 여부를 검증하는 교체 가능한 프로브입니다.
+#[derive(Clone)]
+pub struct VaultWriteProbe(Arc<VaultWriteProbeFn>);
+
+impl VaultWriteProbe {
+    #[must_use]
+    pub fn new<F>(probe: F) -> Self
+    where
+        F: Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+    {
+        Self(Arc::new(probe))
+    }
+
+    /// 지정된 Vault 디렉터리에 대한 쓰기 프로브를 실행합니다.
+    ///
+    /// # Errors
+    ///
+    /// 프로브가 쓰기 장애(권한 거부, 용량 부족, I/O 오류 등)를 감지하면 [`io::Error`]를 반환합니다.
+    pub fn check(&self, vault_root: &Path) -> io::Result<()> {
+        (self.0)(vault_root)
+    }
+}
+
+impl fmt::Debug for VaultWriteProbe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VaultWriteProbe(..)")
+    }
+}
+
 /// HTTP·MCP·IPC 핸들러가 공유하는 검증 완료된 전역 애플리케이션 상태입니다.
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -41,6 +72,8 @@ pub struct AppState {
     pub config: AppConfig,
     /// 물리적 파일 시스템 경계와 symlink 격리를 강제하는 Vault 루트
     pub vault: VaultRoot,
+    /// `/api/ready`에서 기본 파일시스템 쓰기 프로브를 대체할 테스트용 프로브 (선택)
+    pub(crate) vault_write_probe: Option<VaultWriteProbe>,
     pub markdown_reader: MarkdownReader,
     /// 허용된 이미지·PDF 첨부파일의 원본 바이트 판독기
     pub attachment_reader: AttachmentReader,
@@ -99,6 +132,28 @@ impl AppState {
     pub fn with_hosted_auth(mut self, store: Arc<dyn HostedAuthStore>) -> Self {
         self.hosted_auth = Some(store);
         self
+    }
+
+    /// `/api/ready`의 Vault 쓰기 프로브를 대체 구현으로 주입합니다(격리 장애 모의 테스트용).
+    #[must_use]
+    pub fn with_vault_write_probe<F>(mut self, probe: F) -> Self
+    where
+        F: Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+    {
+        self.vault_write_probe = Some(VaultWriteProbe::new(probe));
+        self
+    }
+
+    /// 현재 서버 구성이 Vault 쓰기를 필수적으로 요구하는지 반환합니다.
+    ///
+    /// 호스팅 인증 활성화, 정적 계정 미설정(로컬/기본 모드), 또는 정적 계정에 `editor` 역할이
+    /// 포함된 경우 쓰기가 필수입니다. `hosted_auth` 없이 모든 정적 계정이 `reader` 전용일 때만
+    /// 읽기 전용 Vault를 정상(ready)으로 허용합니다.
+    #[must_use]
+    pub fn vault_write_required(&self) -> bool {
+        self.hosted_auth.is_some()
+            || self.config.web_accounts.is_empty()
+            || self.config.web_accounts.has_editor()
     }
 
     /// 독립/리허설 모드에서 정적 JSON 웹 계정 설정을 반환합니다.
@@ -237,6 +292,7 @@ impl AppState {
             login_rate_limiter: LoginRateLimiter::default(),
             config,
             vault,
+            vault_write_probe: None,
             markdown_reader,
             attachment_reader,
             link_resolver,

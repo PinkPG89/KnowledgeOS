@@ -96,7 +96,7 @@ GET /api/ready
 }
 ```
 
-- 필수 의존성(`vault`, 호스팅 모드가 활성화된 경우 `hosted_auth`) 실패 시 `503 Service Unavailable`과 `status: "not_ready"`를 반환한다.
+- 필수 의존성(`vault`, 호스팅 모드가 활성화된 경우 `hosted_auth`) 실패 시 `503 Service Unavailable`과 `status: "not_ready"`를 반환한다. 쓰기가 필요한 구성(호스팅 모드, 기본 로컬 모드 또는 `editor` 계정이 포함된 구성)에서는 숨김 임시 파일(`.knowledgeos-ready-probe-*.tmp`) 생성·쓰기·동기화·즉시 삭제 프로브로 Vault 쓰기 가능 여부(권한 거부·`ENOSPC`·I/O 오류)까지 검사하며 사용자 노트·색인·동기화 로그를 오염시키지 않는다.
 - 선택 의존성(`search_index`, `sync_store`, `object_storage`)이 초기화되지 않았거나 일시 장애 상태이면 핵심 Markdown CRUD를 유지한 채 `200 OK`와 `status: "degraded"`를 반환한다.
 - k3s `livenessProbe`는 `/api/health`, `startupProbe`·`readinessProbe`와 Docker `HEALTHCHECK`는 `/api/ready`를 사용한다.
 

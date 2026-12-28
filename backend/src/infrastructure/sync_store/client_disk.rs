@@ -599,6 +599,28 @@ pub(super) fn write_local_markdown(
     Ok(())
 }
 
+/// Vault 내 지정 경로의 일반 파일을 삭제합니다.
+///
+/// 파일이 이미 없는 경우(`TargetNotFound` / `io::ErrorKind::NotFound`)만 `Ok(false)`로
+/// 정상 간주하며, 권한 거부·I/O 오류·심볼릭 링크 등 실제 삭제 실패는 반드시 오류를 반환합니다.
+pub(super) fn remove_local_file_if_present(
+    vault: &VaultRoot,
+    relative_path: &str,
+) -> Result<bool, SyncStoreError> {
+    let canonical = CanonicalPath::parse(relative_path)?;
+    let disk_file = match vault.resolve_existing(&canonical) {
+        Ok(path) => path,
+        Err(VaultError::TargetNotFound(_)) => return Ok(false),
+        Err(VaultError::Io { source, .. }) => return Err(SyncStoreError::Io(source)),
+        Err(err) => return Err(SyncStoreError::Integrity(err.to_string())),
+    };
+    match fs::remove_file(&disk_file) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(SyncStoreError::Io(err)),
+    }
+}
+
 /// 디스크 경로의 실제 상태를 미존재(`Missing`), UTF-8 텍스트(`Utf8`),
 /// 해석 불가·읽기 실패(`Unreadable`)로 엄격히 분리해 반환합니다.
 pub(super) fn read_local_disk_file(vault: &VaultRoot, path: &str) -> LocalDiskFile {

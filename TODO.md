@@ -217,4 +217,21 @@
 - **남은 항목 (별도 승인·후속 작업 범위)**:
   - 8절 P1(Galaxy 올가미 연결, PDF 원본 배경+주석 합성) 및 9.2절 후속 기능
   - 실기기/실브라우저 수동 검증(Galaxy S펜, iOS Safari, 브라우저 탭 강제 종료 용량 초과)
-  - 실제 운영 배포 서버(`/api/web/auth-config` 404 상태의 구 배포) 갱신, 실제 k3s 매니페스트 적용, 실제 Vault·인증/네트워크 설정 변경(별도 승인 필요)
+  - 실제 운영 배포 서버(`/api/ready`·`/api/web/auth-config` 404 상태의 구 배포) 갱신, 실제 k3s 매니페스트 적용, 실제 Vault·DB·권한·인증/네트워크 설정 변경(별도 승인 필요)
+
+### 10.3 운영 전 P0 후속 수정 · 원격 삭제 실패 처리와 Vault 쓰기 장애 감지 (2026-12-28)
+
+기준 커밋 `13e0ca5` (`msg_4188da193d12` 인계 작업, 기존 Desktop·가이드·패키징 미커밋 변경 7건 보존). 실패 회귀 테스트를 먼저 작성·재현한 뒤 수정·검증했다.
+
+- [x] **P0 · 원격 삭제·이동·저널 복구 삭제 실패 처리.** `backend/src/infrastructure/sync_store/{client_disk.rs,client.rs}`에 `remove_local_file_if_present`를 도입해 이미 없는 파일(`TargetNotFound`/`NotFound`)과 실제 삭제 실패(`PermissionDenied`·I/O·심볼릭 링크 등)를 분리했다. ① `apply_single_remote_delete`에서 삭제 실패 시 `local_journal`을 `completed`로 완료하지 않고 `failed`로 기록·오류 반환해 `local_entities` 삭제 확정·커서 전진·권한 복구 후 잘못된 `create` 재생성을 차단했다. ② `apply_single_remote_write`의 `cleanup_moved_source_after_publish`에서 구 파일 제거 실패 시 신규 생성된 목적지 파일을 롤백하고 커서 전진·중복 생성을 차단했다. ③ `recover_incomplete_local_journals`의 `cleanup_superseded_move_source`를 건별 트랜잭션으로 분리하고 구 파일 삭제 실패 시 오류를 전파하며, 구 파일 외부 편집·읽기 불가 시 `recovered_applied` 대신 충돌 격리(`quarantined`)하도록 보강했다(`p0_sync_and_memory_regression` 신규 3건, `verify.py delete/move`).
+- [x] **P0 · `/api/ready` Vault 쓰기 장애 감지 및 liveness 분리.** `backend/src/application/web_access/accounts.rs`(`WebAccounts::{is_empty,has_editor}`), `backend/src/state.rs`(`AppState::vault_write_required`, 테스트용 `VaultWriteProbe`), `backend/src/api/health.rs`(`probe_vault_writable`), `docs/specs/api.md`를 갱신했다. 쓰기 필수 구성(호스팅 인증 활성, 기본 로컬 모드 또는 `editor` 계정 포함)에서는 숨김 비-Markdown 임시 파일(`.knowledgeos-ready-probe-*.tmp`, 4KiB 블록 쓰기 + `sync_data` + 즉시 삭제, 실패 시에도 임시 파일 정리)로 권한 거부(`0555`)·용량 부족(`ENOSPC`)·I/O 오류를 `503 not_ready`(`checks.vault = "failed"`)로 감지하고 `/api/health`는 `200 ok`로 분리 유지한다. 모든 정적 계정이 `reader` 전용이고 `hosted_auth`가 비활성화된 읽기 전용 구성에서는 읽기 전용 Vault를 `200 ok`로 허용한다(`health_contract` 신규 3건 + `api::health` 단위 테스트 1건).
+- **검증 환경·결과 (Linux x86_64, 비관리자 `uid=1000`, 임시 `postgres:18.7-alpine` 포함)**:
+  - `cargo fmt --check` 및 `cargo clippy --locked --all-targets -- -D warnings` (backend·desktop 모두 0 경고 통과)
+  - 백엔드 전체 테스트 25개 스위트 **355건 통과** (임시 `postgres:18.7-alpine` 실연동 `hosted_accounts_contract` 4/4 포함; 기존 348건 + 신규 P0 회귀 7건, 실패 0, 무시 0)
+  - 데스크톱 전체 테스트 `--include-ignored` **30건 통과**
+  - 실바이너리 합성 HTTP 재현: `/tmp/kos-ready.1t1C1f12/verify.py delete` 및 `move` 모두 `apply http error 500`, `file remains True cursor 1`, `outbox 0 []` 확인
+  - 비관리자 실바이너리 + 임시 `postgres:18.7-alpine` E2E: 문서 생성 `201`·`/api/ready` `200 ok` → Vault `0555` 후 생성 `500`·`/api/health` `200 ok`·`/api/ready` `503 not_ready`(`vault=failed`) → `0755` 복구 후 `/api/ready` `200 ok`·생성 `201`·잔여 프로브 파일 0건 → DB 중단 시 `/api/health` `200 ok`·`/api/ready` `503 not_ready`(`hosted_auth=failed`) → DB 재기동 후 `200 ok` 확인
+  - 격리 4KiB tmpfs 실커널 `ENOSPC` E2E: 공간 가득 채운 상태에서 `/api/health` `200 ok`·`/api/ready` `503 not_ready`(`vault=failed`)·잔여 프로브 파일 0건 → 공간 확보 후 `200 ok` 복구 확인
+- **미확인 항목 (이번 범위 제외 · 별도 승인 필요)**:
+  - Frontend(`npm run validate` 63건)·Android Galaxy(Debug/Release 각 22건)는 백엔드 전용 변경으로 이번 턴에 재실행하지 않음(직전 `13e0ca5` 기준선 유지)
+  - 실제 운영 배포 서버(`/api/ready`·`/api/web/auth-config` 404 상태의 구 배포) 갱신, 실제 Vault·DB·운영 권한·인증·네트워크 변경(별도 승인 전 미진행)

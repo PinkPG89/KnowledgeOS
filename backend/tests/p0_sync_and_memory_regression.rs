@@ -1829,3 +1829,589 @@ async fn search_reconciles_mtime_preserving_edit_and_blocks_stale_sensitive_snip
     assert!(trust.redacted);
     assert_eq!(trust.sensitivity, "credential");
 }
+
+/// 회귀 테스트 14 (P0 원격 삭제 실패 무시 차단 · 재시작/재시도/멱등 수렴 — `verify.py delete`):
+/// - 부모 디렉터리 쓰기 차단(`0555`) 상태에서 원격 delete 적용 시 삭제 실패를 무시하지 않고
+///   journal 완료·삭제 확정·cursor 전진·권한 복구 후 잘못된 create 재생성을 모두 막아야 함
+/// - 권한 복구 후 재시작·재시도 시 정상 삭제 및 이미 없는 파일에 대한 멱등 재시도 수렴을 검증함
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn remote_delete_failure_blocks_cursor_journal_and_recreation_and_converges_on_retry_and_restart()
+ {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    let state_dir = dir.path().join("state");
+    let team_dir = vault_dir.join("team");
+    fs::create_dir_all(&team_dir).expect("team dir");
+    fs::create_dir_all(&state_dir).expect("state dir");
+
+    // Non-root permission enforcement probe (root bypasses POSIX mode 0555)
+    let probe_dir = dir.path().join("perm_probe");
+    fs::create_dir_all(&probe_dir).expect("probe dir");
+    let probe_file = probe_dir.join("x.md");
+    fs::write(&probe_file, "x").expect("write probe");
+    fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o555)).expect("chmod probe");
+    let unlink_blocked = fs::remove_file(&probe_file).is_err();
+    fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o755)).expect("restore probe");
+    if !unlink_blocked {
+        return;
+    }
+
+    let note_file = team_dir.join("a.md");
+    let body = "server original";
+    let body_hash = sha256_prefixed(body.as_bytes());
+    fs::write(&note_file, body).expect("write note");
+
+    let build_app = || {
+        let mut config = AppConfig::for_test(&vault_dir);
+        config.state_root.clone_from(&state_dir);
+        config.object_root = state_dir.join("object-store");
+        config.enable_local_sync_api = true;
+        config.web_accounts = web::accounts(&[("global", "editor", "", GLOBAL_TOKEN)]);
+        build_router(config).expect("router")
+    };
+
+    let app = build_app();
+    let cookie = web::login(&app, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+
+    let entity_id = EntityId::generate();
+    let sync_vault_id = SyncVaultId::generate();
+    let log_gen = LogGenerationId::generate();
+
+    let (snap_status, _) = local_post(
+        &app,
+        &cookie,
+        "apply-snapshot",
+        &json!({
+            "sync_vault_id": sync_vault_id,
+            "log_generation": log_gen,
+            "snapshot_cursor": 1,
+            "entities": [{
+                "entity_id": entity_id,
+                "kind": "markdown",
+                "path": "team/a.md",
+                "revision": 1,
+                "content_hash": body_hash,
+                "size_bytes": body.len(),
+                "deleted": false,
+                "updated_at": "2026-12-25T00:00:00Z"
+            }],
+            "contents": { entity_id.to_string(): body }
+        }),
+    )
+    .await;
+    assert_eq!(snap_status, StatusCode::OK);
+
+    let (scan0_status, scan0_body) = local_post(&app, &cookie, "scan-outbox", &json!({})).await;
+    assert_eq!(scan0_status, StatusCode::OK);
+    assert_eq!(scan0_body["entries"].as_array().unwrap().len(), 0);
+
+    let delete_payload = json!({
+        "sync_vault_id": sync_vault_id,
+        "log_generation": log_gen,
+        "next_cursor": 2,
+        "events": [{
+            "seq": 2,
+            "entity_id": entity_id,
+            "kind": "markdown",
+            "path": "team/a.md",
+            "revision": 2,
+            "content_hash": body_hash,
+            "size_bytes": body.len(),
+            "deleted": true,
+            "recorded_at": "2026-12-25T00:01:00Z"
+        }],
+        "contents": {}
+    });
+
+    // Block parent directory writes so remove_file fails with PermissionDenied
+    fs::set_permissions(&team_dir, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let (del_fail_status, _) = local_post(&app, &cookie, "apply-changes", &delete_payload).await;
+    fs::set_permissions(&team_dir, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+    assert_eq!(
+        del_fail_status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "remote delete failure must return 500 instead of succeeding"
+    );
+    assert!(
+        note_file.exists(),
+        "file must still exist when remove_file failed"
+    );
+
+    let status_after_fail = local_status(&app, &cookie).await;
+    assert_eq!(
+        status_after_fail["cursor"]["last_seq"], 1,
+        "cursor must not advance when remote delete fails"
+    );
+    assert_eq!(status_after_fail["unresolved_conflicts_count"], 0);
+
+    // Verify local_journal is NOT marked completed and local_entities is NOT marked deleted
+    {
+        let conn =
+            rusqlite::Connection::open(state_dir.join("sync-state.sqlite")).expect("open sqlite");
+        let completed_delete_journals: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_journal
+                 WHERE operation_kind = 'remote_delete' AND status = 'completed'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("query journal");
+        assert_eq!(
+            completed_delete_journals, 0,
+            "failed remote_delete journal must not be marked completed"
+        );
+        let entity_deleted: i64 = conn
+            .query_row(
+                "SELECT deleted FROM local_entities WHERE entity_id = ?1",
+                rusqlite::params![entity_id.to_string()],
+                |r| r.get(0),
+            )
+            .expect("query entity");
+        assert_eq!(
+            entity_deleted, 0,
+            "local_entities must not mark deleted=1 after failed remove_file"
+        );
+    }
+
+    // After restoring permissions, scan-outbox must NOT enqueue a bogus Create
+    let (scan_after_fail_status, scan_after_fail_body) =
+        local_post(&app, &cookie, "scan-outbox", &json!({})).await;
+    assert_eq!(scan_after_fail_status, StatusCode::OK);
+    assert_eq!(
+        scan_after_fail_body["entries"].as_array().unwrap().len(),
+        0,
+        "restoring permissions after failed remote delete must not create spurious outbox entries"
+    );
+
+    // Simulate restart before retry
+    drop(app);
+    let restarted = build_app();
+    let restarted_cookie = web::login(&restarted, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+    let status_restarted = local_status(&restarted, &restarted_cookie).await;
+    assert_eq!(status_restarted["cursor"]["last_seq"], 1);
+    assert_eq!(status_restarted["pending_outbox_count"], 0);
+    assert_eq!(status_restarted["unresolved_conflicts_count"], 0);
+    assert!(note_file.exists());
+
+    // Retry remote delete now that permissions are restored -> succeeds cleanly
+    let (retry_status, retry_body) = local_post(
+        &restarted,
+        &restarted_cookie,
+        "apply-changes",
+        &delete_payload,
+    )
+    .await;
+    assert_eq!(retry_status, StatusCode::OK);
+    assert_eq!(retry_body["conflicts_recorded"], 0);
+    assert!(!note_file.exists(), "file must be removed on retry");
+
+    let status_after_retry = local_status(&restarted, &restarted_cookie).await;
+    assert_eq!(status_after_retry["cursor"]["last_seq"], 2);
+    assert_eq!(status_after_retry["pending_outbox_count"], 0);
+    assert_eq!(status_after_retry["unresolved_conflicts_count"], 0);
+
+    // Idempotent retry when file is already absent (Missing / NotFound) must succeed cleanly
+    let (idem_status, idem_body) = local_post(
+        &restarted,
+        &restarted_cookie,
+        "apply-changes",
+        &delete_payload,
+    )
+    .await;
+    assert_eq!(idem_status, StatusCode::OK);
+    assert_eq!(idem_body["conflicts_recorded"], 0);
+    assert!(!note_file.exists());
+
+    let (scan_final_status, scan_final_body) =
+        local_post(&restarted, &restarted_cookie, "scan-outbox", &json!({})).await;
+    assert_eq!(scan_final_status, StatusCode::OK);
+    assert_eq!(scan_final_body["entries"].as_array().unwrap().len(), 0);
+}
+
+/// 회귀 테스트 15 (P0 원격 삭제 실패 후 중간 로컬 편집 보존 · 재시작 · 재시도 충돌 격리):
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn remote_delete_failure_preserves_intermediate_local_edit_across_restart_and_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    let state_dir = dir.path().join("state");
+    let team_dir = vault_dir.join("team");
+    fs::create_dir_all(&team_dir).expect("team dir");
+    fs::create_dir_all(&state_dir).expect("state dir");
+
+    let probe_dir = dir.path().join("perm_probe");
+    fs::create_dir_all(&probe_dir).expect("probe dir");
+    let probe_file = probe_dir.join("x.md");
+    fs::write(&probe_file, "x").expect("write probe");
+    fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o555)).expect("chmod probe");
+    let unlink_blocked = fs::remove_file(&probe_file).is_err();
+    fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o755)).expect("restore probe");
+    if !unlink_blocked {
+        return;
+    }
+
+    let note_file = team_dir.join("a.md");
+    let body = "server original";
+    let body_hash = sha256_prefixed(body.as_bytes());
+    fs::write(&note_file, body).expect("write note");
+
+    let build_app = || {
+        let mut config = AppConfig::for_test(&vault_dir);
+        config.state_root.clone_from(&state_dir);
+        config.object_root = state_dir.join("object-store");
+        config.enable_local_sync_api = true;
+        config.web_accounts = web::accounts(&[("global", "editor", "", GLOBAL_TOKEN)]);
+        build_router(config).expect("router")
+    };
+
+    let app = build_app();
+    let cookie = web::login(&app, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+
+    let entity_id = EntityId::generate();
+    let sync_vault_id = SyncVaultId::generate();
+    let log_gen = LogGenerationId::generate();
+
+    let (snap_status, _) = local_post(
+        &app,
+        &cookie,
+        "apply-snapshot",
+        &json!({
+            "sync_vault_id": sync_vault_id,
+            "log_generation": log_gen,
+            "snapshot_cursor": 1,
+            "entities": [{
+                "entity_id": entity_id,
+                "kind": "markdown",
+                "path": "team/a.md",
+                "revision": 1,
+                "content_hash": body_hash,
+                "size_bytes": body.len(),
+                "deleted": false,
+                "updated_at": "2026-12-25T00:00:00Z"
+            }],
+            "contents": { entity_id.to_string(): body }
+        }),
+    )
+    .await;
+    assert_eq!(snap_status, StatusCode::OK);
+
+    let delete_payload = json!({
+        "sync_vault_id": sync_vault_id,
+        "log_generation": log_gen,
+        "next_cursor": 2,
+        "events": [{
+            "seq": 2,
+            "entity_id": entity_id,
+            "kind": "markdown",
+            "path": "team/a.md",
+            "revision": 2,
+            "content_hash": body_hash,
+            "size_bytes": body.len(),
+            "deleted": true,
+            "recorded_at": "2026-12-25T00:01:00Z"
+        }],
+        "contents": {}
+    });
+
+    // Fail remote delete while parent directory is 0555
+    fs::set_permissions(&team_dir, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let (del_fail_status, _) = local_post(&app, &cookie, "apply-changes", &delete_payload).await;
+    assert_eq!(del_fail_status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // User edits the surviving file in place before restart & permission recovery
+    fs::write(&note_file, "local intermediate edit").expect("in-place edit");
+    fs::set_permissions(&team_dir, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+    // Restart backend
+    drop(app);
+    let restarted = build_app();
+    let restarted_cookie = web::login(&restarted, web::ORIGIN, "global", GLOBAL_TOKEN).await;
+
+    // scan-outbox must queue Replace (not Create) for the intermediate edit
+    let (scan_status, scan_body) =
+        local_post(&restarted, &restarted_cookie, "scan-outbox", &json!({})).await;
+    assert_eq!(scan_status, StatusCode::OK);
+    let entries = scan_body["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["payload"]["op"], "replace");
+    assert_eq!(
+        entries[0]["payload"]["content_utf8"],
+        "local intermediate edit"
+    );
+
+    // Retrying remote delete must preserve the intermediate local edit via conflict
+    let (retry_status, retry_body) = local_post(
+        &restarted,
+        &restarted_cookie,
+        "apply-changes",
+        &delete_payload,
+    )
+    .await;
+    assert_eq!(retry_status, StatusCode::OK);
+    assert_eq!(retry_body["conflicts_recorded"], 1);
+    assert_eq!(
+        fs::read_to_string(&note_file).expect("read preserved edit"),
+        "local intermediate edit"
+    );
+
+    let status = local_status(&restarted, &restarted_cookie).await;
+    assert_eq!(status["cursor"]["last_seq"], 2);
+    assert_eq!(status["unresolved_conflicts_count"], 1);
+    assert_eq!(
+        status["conflicts"][0]["local_content"],
+        "local intermediate edit"
+    );
+    assert_eq!(status["conflicts"][0]["server_revision"], 2);
+}
+
+/// 회귀 테스트 16 (P0 원격 이동 구 파일 삭제 실패 및 저널 복구 구 파일 삭제 실패 처리 — client.rs:1037, 1305):
+#[cfg(unix)]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn remote_move_source_delete_failure_and_recovery_cleanup_failure_do_not_orphan_or_duplicate() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().expect("temp dir");
+    let vault_dir = dir.path().join("vault");
+    let state_dir = dir.path().join("state");
+    let src_dir = vault_dir.join("src_dir");
+    let dst_dir = vault_dir.join("dst_dir");
+    fs::create_dir_all(&src_dir).expect("src dir");
+    fs::create_dir_all(&dst_dir).expect("dst dir");
+
+    let probe_dir = dir.path().join("perm_probe");
+    fs::create_dir_all(&probe_dir).expect("probe dir");
+    let probe_file = probe_dir.join("x.md");
+    fs::write(&probe_file, "x").expect("write probe");
+    fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o555)).expect("chmod probe");
+    let unlink_blocked = fs::remove_file(&probe_file).is_err();
+    fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o755)).expect("restore probe");
+    if !unlink_blocked {
+        return;
+    }
+
+    let vault = VaultRoot::open(&vault_dir).expect("vault");
+    let store = SyncStore::open(&state_dir, &state_dir.join("blobs")).expect("sync store");
+    let sync_vault_id = SyncVaultId::generate();
+    let log_gen = LogGenerationId::generate();
+    let entity_id = EntityId::generate();
+
+    let body = "move body";
+    let hash = sha256_prefixed(body.as_bytes());
+    fs::write(src_dir.join("a.md"), body).expect("write a");
+
+    let c0 = store
+        .apply_snapshot_to_local(
+            &vault,
+            sync_vault_id,
+            log_gen,
+            1,
+            &[SyncEntityRecord {
+                entity_id,
+                kind: EntityKind::Markdown,
+                path: "src_dir/a.md".into(),
+                revision: 1,
+                content_hash: Some(hash.clone()),
+                size_bytes: body.len() as u64,
+                deleted: false,
+                trashed_path: None,
+                updated_at: "2026-12-25T00:00:00Z".into(),
+            }],
+            |_| Ok(body.to_owned()),
+        )
+        .expect("snapshot");
+    assert_eq!(c0, 0);
+
+    let move_event = knowledgeos_backend::domain::sync::SyncChangeEvent {
+        seq: 2,
+        entity_id,
+        kind: EntityKind::Markdown,
+        path: "dst_dir/b.md".into(),
+        revision: 2,
+        content_hash: Some(hash.clone()),
+        size_bytes: body.len() as u64,
+        deleted: false,
+        trashed_path: None,
+        operation_id: None,
+        device_id: None,
+        recorded_at: "2026-12-25T00:01:00Z".into(),
+    };
+
+    // Part A: Source directory is 0555 while destination directory is writable -> move must fail cleanly
+    fs::set_permissions(&src_dir, fs::Permissions::from_mode(0o555)).expect("chmod src 0555");
+    let move_err = store.apply_remote_events_to_local(
+        &vault,
+        sync_vault_id,
+        log_gen,
+        2,
+        std::slice::from_ref(&move_event),
+        |_| Ok(body.to_owned()),
+    );
+    fs::set_permissions(&src_dir, fs::Permissions::from_mode(0o755)).expect("chmod src 0755");
+
+    assert!(
+        move_err.is_err(),
+        "remote move must fail when removing source file fails"
+    );
+    assert!(src_dir.join("a.md").exists(), "source file remains intact");
+    assert!(
+        !dst_dir.join("b.md").exists(),
+        "newly written move destination must be rolled back so scan-outbox does not duplicate it"
+    );
+    assert_eq!(
+        store.load_local_cursor().expect("cursor").unwrap().last_seq,
+        1,
+        "cursor must not advance when move source cleanup fails"
+    );
+    assert!(
+        store
+            .scan_local_disk_into_outbox(&vault, 5 * 1024 * 1024)
+            .expect("scan")
+            .is_empty(),
+        "no spurious outbox entries after failed move"
+    );
+
+    // Retry move after restoring permissions -> succeeds and converges
+    let c1 = store
+        .apply_remote_events_to_local(
+            &vault,
+            sync_vault_id,
+            log_gen,
+            2,
+            std::slice::from_ref(&move_event),
+            |_| Ok(body.to_owned()),
+        )
+        .expect("retry move");
+    assert_eq!(c1, 0);
+    assert!(!src_dir.join("a.md").exists());
+    assert_eq!(fs::read_to_string(dst_dir.join("b.md")).unwrap(), body);
+    assert_eq!(
+        store.load_local_cursor().expect("cursor").unwrap().last_seq,
+        2
+    );
+
+    // Part B: Crash recovery (cleanup_superseded_move_source) when source dir is 0555
+    let rec_entity = EntityId::generate();
+    let rec_body = "recovered move body";
+    let rec_hash = sha256_prefixed(rec_body.as_bytes());
+    fs::write(src_dir.join("old.md"), rec_body).expect("write old");
+    store
+        .apply_snapshot_to_local(
+            &vault,
+            sync_vault_id,
+            log_gen,
+            3,
+            &[SyncEntityRecord {
+                entity_id: rec_entity,
+                kind: EntityKind::Markdown,
+                path: "src_dir/old.md".into(),
+                revision: 1,
+                content_hash: Some(rec_hash.clone()),
+                size_bytes: rec_body.len() as u64,
+                deleted: false,
+                trashed_path: None,
+                updated_at: "2026-12-25T00:02:00Z".into(),
+            }],
+            |_| Ok(rec_body.to_owned()),
+        )
+        .expect("seed rec entity");
+    // Simulate crash right after writing dst_dir/new.md before removing src_dir/old.md and committing DB
+    fs::write(dst_dir.join("new.md"), rec_body).expect("write new");
+    {
+        let conn = rusqlite::Connection::open(store.database_path()).expect("sqlite");
+        conn.execute(
+            "INSERT INTO local_journal (journal_id, operation_kind, entity_id, path, expected_hash, target_hash, backup_content, status, updated_at)
+             VALUES ('jm-src-fail', 'remote_event_apply', ?1, 'dst_dir/new.md', NULL, ?2, NULL, 'pending', '2026-12-25T00:02:01Z')",
+            rusqlite::params![rec_entity.to_string(), rec_hash],
+        )
+        .expect("insert pending move journal");
+    }
+
+    fs::set_permissions(&src_dir, fs::Permissions::from_mode(0o555)).expect("chmod src 0555");
+    let rec_err = store.recover_incomplete_local_journals(&vault);
+    fs::set_permissions(&src_dir, fs::Permissions::from_mode(0o755)).expect("chmod src 0755");
+    assert!(
+        rec_err.is_err(),
+        "journal recovery must fail rather than mark recovered_applied when superseded move source removal fails"
+    );
+    assert!(src_dir.join("old.md").exists());
+    {
+        let conn = rusqlite::Connection::open(store.database_path()).expect("sqlite");
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM local_journal WHERE journal_id = 'jm-src-fail'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("journal status");
+        assert_eq!(status, "pending");
+    }
+
+    // Retry recovery after permissions restored -> removes old.md and marks recovered_applied
+    let report = store
+        .recover_incomplete_local_journals(&vault)
+        .expect("retry recovery");
+    assert_eq!(report.applied, 1);
+    assert!(!src_dir.join("old.md").exists());
+    assert!(dst_dir.join("new.md").exists());
+
+    // Part C: Crash recovery when superseded move source was concurrently modified -> quarantine instead of silent apply
+    let mod_entity = EntityId::generate();
+    let mod_orig = "original move content";
+    let mod_orig_hash = sha256_prefixed(mod_orig.as_bytes());
+    fs::write(src_dir.join("mod_old.md"), mod_orig).expect("write mod_old");
+    store
+        .apply_snapshot_to_local(
+            &vault,
+            sync_vault_id,
+            log_gen,
+            4,
+            &[SyncEntityRecord {
+                entity_id: mod_entity,
+                kind: EntityKind::Markdown,
+                path: "src_dir/mod_old.md".into(),
+                revision: 1,
+                content_hash: Some(mod_orig_hash.clone()),
+                size_bytes: mod_orig.len() as u64,
+                deleted: false,
+                trashed_path: None,
+                updated_at: "2026-12-25T00:03:00Z".into(),
+            }],
+            |_| Ok(mod_orig.to_owned()),
+        )
+        .expect("seed mod entity");
+    fs::write(dst_dir.join("mod_new.md"), mod_orig).expect("write mod_new");
+    fs::write(src_dir.join("mod_old.md"), "user edited old path").expect("edit old path");
+    {
+        let conn = rusqlite::Connection::open(store.database_path()).expect("sqlite");
+        conn.execute(
+            "INSERT INTO local_journal (journal_id, operation_kind, entity_id, path, expected_hash, target_hash, backup_content, status, updated_at)
+             VALUES ('jm-src-mod', 'remote_event_apply', ?1, 'dst_dir/mod_new.md', NULL, ?2, NULL, 'pending', '2026-12-25T00:03:01Z')",
+            rusqlite::params![mod_entity.to_string(), mod_orig_hash],
+        )
+        .expect("insert pending mod journal");
+    }
+
+    let mod_report = store
+        .recover_incomplete_local_journals(&vault)
+        .expect("recover modified source");
+    assert_eq!(mod_report.quarantined, 1);
+    assert_eq!(
+        fs::read_to_string(src_dir.join("mod_old.md")).unwrap(),
+        "user edited old path"
+    );
+    let conflicts = store.list_local_conflicts().expect("conflicts");
+    assert!(conflicts.iter().any(|c| {
+        c.entity_id == mod_entity
+            && !c.resolved
+            && c.local_content.as_deref() == Some("user edited old path")
+    }));
+}

@@ -151,6 +151,18 @@ impl WebAccounts {
     pub(crate) fn has_password_verifier(&self) -> bool {
         self.dummy_password_hash.is_some()
     }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.accounts.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_editor(&self) -> bool {
+        self.accounts
+            .values()
+            .any(|account| account.access.can_edit())
+    }
 }
 
 pub(crate) fn validate_account(

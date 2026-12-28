@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-};
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -9,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        path::{CanonicalPath, MarkdownPath},
+        path::MarkdownPath,
         sync::{
             EntityId, EntityKind, LogGenerationId, OperationId, SyncChangeEvent, SyncEntityRecord,
             SyncOperationPayload, SyncOperationReceipt, SyncVaultId,
@@ -30,7 +27,8 @@ use super::{
     client_disk::{
         LocalDiskFile, RemoteDeletePlan, RemoteEventOutcome, RemoteWritePlan,
         enqueue_disk_file_change, enqueue_missing_trash, prepare_single_remote_event,
-        read_local_disk_file, scan_local_markdown, write_local_markdown,
+        read_local_disk_file, remove_local_file_if_present, scan_local_markdown,
+        write_local_markdown,
     },
     now_rfc3339, sha256_prefixed,
 };
@@ -94,14 +92,14 @@ impl SyncStore {
         vault: &VaultRoot,
     ) -> Result<JournalRecoveryReport, SyncStoreError> {
         let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
-        let pending = load_pending_journals_tx(&tx)?;
+        let pending = load_pending_journals_tx(&conn)?;
         let now = now_rfc3339();
         let mut report = JournalRecoveryReport::default();
 
         for entry in pending {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
             let disk_state = if entry.path.is_empty() {
                 LocalDiskFile::Missing
             } else {
@@ -113,10 +111,10 @@ impl SyncStore {
             } else {
                 recover_pending_write_journal(&tx, vault, &entry, disk_state, &now, &mut report)?;
             }
+            tx.commit()
+                .map_err(|err| SyncStoreError::Database(err.to_string()))?;
         }
 
-        tx.commit()
-            .map_err(|err| SyncStoreError::Database(err.to_string()))?;
         Ok(report)
     }
 
@@ -977,8 +975,36 @@ fn recover_pending_write_journal(
 
     if !unreadable && entry.target_hash.is_some() && disk_hash == entry.target_hash {
         if let Some(target_hash) = entry.target_hash.as_deref() {
-            cleanup_superseded_move_source(tx, vault, entry)?;
-            update_recovered_entity_path(tx, entry, target_hash, now);
+            match cleanup_superseded_move_source(tx, vault, entry)? {
+                MoveSourceCleanup::Cleaned => {
+                    update_recovered_entity_path(tx, entry, target_hash, now);
+                    update_journal_status_tx(tx, &entry.journal_id, "recovered_applied", now)?;
+                    report.applied += 1;
+                    return Ok(());
+                }
+                MoveSourceCleanup::Diverged {
+                    path,
+                    reason,
+                    local_content,
+                } => {
+                    record_conflict_tx(
+                        tx,
+                        entry.entity_id,
+                        &path,
+                        &reason,
+                        None,
+                        entry.backup_content.as_deref(),
+                        local_content.as_deref(),
+                        None,
+                        entry.target_hash.as_deref(),
+                        disk_content.as_deref(),
+                        now,
+                    )?;
+                    update_journal_status_tx(tx, &entry.journal_id, "quarantined", now)?;
+                    report.quarantined += 1;
+                    return Ok(());
+                }
+            }
         }
         update_journal_status_tx(tx, &entry.journal_id, "recovered_applied", now)?;
         report.applied += 1;
@@ -1014,28 +1040,63 @@ fn recover_pending_write_journal(
     Ok(())
 }
 
+enum MoveSourceCleanup {
+    Cleaned,
+    Diverged {
+        path: String,
+        reason: String,
+        local_content: Option<String>,
+    },
+}
+
 fn cleanup_superseded_move_source(
     tx: &Connection,
     vault: &VaultRoot,
     entry: &PendingJournalRow,
-) -> Result<(), SyncStoreError> {
+) -> Result<MoveSourceCleanup, SyncStoreError> {
     let Some(prev) = load_local_entity_tx(tx, entry.entity_id)? else {
-        return Ok(());
+        return Ok(MoveSourceCleanup::Cleaned);
     };
     if prev.deleted || prev.path == entry.path {
-        return Ok(());
+        return Ok(MoveSourceCleanup::Cleaned);
     }
-    let LocalDiskFile::Utf8(prev_text) = read_local_disk_file(vault, &prev.path) else {
-        return Ok(());
-    };
-    if prev.base_hash.as_deref() != Some(sha256_prefixed(prev_text.as_bytes()).as_str()) {
-        return Ok(());
+    match read_local_disk_file(vault, &prev.path) {
+        LocalDiskFile::Missing => Ok(MoveSourceCleanup::Cleaned),
+        LocalDiskFile::Utf8(prev_text) => {
+            if prev.base_hash.as_deref() == Some(sha256_prefixed(prev_text.as_bytes()).as_str()) {
+                remove_local_file_if_present(vault, &prev.path)?;
+                Ok(MoveSourceCleanup::Cleaned)
+            } else {
+                Ok(MoveSourceCleanup::Diverged {
+                    path: prev.path,
+                    reason: format!(
+                        "interrupted move recovery found modified source file while {} already exists",
+                        entry.path
+                    ),
+                    local_content: Some(prev_text),
+                })
+            }
+        }
+        LocalDiskFile::Unreadable { reason, .. } => Ok(MoveSourceCleanup::Diverged {
+            path: prev.path,
+            reason: format!("interrupted move recovery found unreadable source file: {reason}"),
+            local_content: None,
+        }),
     }
-    if let Ok(prev_canon) = CanonicalPath::parse(&prev.path)
-        && let Ok(prev_disk) = vault.resolve_existing(&prev_canon)
-    {
-        let _ = fs::remove_file(prev_disk);
-    }
+}
+
+fn mark_journal_status(
+    conn: &mut Connection,
+    journal_id: &str,
+    status: &str,
+    now: &str,
+) -> Result<(), SyncStoreError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
+    update_journal_status_tx(&tx, journal_id, status, now)?;
+    tx.commit()
+        .map_err(|err| SyncStoreError::Database(err.to_string()))?;
     Ok(())
 }
 
@@ -1126,11 +1187,10 @@ fn apply_single_remote_delete(
             Ok(true)
         }
         Ok(should_remove) => {
-            if should_remove
-                && let Ok(canon) = CanonicalPath::parse(&plan.disk_path)
-                && let Ok(disk_file) = vault.resolve_existing(&canon)
+            if should_remove && let Err(err) = remove_local_file_if_present(vault, &plan.disk_path)
             {
-                let _ = fs::remove_file(disk_file);
+                let _ = mark_journal_status(conn, &journal_id, "failed", now);
+                return Err(err);
             }
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1223,22 +1283,68 @@ fn apply_single_remote_write(
     }
 
     let canonical = MarkdownPath::parse(&plan.path)?.as_canonical().clone();
-    write_local_markdown(vault, &canonical, plan.server_content.as_bytes())?;
-
-    if let Some((prev_path, reason, latest_local)) = cleanup_moved_source_after_publish(vault, plan)
-    {
-        quarantine_remote_write_conflict(
-            conn,
-            plan,
-            &journal_id,
-            &prev_path,
-            &reason,
-            latest_local.as_deref(),
-            now,
-        )?;
-        return Ok(true);
+    if let Err(err) = write_local_markdown(vault, &canonical, plan.server_content.as_bytes()) {
+        if read_local_disk_file(vault, &plan.path).utf8_hash() == pre_hash {
+            let _ = mark_journal_status(conn, &journal_id, "failed", now);
+        }
+        return Err(err);
     }
 
+    match cleanup_moved_source_after_publish(vault, plan) {
+        Ok(Some((prev_path, reason, latest_local))) => {
+            quarantine_remote_write_conflict(
+                conn,
+                plan,
+                &journal_id,
+                &prev_path,
+                &reason,
+                latest_local.as_deref(),
+                now,
+            )?;
+            return Ok(true);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            rollback_failed_move_publish(
+                conn,
+                vault,
+                &plan.path,
+                pre_disk.is_none(),
+                &journal_id,
+                now,
+            );
+            return Err(err);
+        }
+    }
+
+    commit_remote_write_entity(conn, plan, &journal_id, now)?;
+    Ok(false)
+}
+
+fn rollback_failed_move_publish(
+    conn: &mut Connection,
+    vault: &VaultRoot,
+    dest_path: &str,
+    created_destination: bool,
+    journal_id: &str,
+    now: &str,
+) {
+    let rollback_clean = if created_destination {
+        remove_local_file_if_present(vault, dest_path).is_ok()
+    } else {
+        true
+    };
+    if rollback_clean {
+        let _ = mark_journal_status(conn, journal_id, "failed", now);
+    }
+}
+
+fn commit_remote_write_entity(
+    conn: &mut Connection,
+    plan: &RemoteWritePlan,
+    journal_id: &str,
+    now: &str,
+) -> Result<(), SyncStoreError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|err| SyncStoreError::Database(err.to_string()))?;
@@ -1253,10 +1359,10 @@ fn apply_single_remote_write(
         false,
         now,
     )?;
-    update_journal_status_tx(&tx, &journal_id, "completed", now)?;
+    update_journal_status_tx(&tx, journal_id, "completed", now)?;
     tx.commit()
         .map_err(|err| SyncStoreError::Database(err.to_string()))?;
-    Ok(false)
+    Ok(())
 }
 
 fn check_moved_source_divergence(
@@ -1292,38 +1398,36 @@ fn check_moved_source_divergence(
 fn cleanup_moved_source_after_publish(
     vault: &VaultRoot,
     plan: &RemoteWritePlan,
-) -> Option<(String, String, Option<String>)> {
-    let prev_path = plan.previous_path.as_deref()?;
+) -> Result<Option<(String, String, Option<String>)>, SyncStoreError> {
+    let Some(prev_path) = plan.previous_path.as_deref() else {
+        return Ok(None);
+    };
     match read_local_disk_file(vault, prev_path) {
-        LocalDiskFile::Missing => None,
+        LocalDiskFile::Missing => Ok(None),
         LocalDiskFile::Utf8(prev_text) => {
             let source_hash = sha256_prefixed(prev_text.as_bytes());
             if plan.previous_expected_hash.as_deref() == Some(source_hash.as_str()) {
-                if let Ok(prev_canon) = CanonicalPath::parse(prev_path)
-                    && let Ok(prev_disk) = vault.resolve_existing(&prev_canon)
-                {
-                    let _ = fs::remove_file(prev_disk);
-                }
-                None
+                remove_local_file_if_present(vault, prev_path)?;
+                Ok(None)
             } else {
-                Some((
+                Ok(Some((
                     prev_path.to_owned(),
                     format!(
                         "remote moved to {} while original path was concurrently edited",
                         plan.path
                     ),
                     Some(prev_text),
-                ))
+                )))
             }
         }
-        LocalDiskFile::Unreadable { reason, .. } => Some((
+        LocalDiskFile::Unreadable { reason, .. } => Ok(Some((
             prev_path.to_owned(),
             format!(
                 "remote moved to {} while original path became unreadable: {reason}",
                 plan.path
             ),
             None,
-        )),
+        ))),
     }
 }
 
