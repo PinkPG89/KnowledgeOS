@@ -67,6 +67,7 @@ pub(super) enum LoginTab {
 }
 
 pub(crate) struct App {
+    first_frame: bool,
     worker: Worker,
     drafts: Option<DraftStore>,
     attachments: Option<AttachmentCache>,
@@ -173,6 +174,7 @@ impl App {
                 .unwrap_or_default(),
         };
         let mut app = Self {
+            first_frame: true,
             worker: Worker::start(ctx.clone())?,
             drafts: DraftStore::default_location(),
             attachments: AttachmentCache::default_location(),
@@ -400,6 +402,9 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.first_frame) {
+            crate::launch_log::record(format_args!("first UI frame"));
+        }
         self.receive(ui.ctx());
         self.update_ime_state(ui);
         if ui.input(|input| input.viewport().close_requested()) {

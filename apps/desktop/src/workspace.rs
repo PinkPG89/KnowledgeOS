@@ -213,8 +213,11 @@ async fn process(source: &mut Option<Source>, job: Job) -> Result<Reply, Error> 
                 let _ = api.logout().await;
                 drop(_core);
             }
-            let core =
-                LocalCore::start(&vault_path).map_err(|err| Error::LocalCore(err.to_string()))?;
+            let core = LocalCore::start(&vault_path).map_err(|err| {
+                crate::launch_log::record(format_args!("local backend failed: {}", err.category()));
+                Error::LocalCore(err.to_string())
+            })?;
+            crate::launch_log::record(format_args!("local backend ready"));
             let api =
                 Api::login(&core.address_string(), core.account(), core.ephemeral_key()).await?;
             let directory = match api.directory(api.root()).await {

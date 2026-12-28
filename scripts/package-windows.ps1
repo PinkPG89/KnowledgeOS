@@ -66,6 +66,31 @@ if ($backendExe) {
 start "" "%~dp0KnowledgeOS.exe" --demo
 "@ | Set-Content -Encoding ASCII (Join-Path $bundleDir "Start-KnowledgeOS-Demo.cmd")
 
+@'
+@echo off
+setlocal
+set "logdir=%LOCALAPPDATA%\KnowledgeOS\logs"
+if not defined LOCALAPPDATA set "logdir=%TEMP%\KnowledgeOS\logs"
+if not exist "%logdir%" mkdir "%logdir%"
+if not exist "%logdir%" set "logdir=%TEMP%"
+set "log=%logdir%\KnowledgeOS-launcher.log"
+> "%log%" echo %DATE% %TIME% starting KnowledgeOS.exe
+if exist "%~dp0knowledgeos-backend.exe" (
+    >> "%log%" echo backend present
+) else (
+    >> "%log%" echo backend missing
+)
+start "" /wait "%~dp0KnowledgeOS.exe"
+set "code=%ERRORLEVEL%"
+>> "%log%" echo %DATE% %TIME% exit=%code%
+type "%log%"
+echo Launcher log: "%log%"
+echo Desktop log: "%LOCALAPPDATA%\KnowledgeOS\logs\desktop.log"
+echo Fallback: "%TEMP%\KnowledgeOS\logs\desktop.log"
+pause
+exit /b %code%
+'@ | Set-Content -Encoding ASCII (Join-Path $bundleDir "Diagnose-KnowledgeOS.cmd")
+
 @"
 [CmdletBinding()]
 param(
@@ -130,4 +155,18 @@ Write-Host "Login keys saved in: `$workDir (reader.key / editor.key)"
 "@ | Set-Content -Encoding UTF8 (Join-Path $bundleDir "Start-Local-Backend.ps1")
 
 Compress-Archive -Path (Join-Path $bundleDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+try {
+    $required = @("KnowledgeOS.exe", "Diagnose-KnowledgeOS.cmd")
+    if (-not $SkipBackend) { $required += "knowledgeos-backend.exe" }
+    foreach ($name in $required) {
+        $entry = $archive.GetEntry($name)
+        if ($null -eq $entry -or $entry.Length -eq 0) {
+            throw "Missing or empty ZIP entry: $name"
+        }
+    }
+} finally {
+    $archive.Dispose()
+}
 Write-Output $zipPath

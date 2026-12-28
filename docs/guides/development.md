@@ -106,7 +106,14 @@ cargo run --locked --manifest-path apps/desktop/Cargo.toml -- --demo
 ./scripts/package-windows.ps1
 ```
 
-`scripts/package-windows.ps1`은 `KnowledgeOS.exe`(`windows_subsystem = "windows"`), `knowledgeos-backend.exe`, `Start-KnowledgeOS-Demo.cmd`, `Start-Local-Backend.ps1`을 묶어 `apps/desktop/target/windows/KnowledgeOS-<version>-windows-x86_64.zip`으로 패키징한다. 압축 해제 후 `Start-Local-Backend.ps1`을 실행하면 합성 Vault와 `reader`/`editor` 계정을 자동 생성해 `127.0.0.1:3000`으로 백엔드를 시작한다.
+`scripts/package-windows.ps1`은 `apps/desktop/target/windows/KnowledgeOS-<version>-windows-x86_64.zip`을 생성한다. 전체 압축을 풀고 `KnowledgeOS.exe`를 실행한다. 로컬 Vault를 열면 앱이 같은 폴더의 `knowledgeos-backend.exe`를 자동으로 시작한다. `Start-KnowledgeOS-Demo.cmd`는 데모 화면을 열고, `Start-Local-Backend.ps1`은 별도 테스트용 합성 Vault와 `reader`/`editor` 계정을 생성해 `127.0.0.1:3000`으로 백엔드를 시작한다.
+
+창이 열리지 않으면 압축을 푼 폴더에서 `Diagnose-KnowledgeOS.cmd`를 실행한다. 콘솔에 표시되는 `KnowledgeOS-launcher.log`에는 백엔드 파일 유무와 실행 종료 코드가 기록된다. 앱이 시작되면 아래 경로의 `desktop.log`에 Unix 시간, PID, 그래픽 초기화, 첫 UI 프레임과 로컬 백엔드 상태가 기록된다. 시작 시 1 MiB 이상이면 이전 로그를 `desktop.previous.log`로 보관한다.
+
+- Windows `%LOCALAPPDATA%\KnowledgeOS\logs\desktop.log`
+- macOS `~/Library/Application Support/KnowledgeOS/logs/desktop.log`
+- Linux `$XDG_DATA_HOME/knowledgeos/logs/desktop.log` (기본 `~/.local/share/knowledgeos/logs/desktop.log`)
+- 기본 위치에 파일을 열 수 없으면 OS 임시 디렉터리의 `KnowledgeOS/logs/desktop.log`를 사용한다.
 
 로컬 코어 자동 내장 기동과 Windows named pipe IPC는 [로드맵](../product/roadmap.md#2-공통-데스크톱과-독립형-vault)의 후속 범위다.
 

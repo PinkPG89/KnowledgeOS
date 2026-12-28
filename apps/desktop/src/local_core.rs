@@ -49,6 +49,19 @@ pub(crate) enum LocalCoreError {
     Io(io::Error),
 }
 
+impl LocalCoreError {
+    pub(crate) fn category(&self) -> &'static str {
+        match self {
+            Self::EmptyVaultPath => "empty vault path",
+            Self::VaultNotDirectory(_) => "invalid vault directory",
+            Self::BackendBinaryNotFound => "missing backend executable",
+            Self::VaultAlreadyOpen(_) => "vault already open",
+            Self::StartupFailed(_) => "startup failure",
+            Self::Io(_) => "I/O failure",
+        }
+    }
+}
+
 impl std::fmt::Display for LocalCoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -154,6 +167,11 @@ impl LocalCore {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
+                crate::launch_log::record(format_args!(
+                    "backend spawn failed: kind={:?} os={:?}",
+                    err.kind(),
+                    err.raw_os_error()
+                ));
                 let _ = fs::remove_file(&accounts_file);
                 return Err(LocalCoreError::StartupFailed(format!(
                     "프로세스 실행 실패 ({}): {err}",
@@ -345,6 +363,7 @@ fn wait_for_bound_address(
             return Ok(address);
         }
         if let Some(status) = child.try_wait()? {
+            crate::launch_log::record(format_args!("backend exited before ready: {status}"));
             let detail = err_rx
                 .recv_timeout(Duration::from_millis(200))
                 .unwrap_or_default();
@@ -357,6 +376,7 @@ fn wait_for_bound_address(
             return Err(LocalCoreError::StartupFailed(message));
         }
         if Instant::now() >= deadline {
+            crate::launch_log::record(format_args!("backend readiness timeout"));
             return Err(LocalCoreError::StartupFailed(
                 "로컬 백엔드 시작 대기 시간이 초과되었습니다.".into(),
             ));

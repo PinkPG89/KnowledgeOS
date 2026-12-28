@@ -6,6 +6,7 @@ mod attachments;
 #[cfg(test)]
 mod axum_integration;
 mod drafts;
+mod launch_log;
 mod local_core;
 mod platform;
 mod sync;
@@ -45,16 +46,36 @@ fn parse_cli_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> (Launch
 }
 
 fn main() -> eframe::Result {
+    launch_log::init();
     let (launch, window_size) = parse_cli_args(std::env::args_os());
+    let mode = match &launch {
+        LaunchOption::Picker => "picker",
+        LaunchOption::Demo => "demo",
+        LaunchOption::LocalVault(_) => "local",
+    };
+    launch_log::record(format_args!("starting mode={mode} renderer=wgpu"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(window_size)
             .with_min_inner_size([700.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "KnowledgeOS",
         options,
-        Box::new(move |context| Ok(Box::new(app::App::new(&context.egui_ctx, launch)?))),
-    )
+        Box::new(move |context| {
+            launch_log::record(format_args!("graphics initialized"));
+            let app = app::App::new(&context.egui_ctx, launch)?;
+            launch_log::record(format_args!("app initialized"));
+            Ok(Box::new(app))
+        }),
+    );
+    match &result {
+        Ok(()) => launch_log::record(format_args!("closed")),
+        Err(eframe::Error::AppCreation(_)) => {
+            launch_log::record(format_args!("app creation failed"))
+        }
+        Err(error) => launch_log::record(format_args!("window error: {error}")),
+    }
+    result
 }
