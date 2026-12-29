@@ -13,9 +13,11 @@ use std::{
     },
 };
 
+#[cfg(unix)]
+use axum::http::header;
 use axum::{
     body::Body,
-    http::{Request, StatusCode, header},
+    http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -27,7 +29,9 @@ use knowledgeos_backend::{
     build_router, build_router_from_state, config::AppConfig, state::AppState,
 };
 
+#[cfg(unix)]
 const EDITOR_TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+#[cfg(unix)]
 const READER_TOKEN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
 async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
