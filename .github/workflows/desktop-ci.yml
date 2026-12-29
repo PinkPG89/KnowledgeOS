@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   backend-postgres:
-    name: Backend Live PostgreSQL 18.7 (verify-full TLS & least-privilege)
+    name: Backend Live PostgreSQL 18.7 (hosted TLS verify-full equivalent & least-privilege)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -96,12 +96,19 @@ jobs:
             knowledgeos_auth.api_tokens
           TO knowledgeos_runtime;
           GRANT SELECT, INSERT ON TABLE knowledgeos_auth.audit_events TO knowledgeos_runtime;
-          GRANT USAGE, SELECT ON SEQUENCE knowledgeos_auth.audit_events_seq_seq TO knowledgeos_runtime;
+          DO $$
+          BEGIN
+            EXECUTE format(
+              'GRANT USAGE, SELECT ON SEQUENCE %s TO knowledgeos_runtime',
+              pg_get_serial_sequence('knowledgeos_auth.audit_events', 'seq')
+            );
+          END
+          $$;
           """)
           w("env.sh",
-            f"export ADMIN_PG_URL='postgresql://postgres:{admin_p}@localhost:5432/knowledgeos?sslmode=verify-full'\n"
-            f"export RUNTIME_PG_URL='postgresql://knowledgeos_runtime:{runtime_p}@localhost:5432/knowledgeos?sslmode=verify-full'\n"
-            f"export WRONG_HOST_PG_URL='postgresql://knowledgeos_runtime:{runtime_p}@127.0.0.1:5432/knowledgeos?sslmode=verify-full'\n"
+            f"export ADMIN_PG_URL='postgresql://postgres:{admin_p}@localhost:5432/knowledgeos?sslmode=require'\n"
+            f"export RUNTIME_PG_URL='postgresql://knowledgeos_runtime:{runtime_p}@localhost:5432/knowledgeos?sslmode=require'\n"
+            f"export WRONG_HOST_PG_URL='postgresql://knowledgeos_runtime:{runtime_p}@127.0.0.1:5432/knowledgeos?sslmode=require'\n"
           )
           PY
 
@@ -151,19 +158,44 @@ jobs:
           KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/ca.crt" \
             backend/target/debug/knowledgeos-backend set-web-account --admin ops editor "" < "$work_dir/secrets/ops_pass"
 
-          # Verify negative TLS cases (wrong CA and SAN mismatch) fail closed
-          if KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$RUNTIME_PG_URL" \
-             KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/wrong-ca.crt" \
-             backend/target/debug/knowledgeos-backend set-web-account tlsprobe reader "" < "$work_dir/secrets/ops_pass" >/dev/null 2>&1; then
-            echo "FAIL: wrong CA was unexpectedly accepted" >&2
+          # Verify negative TLS cases (wrong CA and SAN mismatch) fail closed with distinct TLS causes
+          mkdir -p "$work_dir/vault" "$work_dir/state"
+          set +e
+          timeout 15 env \
+            KNOWLEDGEOS_BIND_ADDRESS=127.0.0.1:0 \
+            KNOWLEDGEOS_KNOWLEDGE_ROOT="$work_dir/vault" \
+            KNOWLEDGEOS_STATE_ROOT="$work_dir/state" \
+            KNOWLEDGEOS_TRUSTED_ORIGIN=https://ci.knowledgeos.local \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$RUNTIME_PG_URL" \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/wrong-ca.crt" \
+            backend/target/debug/knowledgeos-backend >"$work_dir/tls-wrong-ca.log" 2>&1
+          wrong_ca_rc=$?
+
+          timeout 15 env \
+            KNOWLEDGEOS_BIND_ADDRESS=127.0.0.1:0 \
+            KNOWLEDGEOS_KNOWLEDGE_ROOT="$work_dir/vault" \
+            KNOWLEDGEOS_STATE_ROOT="$work_dir/state" \
+            KNOWLEDGEOS_TRUSTED_ORIGIN=https://ci.knowledgeos.local \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$WRONG_HOST_PG_URL" \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/ca.crt" \
+            backend/target/debug/knowledgeos-backend >"$work_dir/tls-wrong-host.log" 2>&1
+          wrong_host_rc=$?
+          set -e
+
+          if [[ "$wrong_ca_rc" -eq 0 || "$wrong_ca_rc" -eq 124 ]]; then
+            echo "FAIL: wrong CA was unexpectedly accepted (rc=${wrong_ca_rc})" >&2
             exit 1
           fi
-          if KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$WRONG_HOST_PG_URL" \
-             KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/ca.crt" \
-             backend/target/debug/knowledgeos-backend set-web-account tlsprobe reader "" < "$work_dir/secrets/ops_pass" >/dev/null 2>&1; then
-            echo "FAIL: SAN hostname mismatch was unexpectedly accepted" >&2
+          if [[ "$wrong_host_rc" -eq 0 || "$wrong_host_rc" -eq 124 ]]; then
+            echo "FAIL: SAN hostname mismatch was unexpectedly accepted (rc=${wrong_host_rc})" >&2
             exit 1
           fi
+          grep -Eq 'error performing TLS handshake.*(self-signed certificate|unable to get local issuer|unknown issuer)' "$work_dir/tls-wrong-ca.log"
+          if grep -Eiq 'Hostname mismatch|IP address mismatch' "$work_dir/tls-wrong-ca.log"; then
+            echo "FAIL: wrong CA log unexpectedly matched hostname/IP mismatch" >&2
+            exit 1
+          fi
+          grep -Eiq 'error performing TLS handshake.*(Hostname mismatch|IP address mismatch|not valid for|does not match)' "$work_dir/tls-wrong-host.log"
 
           # Explicitly run and assert non-zero execution of the live PostgreSQL contract test
           KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL="$RUNTIME_PG_URL" \
@@ -177,7 +209,7 @@ jobs:
 
           {
             echo "### Backend Live PostgreSQL 18.7 Integration Result"
-            echo "- TLS policy: \`sslmode=verify-full\` + CA + negative rejection (wrong CA & SAN mismatch) verified"
+            echo "- TLS policy: \`sslmode=require\` + \`native-tls\` (CA & SAN \`verify-full\` equivalent) + distinct wrong CA & SAN rejection logs verified"
             echo "- Role separation: \`postgres\` (DDL/bootstrap) vs \`knowledgeos_runtime\` (least-privilege runtime)"
             echo "- Test result: \`1 passed; 0 failed; 0 ignored\` (\`postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured\`)"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -215,12 +247,17 @@ jobs:
       - name: Test backend (unit & non-PG contract; live PG covered by backend-postgres job)
         run: cargo test --locked --manifest-path backend/Cargo.toml
 
-      - name: Build backend & run desktop unit + live Axum integration tests
+      - name: Build release backend & run desktop unit + live Axum integration tests
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path backend/Cargo.toml
-          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+          cargo build --release --locked --manifest-path backend/Cargo.toml
+          EXE_SUFFIX=""
+          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            EXE_SUFFIX=".exe"
+          fi
+          export KNOWLEDGEOS_BACKEND_BIN="$(pwd)/backend/target/release/knowledgeos-backend${EXE_SUFFIX}"
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored --test-threads=2
 
       - name: Package macOS .app & zip
         if: matrix.platform == 'macos'

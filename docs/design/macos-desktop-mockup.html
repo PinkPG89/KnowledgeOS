@@ -87,8 +87,8 @@
     background: rgba(238, 243, 241, 0.72);
     border-bottom-color: var(--kos-border);
   }
-  .mac-window.light .btn:hover,
-  .mac-window.light .pill-btn:hover { background: #dae5e0; }
+  .mac-window.light .btn:hover { background: #dae5e0; }
+  .mac-window.light .kbd-hint { background: rgba(20, 33, 30, 0.05); }
   .mac-window.light .nav-row:hover,
   .mac-window.light .doc-row:hover { background: rgba(20, 122, 91, 0.06); }
   .mac-window.light .tok-kw { color: #6d28d9; }
@@ -156,6 +156,7 @@
     font: inherit;
     font-size: 12px;
     cursor: pointer;
+    white-space: nowrap;
     transition: background 120ms, border-color 120ms, color 120ms;
   }
   .pill-btn:hover { background: #2b3c44; color: var(--kos-text); }
@@ -164,6 +165,7 @@
     border-color: var(--kos-accent);
     color: var(--kos-accent);
     font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(126, 224, 184, 0.35);
   }
   .pill-btn:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible, .nav-row:focus-visible, .doc-row:focus-visible {
     outline: 2px solid var(--kos-accent);
@@ -233,6 +235,7 @@
     min-width: 700px;
     min-height: 520px;
     background: var(--kos-canvas);
+    color: var(--kos-text);
     border: 1px solid rgba(255, 255, 255, 0.11);
     border-radius: 12px;
     box-shadow:
@@ -366,6 +369,22 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-shrink: 0;
+  }
+  .mac-window.compact .app-toolbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .mac-window.compact .vault-pill {
+    max-width: 126px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .mac-window.compact .search-wrap {
+    min-width: 120px;
+  }
+  .mac-window.compact .toolbar-right .btn.ghost {
+    display: none;
   }
   .btn {
     height: var(--kos-control-h);
@@ -531,6 +550,7 @@
   }
   .list-title {
     margin: 0;
+    color: var(--kos-text);
     font-family: var(--kos-font-display);
     font-size: 17px;
     font-weight: 650;
@@ -701,6 +721,7 @@
 
   .doc-title {
     margin: 0;
+    color: var(--kos-text);
     font-family: var(--kos-font-display);
     font-size: 26px;
     font-weight: 700;
@@ -931,14 +952,14 @@
     </div>
     <div class="studio-group">
       <span class="studio-label">테마</span>
-      <button class="pill-btn active" data-theme="dark">다크 모드</button>
-      <button class="pill-btn" data-theme="light">라이트 모드</button>
+      <button class="pill-btn active" data-theme="dark" aria-pressed="true">다크 모드</button>
+      <button class="pill-btn" data-theme="light" aria-pressed="false">라이트 모드</button>
     </div>
     <div class="studio-group">
       <span class="studio-label">창 크기</span>
-      <button class="pill-btn active" data-size="1160x740">1160×740 기본</button>
-      <button class="pill-btn" data-size="700x520">700×520 최소</button>
-      <button class="pill-btn" data-size="1280x800">1280×800 와이드</button>
+      <button class="pill-btn active" data-size="1160x740" aria-pressed="true">1160×740 기본</button>
+      <button class="pill-btn" data-size="700x520" aria-pressed="false">700×520 최소</button>
+      <button class="pill-btn" data-size="1280x800" aria-pressed="false">1280×800 와이드</button>
     </div>
     <div class="studio-group">
       <span class="studio-label">상태</span>
@@ -1331,8 +1352,12 @@
 
   document.querySelectorAll('[data-theme]').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-theme]').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('[data-theme]').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-pressed', 'false');
+      });
       btn.classList.add('active');
+      btn.setAttribute('aria-pressed', 'true');
       document.querySelectorAll('input[data-var]').forEach(input => {
         win.style.removeProperty(input.dataset.var);
       });
@@ -1344,8 +1369,12 @@
 
   document.querySelectorAll('[data-size]').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-size]').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('[data-size]').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-pressed', 'false');
+      });
       btn.classList.add('active');
+      btn.setAttribute('aria-pressed', 'true');
       const [w, h] = btn.dataset.size.split('x').map(Number);
       win.style.setProperty('--kos-window-w', w + 'px');
       win.style.setProperty('--kos-window-h', h + 'px');

@@ -59,6 +59,53 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) {
+            return undefined
+          }
+          if (
+            id.includes('/@codemirror/lang-') ||
+            id.includes('/@codemirror/language/') ||
+            id.includes('/@lezer/')
+          ) {
+            return 'codemirror-langs'
+          }
+          if (
+            id.includes('/@codemirror/') ||
+            id.includes('/codemirror/') ||
+            id.includes('/crelt/') ||
+            id.includes('/style-mod/') ||
+            id.includes('/w3c-keyname/')
+          ) {
+            return 'codemirror-core'
+          }
+          if (
+            id.includes('/markdown-it/') ||
+            id.includes('/dompurify/') ||
+            id.includes('/entities/') ||
+            id.includes('/linkify-it/') ||
+            id.includes('/mdurl/') ||
+            id.includes('/uc.micro/') ||
+            id.includes('/punycode')
+          ) {
+            return 'markdown-preview'
+          }
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/react-router/') ||
+            id.includes('/scheduler/')
+          ) {
+            return 'react-vendor'
+          }
+          return undefined
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

@@ -2,14 +2,14 @@
 set -Eeuo pipefail
 umask 077
 
-# Isolated Docker end-to-end verification + TLS verify-full negative tests
+# Isolated Docker end-to-end verification + hosted TLS (verify-full equivalent) negative tests
 # + least-privilege DB role separation + outage & backup/restore drill
-# for KnowledgeOS release candidate images (0.2.0-rc2-k3s).
-# Does NOT touch k3s, existing 0.1.0-k3s / 0.2.0-rc1-k3s tags, live PVCs, or real Vault data.
+# for KnowledgeOS release candidate images (0.2.0-rc3-k3s).
+# Does NOT touch k3s, existing 0.1.0-k3s / 0.2.0-rc1-k3s / 0.2.0-rc2-k3s tags, live PVCs, or real Vault data.
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-backend_image="${KNOWLEDGEOS_RC_BACKEND_IMAGE:-localhost/pinkpg/knowledgeos-backend:0.2.0-rc2-k3s}"
-frontend_image="${KNOWLEDGEOS_RC_FRONTEND_IMAGE:-localhost/pinkpg/knowledgeos-frontend:0.2.0-rc2-k3s}"
+backend_image="${KNOWLEDGEOS_RC_BACKEND_IMAGE:-localhost/pinkpg/knowledgeos-backend:0.2.0-rc3-k3s}"
+frontend_image="${KNOWLEDGEOS_RC_FRONTEND_IMAGE:-localhost/pinkpg/knowledgeos-frontend:0.2.0-rc3-k3s}"
 pg_image="${KNOWLEDGEOS_PG_IMAGE:-postgres:18.7-alpine}"
 
 host_uid=$(id -u)
@@ -111,19 +111,19 @@ write_secret("pg-runtime.pgpass", f"*:5432:knowledgeos:knowledgeos_runtime:{pg_r
 
 write_secret(
     "admin-pg.env",
-    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://postgres:{pg_admin_pass}@{pg_primary}:5432/knowledgeos?sslmode=verify-full\n",
+    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://postgres:{pg_admin_pass}@{pg_primary}:5432/knowledgeos?sslmode=require\n",
 )
 write_secret(
     "runtime-pg.env",
-    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://knowledgeos_runtime:{pg_runtime_pass}@{pg_primary}:5432/knowledgeos?sslmode=verify-full\n",
+    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://knowledgeos_runtime:{pg_runtime_pass}@{pg_primary}:5432/knowledgeos?sslmode=require\n",
 )
 write_secret(
     "runtime-pg-wrong-host.env",
-    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://knowledgeos_runtime:{pg_runtime_pass}@{pg_wrong_san}:5432/knowledgeos?sslmode=verify-full\n",
+    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://knowledgeos_runtime:{pg_runtime_pass}@{pg_wrong_san}:5432/knowledgeos?sslmode=require\n",
 )
 write_secret(
     "runtime-pg-restored.env",
-    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://knowledgeos_runtime:{pg_runtime_pass}@{pg_restored}:5432/knowledgeos?sslmode=verify-full\n",
+    f"KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL=postgresql://knowledgeos_runtime:{pg_runtime_pass}@{pg_restored}:5432/knowledgeos?sslmode=require\n",
 )
 write_secret(
     "create-runtime-role.sql",
@@ -140,7 +140,14 @@ GRANT SELECT, INSERT, UPDATE ON TABLE
   knowledgeos_auth.api_tokens
 TO knowledgeos_runtime;
 GRANT SELECT, INSERT ON TABLE knowledgeos_auth.audit_events TO knowledgeos_runtime;
-GRANT USAGE, SELECT ON SEQUENCE knowledgeos_auth.audit_events_seq_seq TO knowledgeos_runtime;
+DO $$
+BEGIN
+  EXECUTE format(
+    'GRANT USAGE, SELECT ON SEQUENCE %s TO knowledgeos_runtime',
+    pg_get_serial_sequence('knowledgeos_auth.audit_events', 'seq')
+  );
+END
+$$;
 """,
 )
 write_secret(
@@ -151,7 +158,7 @@ PY
 
 cat > "$work_dir/vault/team/notes/welcome.md" <<'MD'
 # 복구 검증 기준 노트
-KnowledgeOS 0.2.0-rc2-k3s 백업 및 복원 무결성 검증용 합성 문서입니다.
+KnowledgeOS 0.2.0-rc3-k3s 백업 및 복원 무결성 검증용 합성 문서입니다.
 MD
 
 start_pg_container() {
@@ -285,7 +292,26 @@ if [[ "$wrong_host_rc" -eq 0 || "$wrong_host_rc" -eq 124 ]]; then
   echo "FAIL: backend accepted SAN hostname mismatch (rc=${wrong_host_rc})" >&2
   exit 1
 fi
-echo "  TLS negative checks PASS: wrong CA rejected (rc=${wrong_ca_rc}), wrong hostname/SAN rejected (rc=${wrong_host_rc})"
+
+wrong_ca_reason=$(grep -E 'error performing TLS handshake.*(self-signed certificate|unable to get local issuer|unknown issuer)' "$work_dir/tls-wrong-ca.log" | head -n1 || true)
+if [[ -z "$wrong_ca_reason" ]]; then
+  echo "FAIL: wrong CA rejection log did not contain distinct issuer/CA verification failure:" >&2
+  cat "$work_dir/tls-wrong-ca.log" >&2
+  exit 1
+fi
+if grep -Eiq 'Hostname mismatch|IP address mismatch' "$work_dir/tls-wrong-ca.log"; then
+  echo "FAIL: wrong CA log unexpectedly reported hostname/IP mismatch" >&2
+  exit 1
+fi
+
+wrong_host_reason=$(grep -Ei 'error performing TLS handshake.*(Hostname mismatch|IP address mismatch|not valid for|does not match)' "$work_dir/tls-wrong-host.log" | head -n1 || true)
+if [[ -z "$wrong_host_reason" ]]; then
+  echo "FAIL: wrong SAN hostname rejection log did not contain distinct hostname mismatch failure:" >&2
+  cat "$work_dir/tls-wrong-host.log" >&2
+  exit 1
+fi
+echo "  TLS negative check 1 PASS (wrong CA, rc=${wrong_ca_rc}): ${wrong_ca_reason}"
+echo "  TLS negative check 2 PASS (wrong SAN, rc=${wrong_host_rc}): ${wrong_host_reason}"
 
 echo "[4/8] Starting RC backend (strictly as least-privilege knowledgeos_runtime + verify-full TLS) and frontend containers..."
 docker run -d --name "$be_primary" --user "${host_uid}:${host_gid}" --network "$net_name" --network-alias backend \

@@ -31,7 +31,7 @@ spec:
       engineVersion: v2
       mergePolicy: Replace
       data:
-        accounts-url: 'postgresql://knowledgeos_runtime:{{ .dbPassword | urlquery | replace "+" "%20" }}@postgres-main.data.svc.cluster.local:5432/knowledgeos?sslmode=verify-full'
+        accounts-url: 'postgresql://knowledgeos_runtime:{{ .dbPassword | urlquery | replace "+" "%20" }}@postgres-main.data.svc.cluster.local:5432/knowledgeos?sslmode=require'
   data:
     - secretKey: dbPassword
       remoteRef:

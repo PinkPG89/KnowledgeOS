@@ -1211,8 +1211,8 @@ fn append_prose_with_keywords(
 
 fn status_keyword_badge(word: &str, pal: &SurfacePalette) -> Option<(Color32, Color32)> {
     match word {
-        "TODO" | "pal.warning" | "WIP" => Some((pal.warning, pal.syn_highlight_bg)),
-        "FIXME" | "BUG" | "pal.error" => Some((pal.error, Color32::from_rgb(64, 34, 34))),
+        "TODO" | "WARNING" | "WIP" => Some((pal.warning, pal.syn_highlight_bg)),
+        "FIXME" | "BUG" | "ERROR" => Some((pal.error, pal.conflict_bg)),
         "NOTE" | "INFO" => Some((pal.syn_callout_note, Color32::from_rgb(28, 49, 62))),
         "IMPORTANT" => Some((pal.syn_callout_important, pal.syn_tag_bg)),
         "DONE" => Some((pal.accent, pal.selection)),
@@ -1451,8 +1451,8 @@ fn callout_korean_label(kind: &str) -> &'static str {
         "NOTE" | "INFO" => "참고",
         "TIP" | "HINT" => "팁",
         "IMPORTANT" => "중요",
-        "pal.warning" | "ATTENTION" => "주의",
-        "CAUTION" | "DANGER" | "pal.error" => "경고",
+        "WARNING" | "ATTENTION" => "주의",
+        "CAUTION" | "DANGER" | "ERROR" => "경고",
         "SUCCESS" | "CHECK" | "DONE" => "완료",
         "EXAMPLE" => "예시",
         _ => "콜아웃",
@@ -1779,5 +1779,37 @@ fn scan_inline_tags(line: &str, seen: &mut HashSet<String>, out: &mut Vec<String
         }
         let ch = rest.chars().next().expect("idx < line.len()");
         idx += ch.len_utf8();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{callout_korean_label, status_keyword_badge};
+    use crate::{ThemeMode, app::theme};
+
+    #[test]
+    fn warning_and_error_keywords_and_callouts_match_exact_palette_in_both_themes() {
+        assert_eq!(callout_korean_label("WARNING"), "주의");
+        assert_eq!(callout_korean_label("warning"), "주의");
+        assert_eq!(callout_korean_label("ERROR"), "경고");
+        assert_eq!(callout_korean_label("error"), "경고");
+        assert_eq!(callout_korean_label("pal.warning"), "콜아웃");
+        assert_eq!(callout_korean_label("pal.error"), "콜아웃");
+
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let pal = theme::palette(mode);
+            assert_eq!(
+                status_keyword_badge("WARNING", pal),
+                Some((pal.warning, pal.syn_highlight_bg)),
+                "{mode:?}"
+            );
+            assert_eq!(
+                status_keyword_badge("ERROR", pal),
+                Some((pal.error, pal.conflict_bg)),
+                "{mode:?}"
+            );
+            assert_eq!(status_keyword_badge("pal.warning", pal), None, "{mode:?}");
+            assert_eq!(status_keyword_badge("pal.error", pal), None, "{mode:?}");
+        }
     }
 }

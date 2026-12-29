@@ -154,8 +154,8 @@ pub(super) fn callout_accent_color(kind: &str, pal: &SurfacePalette) -> Color32 
     match kind.to_ascii_uppercase().as_str() {
         "TIP" | "HINT" | "SUCCESS" | "CHECK" | "DONE" => pal.syn_callout_tip,
         "IMPORTANT" | "EXAMPLE" => pal.syn_callout_important,
-        "pal.warning" | "CAUTION" | "ATTENTION" => pal.warning,
-        "DANGER" | "pal.error" | "BUG" | "FAIL" | "FAILURE" => pal.error,
+        "WARNING" | "CAUTION" | "ATTENTION" => pal.warning,
+        "DANGER" | "ERROR" | "BUG" | "FAIL" | "FAILURE" => pal.error,
         _ => pal.syn_callout_note,
     }
 }
@@ -777,7 +777,7 @@ fn flush_plain_with_keywords(
     if slice.is_empty() {
         return;
     }
-    // Highlight uppercase status keywords (TODO, FIXME, BUG, NOTE, pal.warning, IMPORTANT, DONE)
+    // Highlight uppercase status keywords (TODO, FIXME, BUG, NOTE, WARNING, IMPORTANT, DONE)
     // and bare http(s):// URLs inside plain Markdown prose while keeping exact bytes.
     let mut idx = 0;
     let mut start = 0;
@@ -841,8 +841,8 @@ fn is_word_boundary_after(rest: &str, len: usize) -> bool {
 
 fn prose_status_keyword_color(word: &str, pal: &SurfacePalette) -> Option<Color32> {
     match word {
-        "TODO" | "pal.warning" | "WIP" => Some(pal.warning),
-        "FIXME" | "BUG" | "CRITICAL" | "pal.error" => Some(pal.error),
+        "TODO" | "WARNING" | "WIP" => Some(pal.warning),
+        "FIXME" | "BUG" | "CRITICAL" | "ERROR" => Some(pal.error),
         "NOTE" | "INFO" => Some(pal.syn_callout_note),
         "IMPORTANT" => Some(pal.syn_callout_important),
         "DONE" | "TIP" => Some(pal.accent),
@@ -1248,5 +1248,71 @@ fn is_builtin_type(ident: &str) -> bool {
 fn append_plain(job: &mut LayoutJob, text: &str, style: InlineStyle) {
     if !text.is_empty() {
         job.append(text, 0.0, style.to_format());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{callout_accent_color, highlight_markdown_editor_job, prose_status_keyword_color};
+    use crate::{ThemeMode, app::theme};
+
+    #[test]
+    fn warning_and_error_tokens_and_callouts_use_exact_colors_in_both_themes() {
+        let source = "> [!WARNING] 주의\n> [!ERROR] 경고\n상태 WARNING 과 ERROR 확인\n";
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let pal = theme::palette(mode);
+            assert_eq!(
+                callout_accent_color("WARNING", pal),
+                pal.warning,
+                "{mode:?}"
+            );
+            assert_eq!(
+                callout_accent_color("warning", pal),
+                pal.warning,
+                "{mode:?}"
+            );
+            assert_eq!(callout_accent_color("ERROR", pal), pal.error, "{mode:?}");
+            assert_eq!(callout_accent_color("error", pal), pal.error, "{mode:?}");
+            assert_eq!(
+                callout_accent_color("pal.warning", pal),
+                pal.syn_callout_note,
+                "{mode:?}"
+            );
+
+            assert_eq!(
+                prose_status_keyword_color("WARNING", pal),
+                Some(pal.warning),
+                "{mode:?}"
+            );
+            assert_eq!(
+                prose_status_keyword_color("ERROR", pal),
+                Some(pal.error),
+                "{mode:?}"
+            );
+            assert_eq!(
+                prose_status_keyword_color("pal.warning", pal),
+                None,
+                "{mode:?}"
+            );
+            assert_eq!(
+                prose_status_keyword_color("pal.error", pal),
+                None,
+                "{mode:?}"
+            );
+
+            let job = highlight_markdown_editor_job(source, 600.0, pal);
+            assert_eq!(job.text, source);
+
+            let find_color = |needle: &str| {
+                job.sections
+                    .iter()
+                    .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == needle)
+                    .map(|s| s.format.color)
+            };
+            assert_eq!(find_color("[!WARNING]"), Some(pal.warning), "{mode:?}");
+            assert_eq!(find_color("[!ERROR]"), Some(pal.error), "{mode:?}");
+            assert_eq!(find_color("WARNING"), Some(pal.warning), "{mode:?}");
+            assert_eq!(find_color("ERROR"), Some(pal.error), "{mode:?}");
+        }
     }
 }

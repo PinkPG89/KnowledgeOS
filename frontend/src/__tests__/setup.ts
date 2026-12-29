@@ -59,6 +59,7 @@ Range.prototype.getBoundingClientRect = vi.fn(
 ) as typeof Range.prototype.getBoundingClientRect
 
 beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   installStorage('localStorage')
   installStorage('sessionStorage')
   const controller = createMatchMediaController(true)

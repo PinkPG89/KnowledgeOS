@@ -42,12 +42,17 @@ jobs:
       - name: Test backend
         run: cargo test --locked --manifest-path backend/Cargo.toml
 
-      - name: Build backend & run desktop unit + live Axum integration tests
+      - name: Build release backend & run desktop unit + live Axum integration tests
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path backend/Cargo.toml
-          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+          cargo build --release --locked --manifest-path backend/Cargo.toml
+          EXE_SUFFIX=""
+          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            EXE_SUFFIX=".exe"
+          fi
+          export KNOWLEDGEOS_BACKEND_BIN="$(pwd)/backend/target/release/knowledgeos-backend${EXE_SUFFIX}"
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored --test-threads=2
 
       - name: Package macOS .app & zip
         if: matrix.platform == 'macos'

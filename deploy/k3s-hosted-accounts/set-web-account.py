@@ -44,7 +44,7 @@ def set_account(account, role, scope, is_admin=False):
     secret = quote(base64.b64decode(admin["POSTGRES_PASSWORD"]).decode(), safe="")
     ip = service["spec"]["clusterIP"]
     host = "postgres-main.data.svc.cluster.local"
-    query = urlencode({"hostaddr": ip, "sslmode": "verify-full"})
+    query = urlencode({"hostaddr": ip, "sslmode": "require"})
     with tempfile.TemporaryDirectory(prefix="knowledgeos-account-") as directory:
         ca_path = Path(directory) / "ca.crt"
         ca_path.write_text(ca)

@@ -23,18 +23,19 @@ fn resolve_backend_bin() -> PathBuf {
     {
         return PathBuf::from(path);
     }
-    let default_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../backend/target/debug")
-        .join(format!(
-            "knowledgeos-backend{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-    assert!(
-        default_bin.is_file(),
-        "set KNOWLEDGEOS_BACKEND_BIN or build backend first (expected {})",
-        default_bin.display()
+    let exe_name = format!("knowledgeos-backend{}", std::env::consts::EXE_SUFFIX);
+    let target_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../backend/target");
+    for profile in ["release", "debug"] {
+        let candidate = target_root.join(profile).join(&exe_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!(
+        "set KNOWLEDGEOS_BACKEND_BIN or build backend first (expected {} or {})",
+        target_root.join("release").join(&exe_name).display(),
+        target_root.join("debug").join(&exe_name).display(),
     );
-    default_bin
 }
 
 struct BackendServer {
