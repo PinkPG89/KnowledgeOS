@@ -7,16 +7,3 @@ images:
     newTag: 0.2.0-rc1-k3s
   - name: localhost/pinkpg/knowledgeos-frontend
     newTag: 0.2.0-rc1-k3s
-patches:
-  - patch: |
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: knowledgeos-backend
-        namespace: apps
-      spec:
-        template:
-          spec:
-            initContainers:
-              - name: seed-rehearsal-vault
-                image: localhost/pinkpg/knowledgeos-backend:0.2.0-rc1-k3s

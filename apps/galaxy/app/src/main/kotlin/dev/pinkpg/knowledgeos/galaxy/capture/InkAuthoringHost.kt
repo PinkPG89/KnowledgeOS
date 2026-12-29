@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -27,7 +28,10 @@ import dev.pinkpg.knowledgeos.ink.InkSample
 import dev.pinkpg.knowledgeos.ink.InkStroke
 import dev.pinkpg.knowledgeos.ink.InkTool
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Jetpack Ink 1.0.0의 저지연 `InProgressStrokesView`와 커밋된 `InkDocumentV1` 캔버스를 결합한
@@ -40,6 +44,7 @@ class InkAuthoringHost(
     private val mapper: InkCoordinateMapper = InkCoordinateMapper(controller.canvas),
     private val onStrokesChanged: () -> Unit,
     private val onSelectionChanged: () -> Unit = {},
+    private val onPdfRenderError: (String) -> Unit = {},
 ) : FrameLayout(context) {
 
     private data class ActiveStrokeSession(
@@ -59,6 +64,10 @@ class InkAuthoringHost(
     private var boundPdfFile: File? = null
     private var boundPdfPageIndex: Int = -1
     private var renderedPdfBitmap: Bitmap? = null
+    private val pdfRenderGeneration = AtomicLong(0L)
+    private val pdfRenderExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "kos-pdf-render").apply { isDaemon = true }
+    }
 
     private val finishedListener = object : InProgressStrokesFinishedListener {
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
@@ -108,6 +117,8 @@ class InkAuthoringHost(
 
     override fun onDetachedFromWindow() {
         inProgressStrokesView.removeFinishedStrokesListener(finishedListener)
+        pdfRenderGeneration.incrementAndGet()
+        boundPdfPageIndex = -1
         clearPdfBitmap()
         super.onDetachedFromWindow()
     }
@@ -119,23 +130,54 @@ class InkAuthoringHost(
     }
 
     private fun renderPdfPageBackground() {
+        val gen = pdfRenderGeneration.incrementAndGet()
         clearPdfBitmap()
         val file = boundPdfFile ?: return
-        if (!file.isFile) return
+        val requestedPage = boundPdfPageIndex
+        if (requestedPage < 0) return
         val targetW = width.coerceAtLeast(1024).coerceAtMost(2400)
-        runCatching {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    if (renderer.pageCount <= 0) return@use
-                    val pageIdx = boundPdfPageIndex.coerceIn(0, renderer.pageCount - 1)
-                    renderer.openPage(pageIdx).use { page ->
-                        val aspect = page.height.toFloat() / max(1, page.width).toFloat()
-                        val bmpH = max(1, (targetW * aspect).toInt()).coerceAtMost(2400)
-                        val bitmap = Bitmap.createBitmap(targetW, bmpH, Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        renderedPdfBitmap = bitmap
-                        committedView.pdfBackground = bitmap
+        pdfRenderExecutor.execute {
+            if (pdfRenderGeneration.get() != gen) return@execute
+            if (!file.isFile) {
+                post {
+                    if (pdfRenderGeneration.get() == gen) {
+                        onPdfRenderError("원본 PDF 파일을 찾을 수 없습니다: ${file.name}")
+                    }
+                }
+                return@execute
+            }
+            try {
+                var rendered: Bitmap? = null
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        // Extra pages beyond original PDF page count stay blank note paper.
+                        if (requestedPage !in 0 until renderer.pageCount) return@use
+                        renderer.openPage(requestedPage).use { page ->
+                            val aspect = page.height.toFloat() / max(1, page.width).toFloat()
+                            val bmpH = max(1, (targetW * aspect).toInt()).coerceAtMost(2400)
+                            val bitmap = Bitmap.createBitmap(targetW, bmpH, Bitmap.Config.ARGB_8888)
+                            bitmap.eraseColor(Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            rendered = bitmap
+                        }
+                    }
+                }
+                val resultBitmap = rendered
+                post {
+                    if (pdfRenderGeneration.get() != gen) {
+                        resultBitmap?.recycle()
+                        return@post
+                    }
+                    clearPdfBitmap()
+                    renderedPdfBitmap = resultBitmap
+                    committedView.pdfBackground = resultBitmap
+                    committedView.invalidate()
+                }
+            } catch (err: Exception) {
+                Log.w(TAG, "Failed to render preserved PDF page $requestedPage", err)
+                post {
+                    if (pdfRenderGeneration.get() == gen) {
+                        onPdfRenderError("원본 PDF 페이지 렌더링 실패: ${err.message ?: err.javaClass.simpleName}")
                     }
                 }
             }
@@ -461,8 +503,14 @@ class InkAuthoringHost(
             if (w <= 0f || h <= 0f) return
 
             val bg = pdfBackground
-            if (bg != null && !bg.isRecycled) {
-                dstRect.set(0, 0, width, height)
+            if (bg != null && !bg.isRecycled && bg.width > 0 && bg.height > 0) {
+                // Fit PDF page inside canvas preserving native aspect ratio (letterbox, no stretch).
+                val scale = min(w / bg.width.toFloat(), h / bg.height.toFloat())
+                val drawW = (bg.width * scale).toInt()
+                val drawH = (bg.height * scale).toInt()
+                val left = ((width - drawW) / 2).coerceAtLeast(0)
+                val top = ((height - drawH) / 2).coerceAtLeast(0)
+                dstRect.set(left, top, left + drawW, top + drawH)
                 canvas.drawBitmap(bg, null, dstRect, null)
             } else {
                 drawSubtleNoteLines(canvas, w, h)
@@ -569,6 +617,8 @@ class InkAuthoringHost(
     }
 
     companion object {
+        private const val TAG = "InkAuthoringHost"
+
         /** `#rrggbbaa` 형식의 Ink v1 색상을 Android ARGB Int로 변환합니다. */
         fun parseRgbaHexToArgb(rgbaHex: String): Int {
             val clean = rgbaHex.removePrefix("#")

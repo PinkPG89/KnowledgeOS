@@ -51,10 +51,12 @@ bash deploy/k3s-release-candidate/verify-rc-and-backup-drill.sh
 
 ## 4. 즉시 롤백 절차 (`0.1.0-k3s` 복귀)
 
-기존 `0.1.0-k3s` 이미지 태그와 rehearsal PVC가 그대로 보존되어 있으므로 장애 시 즉시 복귀한다.
+기존 `0.1.0-k3s` 이미지 태그와 이전 ReplicaSet 스펙(`/api/health` 프로브 포함) 및 rehearsal PVC가 보존되어 있으므로 장애 시 `rollout undo`로 즉시 복귀한다.
+
+> **주의**: 현재 저장소의 `deploy/k3s/backend.yaml`은 이미 `/api/ready` 프로브를 사용하므로 `0.1.0-k3s` 롤백 시 `kubectl apply -k deploy/k3s`를 실행하면 `startupProbe`가 404로 실패한다. 반드시 `rollout undo`를 사용한다.
 
 ```bash
-kubectl apply -k deploy/k3s
+kubectl -n apps rollout undo deployment/knowledgeos-backend deployment/knowledgeos-frontend
 kubectl -n apps rollout status deployment/knowledgeos-backend --timeout=120s
 kubectl -n apps rollout status deployment/knowledgeos-frontend --timeout=120s
 ```

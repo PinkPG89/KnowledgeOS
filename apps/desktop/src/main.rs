@@ -81,7 +81,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |context| {
             launch_log::record(format_args!("graphics initialized"));
-            let app = app::App::new_with_theme(&context.egui_ctx, launch, theme)?;
+            let app = app::App::new(&context.egui_ctx, launch, theme)?;
             launch_log::record(format_args!("app initialized"));
             Ok(Box::new(app))
         }),

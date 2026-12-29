@@ -3,12 +3,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
 };
 
-use super::theme::{
-    ACCENT, CODE_BG, ERROR, MUTED, SYN_BOLD, SYN_CALLOUT_IMPORTANT, SYN_CALLOUT_NOTE,
-    SYN_CALLOUT_TIP, SYN_CODE, SYN_COMMENT, SYN_HEADING, SYN_HIGHLIGHT_BG, SYN_HIGHLIGHT_TEXT,
-    SYN_ITALIC, SYN_KEYWORD, SYN_LINK, SYN_NUMBER, SYN_QUOTE, SYN_STRING, SYN_TAG, SYN_TAG_BG,
-    SYN_TYPE, TEXT, WARNING,
-};
+use super::theme::SurfacePalette;
 
 const EDITOR_FONT_SIZE: f32 = 15.5;
 const EDITOR_MONO_SIZE: f32 = 14.5;
@@ -61,7 +56,11 @@ impl InlineStyle {
 ///
 /// Invariant: `job.text == source` byte-for-byte so cursor indices, selection,
 /// and Korean IME composition offsets never drift.
-pub(crate) fn highlight_markdown_editor_job(source: &str, wrap_width: f32) -> LayoutJob {
+pub(super) fn highlight_markdown_editor_job(
+    source: &str,
+    wrap_width: f32,
+    pal: &SurfacePalette,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
 
@@ -78,39 +77,39 @@ pub(crate) fn highlight_markdown_editor_job(source: &str, wrap_width: f32) -> La
         if let Some(end_idx) = frontmatter_end_line
             && line_idx <= end_idx
         {
-            highlight_frontmatter_line(&mut job, line);
-            append_plain(&mut job, newline, InlineStyle::base(TEXT));
+            highlight_frontmatter_line(&mut job, line, pal);
+            append_plain(&mut job, newline, InlineStyle::base(pal.text));
             continue;
         }
 
         if let Some((fence_ch, fence_len, ref lang)) = fence {
             if is_closing_fence(line, fence_ch, fence_len) {
-                let mut marker = InlineStyle::base(SYN_COMMENT);
+                let mut marker = InlineStyle::base(pal.syn_comment);
                 marker.monospace = true;
                 marker.font_size = EDITOR_MONO_SIZE;
                 append_plain(&mut job, line, marker);
-                append_plain(&mut job, newline, InlineStyle::base(TEXT));
+                append_plain(&mut job, newline, InlineStyle::base(pal.text));
                 fence = None;
             } else {
-                append_code_line_tokens(&mut job, line, lang, EDITOR_MONO_SIZE, CODE_BG);
-                let mut nl_style = InlineStyle::base(TEXT);
-                nl_style.background = CODE_BG;
+                append_code_line_tokens(&mut job, line, lang, EDITOR_MONO_SIZE, pal.code, pal);
+                let mut nl_style = InlineStyle::base(pal.text);
+                nl_style.background = pal.code;
                 append_plain(&mut job, newline, nl_style);
             }
             continue;
         }
 
         if let Some((fence_ch, fence_len, prefix_len, lang_slice)) = parse_opening_fence(line) {
-            let mut marker = InlineStyle::base(SYN_COMMENT);
+            let mut marker = InlineStyle::base(pal.syn_comment);
             marker.monospace = true;
             marker.font_size = EDITOR_MONO_SIZE;
             append_plain(&mut job, &line[..prefix_len], marker);
 
-            let mut lang_style = InlineStyle::base(SYN_TYPE);
+            let mut lang_style = InlineStyle::base(pal.syn_type);
             lang_style.monospace = true;
             lang_style.font_size = EDITOR_MONO_SIZE;
             append_plain(&mut job, lang_slice, lang_style);
-            append_plain(&mut job, newline, InlineStyle::base(TEXT));
+            append_plain(&mut job, newline, InlineStyle::base(pal.text));
 
             let lang_token = lang_slice
                 .split_whitespace()
@@ -121,8 +120,8 @@ pub(crate) fn highlight_markdown_editor_job(source: &str, wrap_width: f32) -> La
             continue;
         }
 
-        highlight_markdown_line(&mut job, line);
-        append_plain(&mut job, newline, InlineStyle::base(TEXT));
+        highlight_markdown_line(&mut job, line, pal);
+        append_plain(&mut job, newline, InlineStyle::base(pal.text));
     }
 
     debug_assert_eq!(job.text, source);
@@ -130,19 +129,20 @@ pub(crate) fn highlight_markdown_editor_job(source: &str, wrap_width: f32) -> La
 }
 
 /// Highlights a fenced code block for Read / Split Preview mode.
-pub(crate) fn highlight_code_block_job(
+pub(super) fn highlight_code_block_job(
     code: &str,
     language: &str,
     font_size: f32,
     wrap_width: f32,
+    pal: &SurfacePalette,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     let lang = language.trim().to_ascii_lowercase();
     for raw_line in code.split_inclusive('\n') {
         let (line, newline) = split_trailing_newline(raw_line);
-        append_code_line_tokens(&mut job, line, &lang, font_size, Color32::TRANSPARENT);
-        let mut nl = InlineStyle::base(TEXT);
+        append_code_line_tokens(&mut job, line, &lang, font_size, Color32::TRANSPARENT, pal);
+        let mut nl = InlineStyle::base(pal.text);
         nl.monospace = true;
         nl.font_size = font_size;
         append_plain(&mut job, newline, nl);
@@ -150,13 +150,13 @@ pub(crate) fn highlight_code_block_job(
     job
 }
 
-pub(crate) fn callout_accent_color(kind: &str) -> Color32 {
+pub(super) fn callout_accent_color(kind: &str, pal: &SurfacePalette) -> Color32 {
     match kind.to_ascii_uppercase().as_str() {
-        "TIP" | "HINT" | "SUCCESS" | "CHECK" | "DONE" => SYN_CALLOUT_TIP,
-        "IMPORTANT" | "EXAMPLE" => SYN_CALLOUT_IMPORTANT,
-        "WARNING" | "CAUTION" | "ATTENTION" => WARNING,
-        "DANGER" | "ERROR" | "BUG" | "FAIL" | "FAILURE" => ERROR,
-        _ => SYN_CALLOUT_NOTE,
+        "TIP" | "HINT" | "SUCCESS" | "CHECK" | "DONE" => pal.syn_callout_tip,
+        "IMPORTANT" | "EXAMPLE" => pal.syn_callout_important,
+        "pal.warning" | "CAUTION" | "ATTENTION" => pal.warning,
+        "DANGER" | "pal.error" | "BUG" | "FAIL" | "FAILURE" => pal.error,
+        _ => pal.syn_callout_note,
     }
 }
 
@@ -190,10 +190,10 @@ fn detect_frontmatter_end_line(source: &str) -> Option<usize> {
     None
 }
 
-fn highlight_frontmatter_line(job: &mut LayoutJob, line: &str) {
+fn highlight_frontmatter_line(job: &mut LayoutJob, line: &str, pal: &SurfacePalette) {
     let trimmed = line.trim_end_matches('\r');
     let cr = &line[trimmed.len()..];
-    let mut mono_muted = InlineStyle::base(SYN_COMMENT);
+    let mut mono_muted = InlineStyle::base(pal.syn_comment);
     mono_muted.monospace = true;
     mono_muted.font_size = EDITOR_MONO_SIZE;
 
@@ -214,7 +214,7 @@ fn highlight_frontmatter_line(job: &mut LayoutJob, line: &str) {
             let indent_len = key_part.len() - key_trimmed.len();
             append_plain(job, &key_part[..indent_len], mono_muted);
 
-            let mut key_style = InlineStyle::base(SYN_TYPE);
+            let mut key_style = InlineStyle::base(pal.syn_type);
             key_style.monospace = true;
             key_style.font_size = EDITOR_MONO_SIZE;
             append_plain(job, key_trimmed, key_style);
@@ -225,12 +225,20 @@ fn highlight_frontmatter_line(job: &mut LayoutJob, line: &str) {
                 "yaml",
                 EDITOR_MONO_SIZE,
                 Color32::TRANSPARENT,
+                pal,
             );
             append_plain(job, cr, mono_muted);
             return;
         }
     }
-    append_code_line_tokens(job, trimmed, "yaml", EDITOR_MONO_SIZE, Color32::TRANSPARENT);
+    append_code_line_tokens(
+        job,
+        trimmed,
+        "yaml",
+        EDITOR_MONO_SIZE,
+        Color32::TRANSPARENT,
+        pal,
+    );
     append_plain(job, cr, mono_muted);
 }
 
@@ -290,18 +298,18 @@ fn is_horizontal_rule_line(line: &str) -> bool {
     false
 }
 
-fn highlight_markdown_line(job: &mut LayoutJob, line: &str) {
+fn highlight_markdown_line(job: &mut LayoutJob, line: &str, pal: &SurfacePalette) {
     let clean = line.trim_end_matches('\r');
     let cr = &line[clean.len()..];
 
     if clean.is_empty() {
-        append_plain(job, cr, InlineStyle::base(TEXT));
+        append_plain(job, cr, InlineStyle::base(pal.text));
         return;
     }
 
     if is_horizontal_rule_line(clean) {
-        append_plain(job, clean, InlineStyle::base(SYN_COMMENT));
-        append_plain(job, cr, InlineStyle::base(TEXT));
+        append_plain(job, clean, InlineStyle::base(pal.syn_comment));
+        append_plain(job, cr, InlineStyle::base(pal.text));
         return;
     }
 
@@ -311,8 +319,8 @@ fn highlight_markdown_line(job: &mut LayoutJob, line: &str) {
     // ATX Heading (# .. ######)
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with([' ', '\t']) {
-        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(TEXT));
-        let mut marker_style = InlineStyle::base(ACCENT);
+        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(pal.text));
+        let mut marker_style = InlineStyle::base(pal.accent);
         marker_style.font_size = match hashes {
             1 => 18.5,
             2 => 17.5,
@@ -320,16 +328,16 @@ fn highlight_markdown_line(job: &mut LayoutJob, line: &str) {
             _ => EDITOR_FONT_SIZE,
         };
         append_plain(job, &trimmed[..hashes + 1], marker_style);
-        let mut heading_base = InlineStyle::base(SYN_HEADING);
+        let mut heading_base = InlineStyle::base(pal.syn_heading);
         heading_base.font_size = marker_style.font_size;
-        append_inline_markdown_tokens(job, &trimmed[hashes + 1..], heading_base);
-        append_plain(job, cr, InlineStyle::base(TEXT));
+        append_inline_markdown_tokens(job, &trimmed[hashes + 1..], heading_base, pal);
+        append_plain(job, cr, InlineStyle::base(pal.text));
         return;
     }
 
     // Blockquote / Obsidian Callout (> or > [!NOTE])
     if trimmed.starts_with('>') {
-        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(TEXT));
+        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(pal.text));
         let mut prefix_end = 0;
         for ch in trimmed.chars() {
             if ch == '>' || ch == ' ' {
@@ -338,55 +346,60 @@ fn highlight_markdown_line(job: &mut LayoutJob, line: &str) {
                 break;
             }
         }
-        append_plain(job, &trimmed[..prefix_end], InlineStyle::base(ACCENT));
+        append_plain(job, &trimmed[..prefix_end], InlineStyle::base(pal.accent));
         let after_quote = &trimmed[prefix_end..];
         if let Some((callout_token, kind, rest)) = parse_callout_badge_prefix(after_quote) {
-            let color = callout_accent_color(kind);
+            let color = callout_accent_color(kind, pal);
             let mut badge_style = InlineStyle::base(color);
             badge_style.monospace = true;
             badge_style.font_size = EDITOR_MONO_SIZE;
             append_plain(job, callout_token, badge_style);
-            append_inline_markdown_tokens(job, rest, InlineStyle::base(color));
+            append_inline_markdown_tokens(job, rest, InlineStyle::base(color), pal);
         } else {
-            let mut quote_style = InlineStyle::base(SYN_QUOTE);
+            let mut quote_style = InlineStyle::base(pal.syn_quote);
             quote_style.italics = true;
-            append_inline_markdown_tokens(job, after_quote, quote_style);
+            append_inline_markdown_tokens(job, after_quote, quote_style, pal);
         }
-        append_plain(job, cr, InlineStyle::base(TEXT));
+        append_plain(job, cr, InlineStyle::base(pal.text));
         return;
     }
 
     // Unordered / Ordered / Task List markers
     if let Some((marker_len, task_len, checked)) = parse_list_prefix(trimmed) {
-        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(TEXT));
-        append_plain(job, &trimmed[..marker_len], InlineStyle::base(ACCENT));
+        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(pal.text));
+        append_plain(job, &trimmed[..marker_len], InlineStyle::base(pal.accent));
         if task_len > 0 {
-            let mut box_style = InlineStyle::base(if checked { ACCENT } else { WARNING });
+            let mut box_style = InlineStyle::base(if checked { pal.accent } else { pal.warning });
             box_style.monospace = true;
             box_style.font_size = EDITOR_MONO_SIZE;
             append_plain(job, &trimmed[marker_len..marker_len + task_len], box_style);
-            let mut item_base = InlineStyle::base(if checked { MUTED } else { TEXT });
+            let mut item_base = InlineStyle::base(if checked { pal.muted } else { pal.text });
             if checked {
                 item_base.strikethrough = true;
             }
-            append_inline_markdown_tokens(job, &trimmed[marker_len + task_len..], item_base);
+            append_inline_markdown_tokens(job, &trimmed[marker_len + task_len..], item_base, pal);
         } else {
-            append_inline_markdown_tokens(job, &trimmed[marker_len..], InlineStyle::base(TEXT));
+            append_inline_markdown_tokens(
+                job,
+                &trimmed[marker_len..],
+                InlineStyle::base(pal.text),
+                pal,
+            );
         }
-        append_plain(job, cr, InlineStyle::base(TEXT));
+        append_plain(job, cr, InlineStyle::base(pal.text));
         return;
     }
 
     // Markdown table line (| col | col |)
     if trimmed.starts_with('|') {
-        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(TEXT));
-        highlight_table_editor_line(job, trimmed);
-        append_plain(job, cr, InlineStyle::base(TEXT));
+        append_plain(job, &clean[..leading_ws_len], InlineStyle::base(pal.text));
+        highlight_table_editor_line(job, trimmed, pal);
+        append_plain(job, cr, InlineStyle::base(pal.text));
         return;
     }
 
-    append_inline_markdown_tokens(job, clean, InlineStyle::base(TEXT));
-    append_plain(job, cr, InlineStyle::base(TEXT));
+    append_inline_markdown_tokens(job, clean, InlineStyle::base(pal.text), pal);
+    append_plain(job, cr, InlineStyle::base(pal.text));
 }
 
 fn parse_callout_badge_prefix(text: &str) -> Option<(&str, &str, &str)> {
@@ -433,12 +446,12 @@ fn parse_list_prefix(trimmed: &str) -> Option<(usize, usize, bool)> {
     }
 }
 
-fn highlight_table_editor_line(job: &mut LayoutJob, trimmed: &str) {
+fn highlight_table_editor_line(job: &mut LayoutJob, trimmed: &str, pal: &SurfacePalette) {
     let is_sep = trimmed
         .chars()
         .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'));
     if is_sep {
-        let mut s = InlineStyle::base(SYN_COMMENT);
+        let mut s = InlineStyle::base(pal.syn_comment);
         s.monospace = true;
         s.font_size = EDITOR_MONO_SIZE;
         append_plain(job, trimmed, s);
@@ -448,18 +461,28 @@ fn highlight_table_editor_line(job: &mut LayoutJob, trimmed: &str) {
     for (idx, ch) in trimmed.char_indices() {
         if ch == '|' {
             if idx > start {
-                append_inline_markdown_tokens(job, &trimmed[start..idx], InlineStyle::base(TEXT));
+                append_inline_markdown_tokens(
+                    job,
+                    &trimmed[start..idx],
+                    InlineStyle::base(pal.text),
+                    pal,
+                );
             }
-            append_plain(job, "|", InlineStyle::base(ACCENT));
+            append_plain(job, "|", InlineStyle::base(pal.accent));
             start = idx + 1;
         }
     }
     if start < trimmed.len() {
-        append_inline_markdown_tokens(job, &trimmed[start..], InlineStyle::base(TEXT));
+        append_inline_markdown_tokens(job, &trimmed[start..], InlineStyle::base(pal.text), pal);
     }
 }
 
-fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineStyle) {
+fn append_inline_markdown_tokens(
+    job: &mut LayoutJob,
+    text: &str,
+    base: InlineStyle,
+    pal: &SurfacePalette,
+) {
     let mut idx = 0;
     let mut plain_start = 0;
 
@@ -471,8 +494,8 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
             && let Some(escaped) = rest[1..].chars().next()
             && escaped.is_ascii_punctuation()
         {
-            flush_plain_with_keywords(job, &text[plain_start..idx], base);
-            append_plain(job, "\\", InlineStyle::base(SYN_COMMENT));
+            flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
+            append_plain(job, "\\", InlineStyle::base(pal.syn_comment));
             let esc_end = idx + 1 + escaped.len_utf8();
             append_plain(job, &text[idx + 1..esc_end], base);
             idx = esc_end;
@@ -485,15 +508,15 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
             let ticks = rest.bytes().take_while(|&b| b == b'`').count();
             let needle = &rest[..ticks];
             if let Some(close_rel) = rest[ticks..].find(needle) {
-                flush_plain_with_keywords(job, &text[plain_start..idx], base);
+                flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
                 let total = ticks + close_rel + ticks;
                 let mut marker = base;
-                marker.color = SYN_COMMENT;
-                marker.background = CODE_BG;
+                marker.color = pal.syn_comment;
+                marker.background = pal.code;
                 marker.monospace = true;
                 marker.font_size = EDITOR_MONO_SIZE;
                 let mut code_style = marker;
-                code_style.color = SYN_CODE;
+                code_style.color = pal.syn_code;
 
                 append_plain(job, &rest[..ticks], marker);
                 append_plain(job, &rest[ticks..ticks + close_rel], code_style);
@@ -510,12 +533,16 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
             if let Some(close_rel) = rest[open_len..].find("]]")
                 && close_rel > 0
             {
-                flush_plain_with_keywords(job, &text[plain_start..idx], base);
+                flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
                 let total = open_len + close_rel + 2;
                 let mut bracket = base;
-                bracket.color = SYN_COMMENT;
+                bracket.color = pal.syn_comment;
                 let mut target_style = base;
-                target_style.color = if open_len == 3 { WARNING } else { SYN_LINK };
+                target_style.color = if open_len == 3 {
+                    pal.warning
+                } else {
+                    pal.syn_link
+                };
                 target_style.underline = true;
 
                 append_plain(job, &rest[..open_len], bracket);
@@ -533,14 +560,14 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
         {
             let open_len = if rest.starts_with("![") { 2 } else { 1 };
             if let Some((label_end, url_end)) = find_markdown_link_bounds(&rest[open_len..]) {
-                flush_plain_with_keywords(job, &text[plain_start..idx], base);
+                flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
                 let mut punct = base;
-                punct.color = SYN_COMMENT;
+                punct.color = pal.syn_comment;
                 let mut label_style = base;
-                label_style.color = SYN_LINK;
+                label_style.color = pal.syn_link;
                 label_style.underline = true;
                 let mut url_style = base;
-                url_style.color = SYN_TYPE;
+                url_style.color = pal.syn_type;
                 url_style.monospace = true;
                 url_style.font_size = EDITOR_MONO_SIZE;
 
@@ -559,13 +586,13 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
 
         // 5. Highlight ==...==
         if let Some(close_rel) = find_delimited_span(rest, "==") {
-            flush_plain_with_keywords(job, &text[plain_start..idx], base);
+            flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut marker = base;
-            marker.color = WARNING;
-            marker.background = SYN_HIGHLIGHT_BG;
+            marker.color = pal.warning;
+            marker.background = pal.syn_highlight_bg;
             let mut hl = base;
-            hl.color = SYN_HIGHLIGHT_TEXT;
-            hl.background = SYN_HIGHLIGHT_BG;
+            hl.color = pal.syn_highlight_text;
+            hl.background = pal.syn_highlight_bg;
 
             append_plain(job, "==", marker);
             append_plain(job, &rest[2..2 + close_rel], hl);
@@ -577,12 +604,12 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
 
         // 6. Strikethrough ~~...~~
         if let Some(close_rel) = find_delimited_span(rest, "~~") {
-            flush_plain_with_keywords(job, &text[plain_start..idx], base);
+            flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut strike = base;
-            strike.color = MUTED;
+            strike.color = pal.muted;
             strike.strikethrough = true;
             let mut marker = strike;
-            marker.color = SYN_COMMENT;
+            marker.color = pal.syn_comment;
 
             append_plain(job, "~~", marker);
             append_plain(job, &rest[2..2 + close_rel], strike);
@@ -594,11 +621,11 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
 
         // 7. Bold+Italic ***...***
         if let Some(close_rel) = find_delimited_span(rest, "***") {
-            flush_plain_with_keywords(job, &text[plain_start..idx], base);
+            flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut marker = base;
-            marker.color = SYN_COMMENT;
+            marker.color = pal.syn_comment;
             let mut bi = base;
-            bi.color = SYN_BOLD;
+            bi.color = pal.syn_bold;
             bi.italics = true;
 
             append_plain(job, "***", marker);
@@ -614,11 +641,11 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
             .map(|c| ("**", c))
             .or_else(|| find_delimited_span(rest, "__").map(|c| ("__", c)))
         {
-            flush_plain_with_keywords(job, &text[plain_start..idx], base);
+            flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut marker = base;
-            marker.color = SYN_COMMENT;
+            marker.color = pal.syn_comment;
             let mut bold = base;
-            bold.color = SYN_BOLD;
+            bold.color = pal.syn_bold;
 
             append_plain(job, delim, marker);
             append_plain(job, &rest[2..2 + close_rel], bold);
@@ -635,11 +662,11 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
             && !first_after.is_whitespace()
             && let Some(close_rel) = find_single_star_close(&rest[1..])
         {
-            flush_plain_with_keywords(job, &text[plain_start..idx], base);
+            flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut marker = base;
-            marker.color = SYN_COMMENT;
+            marker.color = pal.syn_comment;
             let mut italic = base;
-            italic.color = SYN_ITALIC;
+            italic.color = pal.syn_italic;
             italic.italics = true;
 
             append_plain(job, "*", marker);
@@ -654,10 +681,10 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
         if rest.starts_with('#') && is_tag_boundary_before(text, idx) {
             let tag_len = scan_hashtag_len(rest);
             if tag_len > 1 {
-                flush_plain_with_keywords(job, &text[plain_start..idx], base);
+                flush_plain_with_keywords(job, &text[plain_start..idx], base, pal);
                 let mut tag_style = base;
-                tag_style.color = SYN_TAG;
-                tag_style.background = SYN_TAG_BG;
+                tag_style.color = pal.syn_tag;
+                tag_style.background = pal.syn_tag_bg;
                 append_plain(job, &rest[..tag_len], tag_style);
                 idx += tag_len;
                 plain_start = idx;
@@ -669,7 +696,7 @@ fn append_inline_markdown_tokens(job: &mut LayoutJob, text: &str, base: InlineSt
         idx += ch.len_utf8();
     }
 
-    flush_plain_with_keywords(job, &text[plain_start..], base);
+    flush_plain_with_keywords(job, &text[plain_start..], base, pal);
 }
 
 fn find_markdown_link_bounds(after_open: &str) -> Option<(usize, usize)> {
@@ -741,11 +768,16 @@ pub(crate) fn scan_hashtag_len(rest: &str) -> usize {
     if has_letter && len > 1 { len } else { 0 }
 }
 
-fn flush_plain_with_keywords(job: &mut LayoutJob, slice: &str, base: InlineStyle) {
+fn flush_plain_with_keywords(
+    job: &mut LayoutJob,
+    slice: &str,
+    base: InlineStyle,
+    pal: &SurfacePalette,
+) {
     if slice.is_empty() {
         return;
     }
-    // Highlight uppercase status keywords (TODO, FIXME, BUG, NOTE, WARNING, IMPORTANT, DONE)
+    // Highlight uppercase status keywords (TODO, FIXME, BUG, NOTE, pal.warning, IMPORTANT, DONE)
     // and bare http(s):// URLs inside plain Markdown prose while keeping exact bytes.
     let mut idx = 0;
     let mut start = 0;
@@ -762,7 +794,7 @@ fn flush_plain_with_keywords(job: &mut LayoutJob, slice: &str, base: InlineStyle
             if url_len > 8 {
                 append_plain(job, &slice[start..idx], base);
                 let mut url_style = base;
-                url_style.color = SYN_LINK;
+                url_style.color = pal.syn_link;
                 url_style.underline = true;
                 append_plain(job, &rest[..url_len], url_style);
                 idx += url_len;
@@ -775,7 +807,7 @@ fn flush_plain_with_keywords(job: &mut LayoutJob, slice: &str, base: InlineStyle
         if first.is_ascii_uppercase() && is_word_boundary_before(slice, idx) {
             let word_len = rest.bytes().take_while(|b| b.is_ascii_uppercase()).count();
             if is_word_boundary_after(rest, word_len)
-                && let Some(kw_color) = prose_status_keyword_color(&rest[..word_len])
+                && let Some(kw_color) = prose_status_keyword_color(&rest[..word_len], pal)
             {
                 append_plain(job, &slice[start..idx], base);
                 let mut kw_style = base;
@@ -807,13 +839,13 @@ fn is_word_boundary_after(rest: &str, len: usize) -> bool {
             .is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
-fn prose_status_keyword_color(word: &str) -> Option<Color32> {
+fn prose_status_keyword_color(word: &str, pal: &SurfacePalette) -> Option<Color32> {
     match word {
-        "TODO" | "WARNING" | "WIP" => Some(WARNING),
-        "FIXME" | "BUG" | "CRITICAL" | "ERROR" => Some(ERROR),
-        "NOTE" | "INFO" => Some(SYN_CALLOUT_NOTE),
-        "IMPORTANT" => Some(SYN_CALLOUT_IMPORTANT),
-        "DONE" | "TIP" => Some(ACCENT),
+        "TODO" | "pal.warning" | "WIP" => Some(pal.warning),
+        "FIXME" | "BUG" | "CRITICAL" | "pal.error" => Some(pal.error),
+        "NOTE" | "INFO" => Some(pal.syn_callout_note),
+        "IMPORTANT" => Some(pal.syn_callout_important),
+        "DONE" | "TIP" => Some(pal.accent),
         _ => None,
     }
 }
@@ -824,6 +856,7 @@ fn append_code_line_tokens(
     lang: &str,
     font_size: f32,
     bg: Color32,
+    pal: &SurfacePalette,
 ) {
     let mk_style = |color: Color32, italics: bool| InlineStyle {
         font_size,
@@ -865,14 +898,14 @@ fn append_code_line_tokens(
             || (hash_comments && rest.starts_with('#'))
             || (sql_comments && rest.starts_with("--"))
         {
-            append_plain(job, rest, mk_style(SYN_COMMENT, true));
+            append_plain(job, rest, mk_style(pal.syn_comment, true));
             break;
         }
 
         // Inline block comment /* ... */
         if rest.starts_with("/*") {
             let len = rest.find("*/").map_or(rest.len(), |close| close + 2);
-            append_plain(job, &rest[..len], mk_style(SYN_COMMENT, true));
+            append_plain(job, &rest[..len], mk_style(pal.syn_comment, true));
             idx += len;
             continue;
         }
@@ -893,7 +926,7 @@ fn append_code_line_tokens(
                     .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                     .count()
             };
-            append_plain(job, &rest[..len], mk_style(SYN_NUMBER, false));
+            append_plain(job, &rest[..len], mk_style(pal.syn_number, false));
             idx += len;
             continue;
         }
@@ -907,7 +940,7 @@ fn append_code_line_tokens(
                     .bytes()
                     .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                     .count();
-                append_plain(job, &rest[..lt_len], mk_style(SYN_NUMBER, false));
+                append_plain(job, &rest[..lt_len], mk_style(pal.syn_number, false));
                 idx += lt_len;
                 continue;
             }
@@ -915,7 +948,11 @@ fn append_code_line_tokens(
             // In JSON/YAML, "key": gets type/key color.
             let after_str = rest[str_len..].trim_start();
             let is_json_key = first == '"' && after_str.starts_with(':');
-            let color = if is_json_key { SYN_TYPE } else { SYN_STRING };
+            let color = if is_json_key {
+                pal.syn_type
+            } else {
+                pal.syn_string
+            };
             append_plain(job, &rest[..str_len], mk_style(color, false));
             idx += str_len;
             continue;
@@ -927,7 +964,7 @@ fn append_code_line_tokens(
                 .bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'_'))
                 .count();
-            append_plain(job, &rest[..num_len], mk_style(SYN_NUMBER, false));
+            append_plain(job, &rest[..num_len], mk_style(pal.syn_number, false));
             idx += num_len;
             continue;
         }
@@ -943,7 +980,7 @@ fn append_code_line_tokens(
             let after = &rest[ident_len..];
 
             if after.starts_with('!') && !after.starts_with("!=") {
-                append_plain(job, &rest[..ident_len + 1], mk_style(SYN_NUMBER, false));
+                append_plain(job, &rest[..ident_len + 1], mk_style(pal.syn_number, false));
                 idx += ident_len + 1;
                 continue;
             }
@@ -952,12 +989,12 @@ fn append_code_line_tokens(
                 && after.trim_start().starts_with(':')
                 && !after.trim_start().starts_with("::")
             {
-                append_plain(job, ident, mk_style(SYN_TYPE, false));
+                append_plain(job, ident, mk_style(pal.syn_type, false));
                 idx += ident_len;
                 continue;
             }
 
-            let color = classify_code_identifier(ident, lang);
+            let color = classify_code_identifier(ident, lang, pal);
             append_plain(job, ident, mk_style(color, false));
             idx += ident_len;
             continue;
@@ -965,9 +1002,9 @@ fn append_code_line_tokens(
 
         // Operators & punctuation
         let punct_color = if first.is_ascii_punctuation() {
-            MUTED
+            pal.muted
         } else {
-            TEXT
+            pal.text
         };
         append_plain(job, &rest[..first.len_utf8()], mk_style(punct_color, false));
         idx += first.len_utf8();
@@ -1004,23 +1041,23 @@ fn scan_quoted_literal(rest: &str, quote: char) -> usize {
     rest.len()
 }
 
-pub(crate) fn classify_code_identifier(ident: &str, lang: &str) -> Color32 {
+fn classify_code_identifier(ident: &str, lang: &str, pal: &SurfacePalette) -> Color32 {
     if matches!(
         ident,
         "true" | "false" | "True" | "False" | "null" | "None" | "nil" | "undefined" | "NaN"
     ) {
-        return SYN_NUMBER;
+        return pal.syn_number;
     }
 
     if is_code_keyword(ident, lang) {
-        return SYN_KEYWORD;
+        return pal.syn_keyword;
     }
 
     if is_builtin_type(ident) || ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-        return SYN_TYPE;
+        return pal.syn_type;
     }
 
-    TEXT
+    pal.text
 }
 
 pub(crate) fn is_code_keyword(ident: &str, lang: &str) -> bool {

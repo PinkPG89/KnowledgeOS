@@ -10,12 +10,7 @@ on:
       - "scripts/package-windows.ps1"
       - ".github/workflows/desktop-ci.yml"
   pull_request:
-    paths:
-      - "apps/desktop/**"
-      - "backend/**"
-      - "scripts/package-macos.sh"
-      - "scripts/package-windows.ps1"
-      - ".github/workflows/desktop-ci.yml"
+    branches: [main]
   workflow_dispatch:
 
 permissions:

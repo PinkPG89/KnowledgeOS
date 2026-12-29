@@ -5,54 +5,167 @@ use eframe::egui::{
 
 use crate::ThemeMode;
 
-// Distinctive KnowledgeOS Mineral Slate × Jade Dark Palette (synced with docs/design/macos-desktop-mockup.html)
-pub(super) const CANVAS: Color32 = Color32::from_rgb(18, 25, 28);
-pub(super) const SIDEBAR: Color32 = Color32::from_rgb(23, 32, 36);
-pub(super) const LIST: Color32 = Color32::from_rgb(27, 37, 42);
-pub(super) const TOOLBAR_BG: Color32 = Color32::from_rgb(24, 34, 38);
-pub(super) const EDITOR_BG: Color32 = Color32::from_rgb(30, 42, 48);
-pub(super) const ELEVATED: Color32 = Color32::from_rgb(35, 49, 56);
-pub(super) const CODE_BG: Color32 = Color32::from_rgb(20, 30, 34);
-pub(super) const BANNER_BG: Color32 = Color32::from_rgb(30, 44, 50);
-pub(super) const CONFLICT_BG: Color32 = Color32::from_rgb(51, 31, 32);
-pub(super) const BORDER: Color32 = Color32::from_rgb(46, 62, 69);
-pub(super) const BORDER_STRONG: Color32 = Color32::from_rgb(63, 84, 92);
-pub(super) const ACCENT: Color32 = Color32::from_rgb(126, 224, 184);
-pub(super) const ACCENT_INK: Color32 = Color32::from_rgb(13, 25, 22);
-pub(super) const SELECTION: Color32 = Color32::from_rgb(32, 58, 52);
-pub(super) const TEXT: Color32 = Color32::from_rgb(236, 242, 238);
-pub(super) const TEXT_SECONDARY: Color32 = Color32::from_rgb(183, 200, 196);
-pub(super) const MUTED: Color32 = Color32::from_rgb(140, 161, 160);
-pub(super) const WARNING: Color32 = Color32::from_rgb(242, 198, 121);
-pub(super) const ERROR: Color32 = Color32::from_rgb(247, 148, 134);
-
-// Syntax & keyword highlighting tokens (WCAG AA contrast on EDITOR_BG & CODE_BG).
-pub(super) const SYN_HEADING: Color32 = Color32::from_rgb(126, 224, 184);
-pub(super) const SYN_BOLD: Color32 = Color32::from_rgb(255, 246, 224);
-pub(super) const SYN_ITALIC: Color32 = Color32::from_rgb(196, 221, 246);
-pub(super) const SYN_KEYWORD: Color32 = Color32::from_rgb(204, 173, 255);
-pub(super) const SYN_TYPE: Color32 = Color32::from_rgb(130, 217, 235);
-pub(super) const SYN_STRING: Color32 = Color32::from_rgb(169, 227, 161);
-pub(super) const SYN_NUMBER: Color32 = Color32::from_rgb(247, 193, 130);
-pub(super) const SYN_CODE: Color32 = Color32::from_rgb(255, 186, 160);
-pub(super) const SYN_LINK: Color32 = Color32::from_rgb(136, 208, 250);
-pub(super) const SYN_TAG: Color32 = Color32::from_rgb(218, 184, 255);
-pub(super) const SYN_TAG_BG: Color32 = Color32::from_rgb(46, 38, 69);
-pub(super) const SYN_QUOTE: Color32 = Color32::from_rgb(164, 204, 191);
-pub(super) const SYN_COMMENT: Color32 = Color32::from_rgb(130, 153, 156);
-pub(super) const SYN_HIGHLIGHT_TEXT: Color32 = Color32::from_rgb(255, 234, 168);
-pub(super) const SYN_HIGHLIGHT_BG: Color32 = Color32::from_rgb(76, 62, 24);
-pub(super) const SYN_CALLOUT_NOTE: Color32 = Color32::from_rgb(136, 208, 250);
-pub(super) const SYN_CALLOUT_TIP: Color32 = Color32::from_rgb(126, 224, 184);
-pub(super) const SYN_CALLOUT_IMPORTANT: Color32 = Color32::from_rgb(204, 173, 255);
-
 pub(super) const CONTROL: f32 = 30.0;
 pub(super) const READ_MAX_WIDTH: f32 = 760.0;
 
-pub(super) fn field(value: &mut String) -> TextEdit<'_> {
+pub(super) struct SurfacePalette {
+    pub(super) canvas: Color32,
+    pub(super) sidebar: Color32,
+    pub(super) list: Color32,
+    pub(super) toolbar: Color32,
+    pub(super) editor: Color32,
+    pub(super) elevated: Color32,
+    pub(super) code: Color32,
+    pub(super) banner: Color32,
+    pub(super) conflict_bg: Color32,
+    pub(super) warning_bg: Color32,
+    pub(super) border: Color32,
+    pub(super) border_strong: Color32,
+    pub(super) accent: Color32,
+    pub(super) accent_ink: Color32,
+    pub(super) selection: Color32,
+    pub(super) text: Color32,
+    pub(super) text_secondary: Color32,
+    pub(super) muted: Color32,
+    pub(super) warning: Color32,
+    pub(super) error: Color32,
+    // Semantic Markdown & code syntax tokens (WCAG AA contrast on editor & code surfaces).
+    pub(super) syn_heading: Color32,
+    pub(super) syn_bold: Color32,
+    pub(super) syn_italic: Color32,
+    pub(super) syn_keyword: Color32,
+    pub(super) syn_type: Color32,
+    pub(super) syn_string: Color32,
+    pub(super) syn_number: Color32,
+    pub(super) syn_code: Color32,
+    pub(super) syn_link: Color32,
+    pub(super) syn_tag: Color32,
+    pub(super) syn_tag_bg: Color32,
+    pub(super) syn_quote: Color32,
+    pub(super) syn_comment: Color32,
+    pub(super) syn_highlight_text: Color32,
+    pub(super) syn_highlight_bg: Color32,
+    pub(super) syn_callout_note: Color32,
+    pub(super) syn_callout_tip: Color32,
+    pub(super) syn_callout_important: Color32,
+}
+
+// KnowledgeOS Mineral Slate × Jade Dark Palette (synced with docs/design/macos-desktop-mockup.html)
+const DARK_SURFACES: SurfacePalette = SurfacePalette {
+    canvas: Color32::from_rgb(18, 25, 28),
+    sidebar: Color32::from_rgb(23, 32, 36),
+    list: Color32::from_rgb(27, 37, 42),
+    toolbar: Color32::from_rgb(24, 34, 38),
+    editor: Color32::from_rgb(30, 42, 48),
+    elevated: Color32::from_rgb(35, 49, 56),
+    code: Color32::from_rgb(20, 30, 34),
+    banner: Color32::from_rgb(30, 44, 50),
+    conflict_bg: Color32::from_rgb(51, 31, 32),
+    warning_bg: Color32::from_rgb(47, 39, 27),
+    border: Color32::from_rgb(46, 62, 69),
+    border_strong: Color32::from_rgb(63, 84, 92),
+    accent: Color32::from_rgb(126, 224, 184),
+    accent_ink: Color32::from_rgb(13, 25, 22),
+    selection: Color32::from_rgb(32, 58, 52),
+    text: Color32::from_rgb(236, 242, 238),
+    text_secondary: Color32::from_rgb(183, 200, 196),
+    muted: Color32::from_rgb(140, 161, 160),
+    warning: Color32::from_rgb(242, 198, 121),
+    error: Color32::from_rgb(247, 148, 134),
+    syn_heading: Color32::from_rgb(126, 224, 184),
+    syn_bold: Color32::from_rgb(255, 246, 224),
+    syn_italic: Color32::from_rgb(196, 221, 246),
+    syn_keyword: Color32::from_rgb(204, 173, 255),
+    syn_type: Color32::from_rgb(130, 217, 235),
+    syn_string: Color32::from_rgb(169, 227, 161),
+    syn_number: Color32::from_rgb(247, 193, 130),
+    syn_code: Color32::from_rgb(255, 186, 160),
+    syn_link: Color32::from_rgb(136, 208, 250),
+    syn_tag: Color32::from_rgb(218, 184, 255),
+    syn_tag_bg: Color32::from_rgb(46, 38, 69),
+    syn_quote: Color32::from_rgb(164, 204, 191),
+    syn_comment: Color32::from_rgb(130, 153, 156),
+    syn_highlight_text: Color32::from_rgb(255, 234, 168),
+    syn_highlight_bg: Color32::from_rgb(76, 62, 24),
+    syn_callout_note: Color32::from_rgb(136, 208, 250),
+    syn_callout_tip: Color32::from_rgb(126, 224, 184),
+    syn_callout_important: Color32::from_rgb(204, 173, 255),
+};
+
+// KnowledgeOS Warm Paper × Deep Jade Light Palette (WCAG AA contrast on #FAFBF9 / #FFFFFF)
+const LIGHT_SURFACES: SurfacePalette = SurfacePalette {
+    canvas: Color32::from_rgb(250, 251, 249),
+    sidebar: Color32::from_rgb(238, 242, 240),
+    list: Color32::from_rgb(244, 247, 245),
+    toolbar: Color32::from_rgb(238, 243, 241),
+    editor: Color32::from_rgb(255, 255, 255),
+    elevated: Color32::from_rgb(229, 236, 232),
+    code: Color32::from_rgb(241, 245, 243),
+    banner: Color32::from_rgb(237, 244, 241),
+    conflict_bg: Color32::from_rgb(252, 238, 237),
+    warning_bg: Color32::from_rgb(253, 245, 230),
+    border: Color32::from_rgb(213, 223, 218),
+    border_strong: Color32::from_rgb(183, 199, 192),
+    accent: Color32::from_rgb(20, 122, 91),
+    accent_ink: Color32::from_rgb(255, 255, 255),
+    selection: Color32::from_rgb(217, 242, 231),
+    text: Color32::from_rgb(22, 33, 30),
+    text_secondary: Color32::from_rgb(55, 75, 69),
+    muted: Color32::from_rgb(95, 116, 110),
+    warning: Color32::from_rgb(156, 91, 0),
+    error: Color32::from_rgb(184, 50, 39),
+    syn_heading: Color32::from_rgb(16, 108, 80),
+    syn_bold: Color32::from_rgb(15, 26, 23),
+    syn_italic: Color32::from_rgb(29, 78, 137),
+    syn_keyword: Color32::from_rgb(109, 40, 217),
+    syn_type: Color32::from_rgb(14, 116, 144),
+    syn_string: Color32::from_rgb(21, 128, 61),
+    syn_number: Color32::from_rgb(180, 83, 9),
+    syn_code: Color32::from_rgb(176, 56, 36),
+    syn_link: Color32::from_rgb(11, 102, 195),
+    syn_tag: Color32::from_rgb(102, 56, 184),
+    syn_tag_bg: Color32::from_rgb(239, 232, 255),
+    syn_quote: Color32::from_rgb(47, 94, 79),
+    syn_comment: Color32::from_rgb(102, 122, 117),
+    syn_highlight_text: Color32::from_rgb(110, 74, 0),
+    syn_highlight_bg: Color32::from_rgb(255, 242, 190),
+    syn_callout_note: Color32::from_rgb(11, 102, 195),
+    syn_callout_tip: Color32::from_rgb(16, 108, 80),
+    syn_callout_important: Color32::from_rgb(109, 40, 217),
+};
+
+pub(super) fn palette(mode: ThemeMode) -> &'static SurfacePalette {
+    match mode {
+        ThemeMode::Light => &LIGHT_SURFACES,
+        ThemeMode::Dark => &DARK_SURFACES,
+    }
+}
+
+pub(super) fn theme_mode(ctx: &egui::Context) -> ThemeMode {
+    if ctx.theme() == egui::Theme::Light {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    }
+}
+
+pub(super) fn toggle_theme(ctx: &egui::Context) {
+    let next = match theme_mode(ctx) {
+        ThemeMode::Dark => ThemeMode::Light,
+        ThemeMode::Light => ThemeMode::Dark,
+    };
+    apply_theme_mode(ctx, next);
+}
+
+pub(super) fn surfaces(ctx: &egui::Context) -> &'static SurfacePalette {
+    palette(theme_mode(ctx))
+}
+
+pub(super) fn field<'a>(ctx: &egui::Context, value: &'a mut String) -> TextEdit<'a> {
+    let pal = surfaces(ctx);
     TextEdit::singleline(value)
         .align(egui::Align2::LEFT_CENTER)
-        .background_color(EDITOR_BG)
+        .background_color(pal.editor)
         .margin(Margin::symmetric(10, 4))
         .min_size(egui::vec2(0.0, CONTROL))
 }
@@ -66,10 +179,11 @@ pub(super) fn leading_label(ui: &mut egui::Ui, width: f32, text: RichText) -> eg
     .inner
 }
 
-pub(super) fn primary(label: &str, width: f32) -> Button<'_> {
-    Button::new(RichText::new(label).strong().color(ACCENT_INK))
-        .fill(ACCENT)
-        .stroke(Stroke::new(1.0, ACCENT))
+pub(super) fn primary<'a>(ctx: &egui::Context, label: &'a str, width: f32) -> Button<'a> {
+    let pal = surfaces(ctx);
+    Button::new(RichText::new(label).strong().color(pal.accent_ink))
+        .fill(pal.accent)
+        .stroke(Stroke::new(1.0, pal.accent))
         .corner_radius(CornerRadius::same(7))
         .min_size(egui::vec2(width, CONTROL))
 }
@@ -100,8 +214,7 @@ pub(super) fn login_field(
     let pal = surfaces(ui.ctx());
     let label = ui.label(RichText::new(label).size(12.5).color(pal.muted));
     let response = ui.add(
-        field(value)
-            .background_color(pal.editor)
+        field(ui.ctx(), value)
             .desired_width(f32::INFINITY)
             .password(password),
     );
@@ -163,94 +276,8 @@ pub(super) fn banner_frame(fill: Color32, stroke: Color32) -> egui::Frame {
         .inner_margin(Margin::symmetric(12, 9))
 }
 
-pub(super) struct SurfacePalette {
-    pub(super) canvas: Color32,
-    pub(super) sidebar: Color32,
-    pub(super) list: Color32,
-    pub(super) toolbar: Color32,
-    pub(super) editor: Color32,
-    pub(super) elevated: Color32,
-    pub(super) code: Color32,
-    pub(super) banner: Color32,
-    pub(super) conflict_bg: Color32,
-    pub(super) warning_bg: Color32,
-    pub(super) border: Color32,
-    pub(super) border_strong: Color32,
-    pub(super) accent: Color32,
-    pub(super) accent_ink: Color32,
-    pub(super) selection: Color32,
-    pub(super) text: Color32,
-    pub(super) text_secondary: Color32,
-    pub(super) muted: Color32,
-    pub(super) warning: Color32,
-    pub(super) error: Color32,
-}
-
-const DARK_SURFACES: SurfacePalette = SurfacePalette {
-    canvas: CANVAS,
-    sidebar: SIDEBAR,
-    list: LIST,
-    toolbar: TOOLBAR_BG,
-    editor: EDITOR_BG,
-    elevated: ELEVATED,
-    code: CODE_BG,
-    banner: BANNER_BG,
-    conflict_bg: CONFLICT_BG,
-    warning_bg: Color32::from_rgb(47, 39, 27),
-    border: BORDER,
-    border_strong: BORDER_STRONG,
-    accent: ACCENT,
-    accent_ink: ACCENT_INK,
-    selection: SELECTION,
-    text: TEXT,
-    text_secondary: TEXT_SECONDARY,
-    muted: MUTED,
-    warning: WARNING,
-    error: ERROR,
-};
-
-const LIGHT_SURFACES: SurfacePalette = SurfacePalette {
-    canvas: Color32::from_rgb(250, 251, 249),
-    sidebar: Color32::from_rgb(238, 242, 240),
-    list: Color32::from_rgb(244, 247, 245),
-    toolbar: Color32::from_rgb(238, 243, 241),
-    editor: Color32::from_rgb(255, 255, 255),
-    elevated: Color32::from_rgb(229, 236, 232),
-    code: Color32::from_rgb(241, 245, 243),
-    banner: Color32::from_rgb(237, 244, 241),
-    conflict_bg: Color32::from_rgb(252, 238, 237),
-    warning_bg: Color32::from_rgb(253, 245, 230),
-    border: Color32::from_rgb(213, 223, 218),
-    border_strong: Color32::from_rgb(183, 199, 192),
-    accent: Color32::from_rgb(20, 122, 91),
-    accent_ink: Color32::from_rgb(255, 255, 255),
-    selection: Color32::from_rgb(217, 242, 231),
-    text: Color32::from_rgb(22, 33, 30),
-    text_secondary: Color32::from_rgb(55, 75, 69),
-    muted: Color32::from_rgb(95, 116, 110),
-    warning: Color32::from_rgb(156, 91, 0),
-    error: Color32::from_rgb(184, 50, 39),
-};
-
-pub(super) fn surfaces(ctx: &egui::Context) -> &'static SurfacePalette {
-    if ctx.theme() == egui::Theme::Light {
-        &LIGHT_SURFACES
-    } else {
-        &DARK_SURFACES
-    }
-}
-
-#[cfg(test)]
-pub(super) fn apply_theme(ctx: &egui::Context) {
-    apply_theme_mode(ctx, ThemeMode::Dark);
-}
-
 pub(super) fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) {
-    crate::platform::install_platform_fonts(ctx);
-    let pal = match mode {
-        ThemeMode::Dark => &DARK_SURFACES,
-        ThemeMode::Light => &LIGHT_SURFACES,
-    };
+    let pal = palette(mode);
     let mut visuals = match mode {
         ThemeMode::Dark => egui::Visuals::dark(),
         ThemeMode::Light => egui::Visuals::light(),
@@ -269,7 +296,6 @@ pub(super) fn apply_theme_mode(ctx: &egui::Context, mode: ThemeMode) {
     visuals.window_stroke = Stroke::new(1.0, pal.border_strong);
     visuals.window_corner_radius = CornerRadius::same(10);
 
-    // Clear visual separation between selected row fill and keyboard focus ring.
     visuals.selection.bg_fill = pal.selection;
     visuals.selection.stroke = Stroke::new(1.5, pal.accent);
 

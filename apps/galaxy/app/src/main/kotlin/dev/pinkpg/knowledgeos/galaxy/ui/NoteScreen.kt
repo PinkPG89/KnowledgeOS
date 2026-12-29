@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -123,12 +124,12 @@ fun NoteScreen(
             val writeResult = runCatching {
                 withContext(Dispatchers.IO) {
                     val originalPdf = linkedSha?.let { sha ->
-                        runCatching { pdfStore.readVerifiedOriginalPdf(sha) }.getOrNull()
+                        pdfStore.readVerifiedOriginalPdf(sha)
                     }
                     val stream = context.contentResolver.openOutputStream(uri)
                         ?: error("선택한 위치에 PDF 파일을 열 수 없습니다.")
                     stream.use { out ->
-                        SharePdfExporter.writeAnnotatedToStream(docSnapshot, originalPdf, out)
+                        SharePdfExporter.writeToStream(docSnapshot, out, originalPdf)
                     }
                 }
             }
@@ -201,6 +202,23 @@ fun NoteScreen(
     val selectedCount = remember(canvasRevision, localState) { controller.selectedStrokeIds.size }
     val canUndo = remember(canvasRevision) { controller.canUndo }
     val canRedo = remember(canvasRevision) { controller.canRedo }
+    val linkedPdfSha = remember(canvasRevision, localState) { controller.linkedPdfSha256() }
+
+    LaunchedEffect(linkedPdfSha) {
+        if (linkedPdfSha != null && pdfStore.resolvePreservedPdfFile(linkedPdfSha) == null) {
+            syncBanner = "연결된 원본 PDF 파일을 찾을 수 없습니다 ($linkedPdfSha)"
+        }
+    }
+
+    fun selectEditorTool(tool: ActiveEditorTool) {
+        if (tool != ActiveEditorTool.Lasso && controller.hasSelection) {
+            controller.clearSelection()
+            canvasRevision++
+            hostRef?.refreshCommittedCanvas()
+        }
+        activeTool = tool
+        controller.activeTool = tool
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -279,34 +297,22 @@ fun NoteScreen(
                         )
                         FilterChip(
                             selected = activeTool == ActiveEditorTool.Pen,
-                            onClick = {
-                                activeTool = ActiveEditorTool.Pen
-                                controller.activeTool = ActiveEditorTool.Pen
-                            },
+                            onClick = { selectEditorTool(ActiveEditorTool.Pen) },
                             label = { Text("펜") },
                         )
                         FilterChip(
                             selected = activeTool == ActiveEditorTool.Highlighter,
-                            onClick = {
-                                activeTool = ActiveEditorTool.Highlighter
-                                controller.activeTool = ActiveEditorTool.Highlighter
-                            },
+                            onClick = { selectEditorTool(ActiveEditorTool.Highlighter) },
                             label = { Text("형광펜") },
                         )
                         FilterChip(
                             selected = activeTool == ActiveEditorTool.Eraser,
-                            onClick = {
-                                activeTool = ActiveEditorTool.Eraser
-                                controller.activeTool = ActiveEditorTool.Eraser
-                            },
+                            onClick = { selectEditorTool(ActiveEditorTool.Eraser) },
                             label = { Text("지우개") },
                         )
                         FilterChip(
                             selected = activeTool == ActiveEditorTool.Lasso,
-                            onClick = {
-                                activeTool = ActiveEditorTool.Lasso
-                                controller.activeTool = ActiveEditorTool.Lasso
-                            },
+                            onClick = { selectEditorTool(ActiveEditorTool.Lasso) },
                             label = { Text(if (selectedCount > 0) "올가미 ($selectedCount)" else "올가미") },
                         )
                         FilterChip(
@@ -511,6 +517,9 @@ fun NoteScreen(
                                     },
                                     onSelectionChanged = {
                                         canvasRevision++
+                                    },
+                                    onPdfRenderError = { message ->
+                                        syncBanner = message
                                     },
                                 ).also { host ->
                                     hostRef = host

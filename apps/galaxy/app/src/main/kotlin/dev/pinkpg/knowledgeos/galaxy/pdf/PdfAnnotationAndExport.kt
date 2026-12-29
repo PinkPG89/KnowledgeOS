@@ -10,29 +10,22 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.Locale
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlin.math.abs
 
 data class PdfPageGeometry(
     val widthPt: Double,
     val heightPt: Double,
     val rotationDeg: Int = 0,
 ) {
-    /** 회전(90°/270°)이 적용된 실제 표시 폭(pt). */
-    val effectiveWidthPt: Double
-        get() = if (normalizedRotationDeg == 90 || normalizedRotationDeg == 270) heightPt else widthPt
-
-    /** 회전(90°/270°)이 적용된 실제 표시 높이(pt). */
-    val effectiveHeightPt: Double
-        get() = if (normalizedRotationDeg == 90 || normalizedRotationDeg == 270) widthPt else heightPt
-
     val normalizedRotationDeg: Int
         get() = ((rotationDeg % 360) + 360) % 360
 }
@@ -53,7 +46,7 @@ class PdfAnnotationStore(private val rootDir: File) {
 
     fun preserveOriginalPdf(fileName: String, pdfBytes: ByteArray): PreservedPdfSource {
         require(pdfBytes.size <= MAX_PDF_BYTES) {
-            "PDF file exceeds maximum import size (${MAX_PDF_BYTES / (1024 * 1024)} MiB)"
+            "PDF file exceeds maximum import size (${formatByteLimit(MAX_PDF_BYTES)})"
         }
         require(isValidPdfHeader(pdfBytes)) { "Invalid PDF header: expected %PDF-" }
         pdfDir.mkdirs()
@@ -147,9 +140,36 @@ class PdfAnnotationStore(private val rootDir: File) {
         )
     }
 
+    internal data class ParsedPdfPage(
+        val objId: Int,
+        val body: String,
+        val geometry: PdfPageGeometry,
+    )
+
+    internal data class ParsedPdfStructure(
+        val pages: List<ParsedPdfPage>,
+        val maxObjId: Int,
+        val rootRef: String?,
+        val prevStartXref: Int?,
+    )
+
     companion object {
         const val MAX_PDF_BYTES: Int = 32 * 1024 * 1024
         val DEFAULT_PAGE_GEOMETRY = PdfPageGeometry(widthPt = 595.28, heightPt = 841.89, rotationDeg = 0)
+
+        private val OBJ_REGEX = Regex("""(\d+)\s+\d+\s+obj\b(.*?)endobj""", setOf(RegexOption.DOT_MATCHES_ALL))
+        private val CROP_BOX_REGEX = Regex("""/CropBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*]""")
+        private val MEDIA_BOX_REGEX = Regex("""/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*]""")
+        private val ROTATE_REGEX = Regex("""/Rotate\s+(-?\d+)""")
+        private val PAGE_TYPE_REGEX = Regex("""/Type\s*/Page(?![A-Za-z])""")
+        private val PAGES_TYPE_REGEX = Regex("""/Type\s*/Pages(?![A-Za-z])""")
+        private val CATALOG_TYPE_REGEX = Regex("""/Type\s*/Catalog(?![A-Za-z])""")
+        private val PAGES_REF_REGEX = Regex("""/Pages\s+(\d+)\s+\d+\s+R""")
+        private val KIDS_REGEX = Regex("""/Kids\s*\[(.*?)]""", setOf(RegexOption.DOT_MATCHES_ALL))
+        private val REF_REGEX = Regex("""(\d+)\s+\d+\s+R""")
+        private val COUNT_REGEX = Regex("""/Count\s+(\d+)""")
+        private val ROOT_TRAILER_REGEX = Regex("""/Root\s+(\d+\s+\d+\s+R)""")
+        private val STARTXREF_REGEX = Regex("""startxref\s+(\d+)""")
 
         fun isValidPdfHeader(bytes: ByteArray): Boolean =
             bytes.size >= 5 &&
@@ -159,95 +179,152 @@ class PdfAnnotationStore(private val rootDir: File) {
                 bytes[3] == 'F'.code.toByte() &&
                 bytes[4] == '-'.code.toByte()
 
+        private fun formatByteLimit(maxBytes: Int): String = when {
+            maxBytes >= 1024 * 1024 -> "${maxBytes / (1024 * 1024)} MiB"
+            maxBytes >= 1024 -> "${maxBytes / 1024} KiB"
+            else -> "$maxBytes bytes"
+        }
+
         /** 제한 크기(`maxBytes`)를 초과하는 입력 스트림을 전체 적재 전에 즉시 차단합니다. */
         fun readBoundedStream(input: InputStream, maxBytes: Int = MAX_PDF_BYTES): ByteArray {
+            require(maxBytes >= 0) { "maxBytes must be non-negative" }
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var total = 0
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
-                total += read
-                require(total <= maxBytes) {
-                    "파일 크기가 최대 허용 한도(${maxBytes / (1024 * 1024)} MiB)를 초과했습니다."
+                require(read <= maxBytes - total) {
+                    "파일 크기가 최대 허용 한도(${formatByteLimit(maxBytes)})를 초과했습니다."
                 }
+                total += read
                 out.write(buf, 0, read)
             }
             return out.toByteArray()
         }
 
         /**
-         * PDF 객체 사전에서 개별 `/Type /Page` 엔트리(단 `/Type /Pages` 제외)와
-         * `/MediaBox`·`/CropBox`·`/Rotate` 및 부모 `/Pages` 상속 값을 추출합니다.
+         * PDF 객체 맵을 구축한 뒤 `/Catalog -> /Pages -> /Kids` 트리를 순회하여
+         * 페이지 순서·증분 업데이트 중복 제거·`/CropBox` 우선·`/MediaBox` 및 `/Rotate` 상속을 처리합니다.
          */
-        fun inspectPdfPages(bytes: ByteArray): List<PdfPageGeometry> {
+        fun inspectPdfPages(bytes: ByteArray): List<PdfPageGeometry> =
+            parsePdfStructure(bytes).pages.map { it.geometry }
+
+        internal fun parsePdfStructure(bytes: ByteArray): ParsedPdfStructure {
             val text = bytes.toString(Charsets.ISO_8859_1)
-            val objRegex = Regex("""(\d+)\s+\d+\s+obj\b(.*?)endobj""", setOf(RegexOption.DOT_MATCHES_ALL))
-            val mediaBoxRegex = Regex("""/(?:CropBox|MediaBox)\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*]""")
-            val rotateRegex = Regex("""/Rotate\s+(-?\d+)""")
-            val pageTypeRegex = Regex("""/Type\s*/Page(?![A-Za-z])""")
-            val pagesTypeRegex = Regex("""/Type\s*/Pages(?![A-Za-z])""")
-            val countRegex = Regex("""/Count\s+(\d+)""")
+            val objectMap = linkedMapOf<Int, String>()
+            var maxObjId = 0
+            for (match in OBJ_REGEX.findAll(text)) {
+                val id = match.groupValues[1].toIntOrNull() ?: continue
+                if (id > maxObjId) maxObjId = id
+                // Later occurrences in incremental updates supersede earlier revisions of the same object ID.
+                objectMap[id] = match.groupValues[2]
+            }
 
-            var inheritedBox: Pair<Double, Double>? = null
-            var inheritedRotate = 0
-            var declaredCount = 0
-            val foundPages = mutableListOf<PdfPageGeometry>()
+            val rootRef = ROOT_TRAILER_REGEX.findAll(text).lastOrNull()?.groupValues?.get(1)
+            val prevStartXref = STARTXREF_REGEX.findAll(text).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+            val rootObjId = rootRef?.let { REF_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+                ?: objectMap.entries.firstOrNull { (_, body) -> CATALOG_TYPE_REGEX.containsMatchIn(body) }?.key
+            val pagesRootId = rootObjId?.let { id ->
+                objectMap[id]?.let { PAGES_REF_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            } ?: objectMap.entries.firstOrNull { (_, body) -> PAGES_TYPE_REGEX.containsMatchIn(body) }?.key
 
-            for (match in objRegex.findAll(text)) {
-                val body = match.groupValues[2]
-                if (pagesTypeRegex.containsMatchIn(body)) {
-                    mediaBoxRegex.find(body)?.let { box ->
-                        val w = (box.groupValues[3].toDouble() - box.groupValues[1].toDouble()).let { kotlin.math.abs(it) }
-                        val h = (box.groupValues[4].toDouble() - box.groupValues[2].toDouble()).let { kotlin.math.abs(it) }
-                        if (w > 1.0 && h > 1.0) inheritedBox = w to h
+            val orderedPages = mutableListOf<ParsedPdfPage>()
+            if (pagesRootId != null) {
+                val visited = hashSetOf<Int>()
+                collectPagesFromTree(
+                    nodeId = pagesRootId,
+                    objectMap = objectMap,
+                    inheritedBox = null,
+                    inheritedRotate = 0,
+                    visited = visited,
+                    out = orderedPages,
+                )
+            }
+
+            if (orderedPages.isEmpty()) {
+                for ((id, body) in objectMap) {
+                    if (PAGE_TYPE_REGEX.containsMatchIn(body) && !PAGES_TYPE_REGEX.containsMatchIn(body)) {
+                        val box = extractBox(body) ?: (DEFAULT_PAGE_GEOMETRY.widthPt to DEFAULT_PAGE_GEOMETRY.heightPt)
+                        val rot = ROTATE_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                        orderedPages.add(
+                            ParsedPdfPage(id, body, PdfPageGeometry(box.first, box.second, rot)),
+                        )
                     }
-                    rotateRegex.find(body)?.groupValues?.get(1)?.toIntOrNull()?.let { inheritedRotate = it }
-                    countRegex.find(body)?.groupValues?.get(1)?.toIntOrNull()?.let { c ->
-                        if (c > declaredCount) declaredCount = c
-                    }
-                } else if (pageTypeRegex.containsMatchIn(body)) {
-                    val box = mediaBoxRegex.find(body)?.let { m ->
-                        val w = kotlin.math.abs(m.groupValues[3].toDouble() - m.groupValues[1].toDouble())
-                        val h = kotlin.math.abs(m.groupValues[4].toDouble() - m.groupValues[2].toDouble())
-                        if (w > 1.0 && h > 1.0) w to h else null
-                    } ?: inheritedBox ?: (DEFAULT_PAGE_GEOMETRY.widthPt to DEFAULT_PAGE_GEOMETRY.heightPt)
-                    val rot = rotateRegex.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: inheritedRotate
-                    foundPages.add(PdfPageGeometry(widthPt = box.first, heightPt = box.second, rotationDeg = rot))
                 }
             }
 
-            if (foundPages.isNotEmpty()) return foundPages
-            val fallbackCount = declaredCount.coerceAtLeast(1)
-            val fallbackBox = inheritedBox ?: (DEFAULT_PAGE_GEOMETRY.widthPt to DEFAULT_PAGE_GEOMETRY.heightPt)
-            return List(fallbackCount) {
-                PdfPageGeometry(fallbackBox.first, fallbackBox.second, inheritedRotate)
+            if (orderedPages.isEmpty()) {
+                val declaredCount = objectMap.values
+                    .filter { PAGES_TYPE_REGEX.containsMatchIn(it) }
+                    .mapNotNull { COUNT_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+                    .maxOrNull()
+                    ?.coerceAtLeast(1) ?: 1
+                for (i in 0 until declaredCount) {
+                    orderedPages.add(ParsedPdfPage(0, "", DEFAULT_PAGE_GEOMETRY))
+                }
+            }
+
+            return ParsedPdfStructure(
+                pages = orderedPages,
+                maxObjId = maxObjId,
+                rootRef = rootRef ?: rootObjId?.let { "$it 0 R" },
+                prevStartXref = prevStartXref,
+            )
+        }
+
+        private fun collectPagesFromTree(
+            nodeId: Int,
+            objectMap: Map<Int, String>,
+            inheritedBox: Pair<Double, Double>?,
+            inheritedRotate: Int,
+            visited: MutableSet<Int>,
+            out: MutableList<ParsedPdfPage>,
+        ) {
+            if (!visited.add(nodeId)) return
+            val body = objectMap[nodeId] ?: return
+            val effectiveBox = extractBox(body) ?: inheritedBox
+            val effectiveRotate = ROTATE_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: inheritedRotate
+
+            if (PAGES_TYPE_REGEX.containsMatchIn(body)) {
+                val kidsBody = KIDS_REGEX.find(body)?.groupValues?.get(1) ?: return
+                for (ref in REF_REGEX.findAll(kidsBody)) {
+                    val childId = ref.groupValues[1].toIntOrNull() ?: continue
+                    collectPagesFromTree(childId, objectMap, effectiveBox, effectiveRotate, visited, out)
+                }
+            } else if (PAGE_TYPE_REGEX.containsMatchIn(body)) {
+                val box = effectiveBox ?: (DEFAULT_PAGE_GEOMETRY.widthPt to DEFAULT_PAGE_GEOMETRY.heightPt)
+                out.add(ParsedPdfPage(nodeId, body, PdfPageGeometry(box.first, box.second, effectiveRotate)))
             }
         }
 
-        fun estimatePdfPageCount(bytes: ByteArray): Int = inspectPdfPages(bytes).size
+        private fun extractBox(body: String): Pair<Double, Double>? {
+            val match = CROP_BOX_REGEX.find(body) ?: MEDIA_BOX_REGEX.find(body) ?: return null
+            val x0 = match.groupValues[1].toDoubleOrNull() ?: return null
+            val y0 = match.groupValues[2].toDoubleOrNull() ?: return null
+            val x1 = match.groupValues[3].toDoubleOrNull() ?: return null
+            val y1 = match.groupValues[4].toDoubleOrNull() ?: return null
+            val w = abs(x1 - x0)
+            val h = abs(y1 - y0)
+            return if (w > 1.0 && h > 1.0) w to h else null
+        }
     }
 }
 
 /**
  * 다중 페이지 `InkDocumentV1` 필기 노트를 공유 가능한 표준 벡터 PDF 1.4 바이트로 내보냅니다.
- * 연결된 원본 PDF가 있을 때는 원본 바이트를 변형하지 않고 각 페이지의 크기·회전과 원본 스트림 위에
- * 필기 주석 레이어를 합성해 내보냅니다.
+ * 연결된 원본 PDF가 있을 때는 원본 바이트(`/FlateDecode` 압축 스트림·`/Resources`·폰트·이미지 포함)를
+ * 단 1바이트도 손상시키지 않고 PDF 1.4 증분 업데이트(Incremental Update)로 주석 스트림만 추가합니다.
  */
 object SharePdfExporter {
     private const val UM_PER_PT = 25_400.0 / 72.0
+    private val CONTENTS_ARRAY_REGEX = Regex("""(/Contents\s*\[)([^\]]*)(])""", setOf(RegexOption.DOT_MATCHES_ALL))
+    private val CONTENTS_REF_REGEX = Regex("""/Contents\s+(\d+\s+\d+\s+R)""")
 
-    fun writeToStream(document: InkDocumentV1, output: java.io.OutputStream): Int {
-        val bytes = exportVectorPdf(document)
-        output.write(bytes)
-        output.flush()
-        return bytes.size
-    }
-
-    fun writeAnnotatedToStream(
+    fun writeToStream(
         document: InkDocumentV1,
-        originalPdfBytes: ByteArray?,
         output: java.io.OutputStream,
+        originalPdfBytes: ByteArray? = null,
     ): Int {
         val bytes = exportAnnotatedPdf(document, originalPdfBytes)
         output.write(bytes)
@@ -255,83 +332,165 @@ object SharePdfExporter {
         return bytes.size
     }
 
-    fun exportVectorPdf(document: InkDocumentV1): ByteArray =
-        exportAnnotatedPdf(document, originalPdfBytes = null)
-
-    fun exportAnnotatedPdf(document: InkDocumentV1, originalPdfBytes: ByteArray?): ByteArray {
+    fun exportAnnotatedPdf(
+        document: InkDocumentV1,
+        originalPdfBytes: ByteArray? = null,
+    ): ByteArray {
         val pages = document.layers.ifEmpty {
             listOf(InkLayer(UuidV7.generate(), "page-1", visible = true, locked = false, strokes = emptyList()))
         }
-        val geometriesFromExt = extractExtensionGeometries(document)
-        val sourcePages = if (originalPdfBytes != null && PdfAnnotationStore.isValidPdfHeader(originalPdfBytes)) {
-            extractSourcePageContents(originalPdfBytes)
-        } else {
-            emptyList()
+
+        if (originalPdfBytes != null && PdfAnnotationStore.isValidPdfHeader(originalPdfBytes)) {
+            val parsed = PdfAnnotationStore.parsePdfStructure(originalPdfBytes)
+            if (parsed.rootRef != null &&
+                parsed.prevStartXref != null &&
+                parsed.pages.isNotEmpty() &&
+                parsed.pages.all { it.objId > 0 } &&
+                pages.size <= parsed.pages.size
+            ) {
+                return appendIncrementalAnnotations(
+                    originalPdfBytes = originalPdfBytes,
+                    parsed = parsed,
+                    document = document,
+                    layers = pages,
+                )
+            }
         }
 
+        return buildStandalonePdf(document, pages)
+    }
+
+    private fun appendIncrementalAnnotations(
+        originalPdfBytes: ByteArray,
+        parsed: PdfAnnotationStore.ParsedPdfStructure,
+        document: InkDocumentV1,
+        layers: List<InkLayer>,
+    ): ByteArray {
+        val out = ByteArrayOutputStream(originalPdfBytes.size + 4096)
+        out.write(originalPdfBytes)
+        if (originalPdfBytes.isNotEmpty() && originalPdfBytes.last() != '\n'.code.toByte()) {
+            out.write('\n'.code)
+        }
+
+        val updatedEntries = linkedMapOf<Int, Int>()
+        var nextObjId = parsed.maxObjId + 1
+
+        for ((idx, layer) in layers.withIndex()) {
+            if (layer.strokes.isEmpty()) continue
+            val sourcePage = parsed.pages[idx]
+            val overlayStream = buildAnnotationOverlayStream(
+                layer = layer,
+                canvasWidthUm = document.canvas.widthUm,
+                canvasHeightUm = document.canvas.heightUm,
+                geometry = sourcePage.geometry,
+            )
+            val streamBytes = overlayStream.toByteArray(Charsets.ISO_8859_1)
+            val overlayObjId = nextObjId++
+
+            updatedEntries[overlayObjId] = out.size()
+            out.write("$overlayObjId 0 obj\n<< /Length ${streamBytes.size} >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(streamBytes)
+            out.write("\nendstream\nendobj\n".toByteArray(Charsets.ISO_8859_1))
+
+            val updatedPageBody = appendContentRefToPageDict(sourcePage.body, "$overlayObjId 0 R")
+            updatedEntries[sourcePage.objId] = out.size()
+            out.write("${sourcePage.objId} 0 obj\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(updatedPageBody.trim().toByteArray(Charsets.ISO_8859_1))
+            out.write("\nendobj\n".toByteArray(Charsets.ISO_8859_1))
+        }
+
+        if (updatedEntries.isEmpty()) {
+            return originalPdfBytes.copyOf()
+        }
+
+        val xrefOffset = out.size()
+        val sortedIds = updatedEntries.keys.sorted()
+        out.write("xref\n".toByteArray(Charsets.ISO_8859_1))
+        for (objId in sortedIds) {
+            val offset = updatedEntries.getValue(objId)
+            out.write("$objId 1\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(String.format(Locale.US, "%010d 00000 n \n", offset).toByteArray(Charsets.ISO_8859_1))
+        }
+        val totalSize = maxOf(parsed.maxObjId + 1, nextObjId)
+        out.write(
+            "trailer\n<< /Size $totalSize /Root ${parsed.rootRef} /Prev ${parsed.prevStartXref} >>\nstartxref\n$xrefOffset\n%%EOF\n"
+                .toByteArray(Charsets.ISO_8859_1),
+        )
+        return out.toByteArray()
+    }
+
+    private fun appendContentRefToPageDict(pageBody: String, overlayRef: String): String {
+        CONTENTS_ARRAY_REGEX.find(pageBody)?.let { match ->
+            val replacement = "${match.groupValues[1]}${match.groupValues[2].trimEnd()} $overlayRef ${match.groupValues[3]}"
+            return pageBody.replaceRange(match.range, replacement)
+        }
+        CONTENTS_REF_REGEX.find(pageBody)?.let { match ->
+            val existingRef = match.groupValues[1]
+            return pageBody.replaceRange(match.range, "/Contents [$existingRef $overlayRef]")
+        }
+        val closeIdx = pageBody.lastIndexOf(">>")
+        return if (closeIdx >= 0) {
+            pageBody.substring(0, closeIdx) + " /Contents $overlayRef >>" + pageBody.substring(closeIdx + 2)
+        } else {
+            pageBody
+        }
+    }
+
+    private fun buildStandalonePdf(document: InkDocumentV1, pages: List<InkLayer>): ByteArray {
+        val geometriesFromExt = extractExtensionGeometries(document)
         val defaultW = document.canvas.widthUm / UM_PER_PT
         val defaultH = document.canvas.heightUm / UM_PER_PT
 
-        val objects = mutableListOf<String>()
+        val objects = mutableListOf<ByteArray>()
         val pageObjIds = mutableListOf<Int>()
-
-        // Obj 1: Catalog, Obj 2: Pages
-        objects.add("")
-        objects.add("")
+        objects.add(ByteArray(0))
+        objects.add(ByteArray(0))
 
         for ((idx, page) in pages.withIndex()) {
-            val sourcePage = sourcePages.getOrNull(idx)
-            val geom = sourcePage?.geometry
-                ?: geometriesFromExt.getOrNull(idx)
-                ?: PdfPageGeometry(defaultW, defaultH, 0)
-
+            val geom = geometriesFromExt.getOrNull(idx) ?: PdfPageGeometry(defaultW, defaultH, 0)
             val pageObjId = objects.size + 1
             val contentObjId = objects.size + 2
             pageObjIds.add(pageObjId)
 
-            val combinedStream = buildString {
-                if (!sourcePage?.rawContentStream.isNullOrBlank()) {
-                    append("q\n")
-                    append(sourcePage!!.rawContentStream.trim())
-                    append("\nQ\n")
-                }
-                append(buildAnnotationOverlayStream(page, document.canvas.widthUm, document.canvas.heightUm, geom))
-            }
-            val streamBytes = combinedStream.encodeToByteArray()
+            val stream = buildAnnotationOverlayStream(page, document.canvas.widthUm, document.canvas.heightUm, geom)
+            val streamBytes = stream.toByteArray(Charsets.ISO_8859_1)
             val rotateEntry = if (geom.normalizedRotationDeg != 0) " /Rotate ${geom.normalizedRotationDeg}" else ""
 
             objects.add(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(geom.widthPt)} ${fmt(geom.heightPt)}]$rotateEntry /Contents $contentObjId 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(geom.widthPt)} ${fmt(geom.heightPt)}]$rotateEntry /Contents $contentObjId 0 R >>"
+                    .toByteArray(Charsets.ISO_8859_1),
             )
-            objects.add(
-                "<< /Length ${streamBytes.size} >>\nstream\n$combinedStream\nendstream",
-            )
+            val contentObj = ByteArrayOutputStream()
+            contentObj.write("<< /Length ${streamBytes.size} >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+            contentObj.write(streamBytes)
+            contentObj.write("\nendstream".toByteArray(Charsets.ISO_8859_1))
+            objects.add(contentObj.toByteArray())
         }
 
-        objects[0] = "<< /Type /Catalog /Pages 2 0 R >>"
+        objects[0] = "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1)
         val kids = pageObjIds.joinToString(" ") { "$it 0 R" }
-        objects[1] = "<< /Type /Pages /Kids [$kids] /Count ${pageObjIds.size} >>"
+        objects[1] = "<< /Type /Pages /Kids [$kids] /Count ${pageObjIds.size} >>".toByteArray(Charsets.ISO_8859_1)
 
         val out = ByteArrayOutputStream()
-        fun writeAscii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
-
-        writeAscii("%PDF-1.4\n")
+        out.write("%PDF-1.4\n".toByteArray(Charsets.ISO_8859_1))
         val offsets = mutableListOf<Int>()
         for ((index, body) in objects.withIndex()) {
             offsets.add(out.size())
-            writeAscii("${index + 1} 0 obj\n")
-            out.write(body.toByteArray(Charsets.US_ASCII))
-            writeAscii("\nendobj\n")
+            out.write("${index + 1} 0 obj\n".toByteArray(Charsets.ISO_8859_1))
+            out.write(body)
+            out.write("\nendobj\n".toByteArray(Charsets.ISO_8859_1))
         }
 
         val xrefOffset = out.size()
-        writeAscii("xref\n0 ${objects.size + 1}\n")
-        writeAscii("0000000000 65535 f \n")
+        out.write("xref\n0 ${objects.size + 1}\n".toByteArray(Charsets.ISO_8859_1))
+        out.write("0000000000 65535 f \n".toByteArray(Charsets.ISO_8859_1))
         for (offset in offsets) {
-            writeAscii(String.format(Locale.US, "%010d 00000 n \n", offset))
+            out.write(String.format(Locale.US, "%010d 00000 n \n", offset).toByteArray(Charsets.ISO_8859_1))
         }
-        writeAscii("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\n")
-        writeAscii("startxref\n$xrefOffset\n%%EOF\n")
+        out.write(
+            "trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n"
+                .toByteArray(Charsets.ISO_8859_1),
+        )
         return out.toByteArray()
     }
 
@@ -387,54 +546,14 @@ object SharePdfExporter {
         append("Q\n")
     }
 
-    private data class ExtractedSourcePage(
-        val geometry: PdfPageGeometry,
-        val rawContentStream: String?,
-    )
-
-    private fun extractSourcePageContents(pdfBytes: ByteArray): List<ExtractedSourcePage> {
-        val text = pdfBytes.toString(Charsets.ISO_8859_1)
-        val objRegex = Regex("""(\d+)\s+\d+\s+obj\b(.*?)endobj""", setOf(RegexOption.DOT_MATCHES_ALL))
-        val streamRegex = Regex("""stream\r?\n(.*?)\r?\n?endstream""", setOf(RegexOption.DOT_MATCHES_ALL))
-        val contentsRefRegex = Regex("""/Contents\s+(\d+)\s+\d+\s+R""")
-        val pageTypeRegex = Regex("""/Type\s*/Page(?![A-Za-z])""")
-
-        val objectBodies = mutableMapOf<Int, String>()
-        for (m in objRegex.findAll(text)) {
-            val id = m.groupValues[1].toIntOrNull() ?: continue
-            objectBodies[id] = m.groupValues[2]
-        }
-
-        val geometries = PdfAnnotationStore.inspectPdfPages(pdfBytes)
-        val pageBodies = objRegex.findAll(text)
-            .map { it.groupValues[2] }
-            .filter { pageTypeRegex.containsMatchIn(it) }
-            .toList()
-
-        return geometries.mapIndexed { idx, geom ->
-            val body = pageBodies.getOrNull(idx)
-            val contentObjId = body?.let { contentsRefRegex.find(it)?.groupValues?.get(1)?.toIntOrNull() }
-            val contentObjBody = contentObjId?.let { objectBodies[it] }
-            val rawStream = if (contentObjBody != null && !contentObjBody.contains("/Filter")) {
-                streamRegex.find(contentObjBody)?.groupValues?.get(1)
-            } else {
-                null
-            }
-            ExtractedSourcePage(geometry = geom, rawContentStream = rawStream)
-        }
-    }
-
     private fun extractExtensionGeometries(document: InkDocumentV1): List<PdfPageGeometry> {
-        val arr = document.extensions["com.knowledgeos.pdf_source"]
-            ?.jsonObject
-            ?.get("page_geometries")
-            ?.jsonArray
-            ?: return emptyList()
+        val sourceObj = document.extensions["com.knowledgeos.pdf_source"] as? JsonObject ?: return emptyList()
+        val arr = sourceObj["page_geometries"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { el ->
-            val obj = el.jsonObject
-            val w = obj["width_pt"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
-            val h = obj["height_pt"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
-            val rot = obj["rotation_deg"]?.jsonPrimitive?.intOrNull ?: 0
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val w = (obj["width_pt"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
+            val h = (obj["height_pt"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
+            val rot = (obj["rotation_deg"] as? JsonPrimitive)?.intOrNull ?: 0
             PdfPageGeometry(widthPt = w, heightPt = h, rotationDeg = rot)
         }
     }

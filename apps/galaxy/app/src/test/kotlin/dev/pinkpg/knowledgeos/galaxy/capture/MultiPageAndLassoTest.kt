@@ -151,5 +151,14 @@ class MultiPageAndLassoTest {
         val reverted = controller.currentStrokes.first { it.id == target.id }
         assertEquals(25_000, reverted.samples[0].xUm)
         assertEquals(25_000, reverted.samples[0].yUm)
+
+        // 4. Dragging past canvas boundary clamps uniformly without distorting stroke geometry
+        controller.selectStrokesInLasso(listOf(15_000 to 15_000, 45_000 to 15_000, 45_000 to 45_000, 15_000 to 45_000))
+        controller.moveSelectedStrokes(dxUm = -100_000, dyUm = -100_000)
+        val clamped = controller.currentStrokes.first { it.id == target.id }
+        assertEquals(0, clamped.samples[0].xUm)
+        assertEquals(5_000, clamped.samples[1].xUm)
+        assertEquals(0, clamped.samples[0].yUm)
+        assertEquals(5_000, clamped.samples[1].yUm)
     }
 }

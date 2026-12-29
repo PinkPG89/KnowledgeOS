@@ -267,12 +267,12 @@ fn is_windows_reserved_device_name(stem: &str) -> bool {
     false
 }
 
-/// macOS·Windows·Linux에서 네이티브 시스템 글꼴과 한글 글꼴을 우선 등록하고
+/// macOS·Windows·Linux에서 네이티브 시스템 글꼴과 한글 글꼴을 1회 등록하고
 /// egui 기본 글꼴을 폴백으로 유지합니다.
 pub(crate) fn install_platform_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut proportional_prefix = Vec::new();
-    let mut monospace_prefix = Vec::new();
+    let mut changed = false;
+    let mut has_ui_primary = false;
 
     if let Some((name, data)) =
         load_first_font("knowledgeos_ui_primary", &ui_primary_font_candidates())
@@ -280,41 +280,50 @@ pub(crate) fn install_platform_fonts(ctx: &egui::Context) {
         fonts
             .font_data
             .insert(name.clone(), std::sync::Arc::new(data));
-        proportional_prefix.push(name);
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, name);
+        }
+        has_ui_primary = true;
+        changed = true;
     }
-    if let Some((name, data)) =
-        load_first_font("knowledgeos_korean_fallback", &korean_font_candidates())
-    {
-        fonts
-            .font_data
-            .insert(name.clone(), std::sync::Arc::new(data));
-        proportional_prefix.push(name.clone());
-        monospace_prefix.push(name);
-    }
+
     if let Some((name, data)) =
         load_first_font("knowledgeos_mono_primary", &mono_primary_font_candidates())
     {
         fonts
             .font_data
             .insert(name.clone(), std::sync::Arc::new(data));
-        monospace_prefix.insert(0, name);
-    }
-
-    if proportional_prefix.is_empty() && monospace_prefix.is_empty() {
-        return;
-    }
-
-    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        for name in proportional_prefix.into_iter().rev() {
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
             family.insert(0, name);
         }
+        changed = true;
     }
-    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-        for name in monospace_prefix.into_iter().rev() {
-            family.insert(0, name);
+
+    if let Some((name, data)) =
+        load_first_font("knowledgeos_korean_fallback", &korean_font_candidates())
+    {
+        fonts
+            .font_data
+            .insert(name.clone(), std::sync::Arc::new(data));
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            if has_ui_primary {
+                // Place Korean native font right after the primary UI Latin font.
+                family.insert(1, name.clone());
+            } else {
+                // Keep egui's default Latin proportional font first when no OS UI font was found.
+                family.push(name.clone());
+            }
         }
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            // Always append Korean font at the end of Monospace so ASCII code stays fixed-width.
+            family.push(name);
+        }
+        changed = true;
     }
-    ctx.set_fonts(fonts);
+
+    if changed {
+        ctx.set_fonts(fonts);
+    }
 }
 
 fn load_first_font(name: &str, candidates: &[PathBuf]) -> Option<(String, egui::FontData)> {

@@ -32,6 +32,7 @@
     --kos-tag-bg: #2e2645;
     --kos-highlight-text: #ffeaa8;
     --kos-highlight-bg: #4c3e18;
+    --kos-code-inline: #ffbaa0;
 
     /* === Layout & Typography Tokens (Editable in Token Studio) === */
     --kos-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
@@ -75,6 +76,7 @@
     --kos-tag-bg: #efe8ff;
     --kos-highlight-text: #6e4a00;
     --kos-highlight-bg: #fff2be;
+    --kos-code-inline: #b03824;
     border-color: rgba(18, 32, 28, 0.14);
   }
   .mac-window.light .mac-titlebar {
@@ -389,11 +391,6 @@
     font-weight: 600;
   }
   .btn.primary:hover { filter: brightness(1.06); }
-  .btn.active {
-    background: var(--kos-selection);
-    border-color: var(--kos-accent);
-    color: var(--kos-accent);
-  }
   .btn.ghost {
     background: transparent;
     border-color: transparent;
@@ -419,11 +416,6 @@
     background: rgba(242, 198, 121, 0.12);
     border-color: rgba(242, 198, 121, 0.5);
     color: var(--kos-warning);
-  }
-  .sync-pill.error {
-    background: rgba(247, 148, 134, 0.14);
-    border-color: rgba(247, 148, 134, 0.55);
-    color: var(--kos-error);
   }
   .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
@@ -1020,7 +1012,7 @@
         <div class="sync-drawer" id="sync-drawer">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <strong>Portable Vault 양방향 동기화 · 오프라인 변경 2건 대기</strong>
-            <span style="color:var(--kos-muted);font-family:var(--kos-font-mono);">cursor #42 · https://kos.laevateinn.duckdns.org</span>
+            <span style="color:var(--kos-muted);font-family:var(--kos-font-mono);">cursor #42 · https://sync.example.local</span>
           </div>
           <div class="sync-conflict-card">
             <div>
@@ -1060,8 +1052,12 @@
                 <button class="btn">폴더 ···</button>
               </div>
               <div class="search-restore-bar" id="search-restore-bar" style="display:none;">
-                <span>검색 “동기화” · 2건</span>
+                <span id="search-restore-text">검색 “동기화” · 2건</span>
                 <button class="btn" style="height:24px;padding:0 8px;font-size:11.5px;" id="exit-search-btn">‹ 폴더로</button>
+              </div>
+              <div class="search-restore-bar" id="stashed-search-bar" style="display:none;">
+                <span>↺ “동기화” 검색 복원 (2건)</span>
+                <button class="btn" style="height:24px;padding:0 8px;font-size:11.5px;" id="restore-search-btn">복원</button>
               </div>
             </div>
             <div class="list-scroll" id="list-scroll">
@@ -1148,7 +1144,7 @@
                       <button class="md-tool" style="font-weight:700;">B</button>
                       <button class="md-tool" style="font-style:italic;">I</button>
                       <button class="md-tool" style="color:var(--kos-highlight-text);font-family:var(--kos-font-mono);">==</button>
-                      <button class="md-tool" style="color:#ffbaa0;font-family:var(--kos-font-mono);">&lt;/&gt;</button>
+                      <button class="md-tool" style="color:var(--kos-code-inline);font-family:var(--kos-font-mono);">&lt;/&gt;</button>
                       <button class="md-tool">☑ 할 일</button>
                       <button class="md-tool" style="color:var(--kos-link);">[[노트]]</button>
                       <button class="md-tool">삽입 ▾</button>
@@ -1277,6 +1273,7 @@
   const syncPill = document.getElementById('sync-pill');
   const syncPillText = document.getElementById('sync-pill-text');
   const searchRestoreBar = document.getElementById('search-restore-bar');
+  const stashedSearchBar = document.getElementById('stashed-search-bar');
   const listActions = document.getElementById('list-actions');
   const listTitle = document.getElementById('list-title');
   const listCount = document.getElementById('list-count');
@@ -1307,6 +1304,7 @@
 
     const isSearch = scene === 'search';
     searchRestoreBar.style.display = isSearch ? 'flex' : 'none';
+    if (isSearch) stashedSearchBar.style.display = 'none';
     listActions.style.display = isSearch ? 'none' : 'grid';
     listTitle.textContent = isSearch ? '검색 결과' : 'team / notes';
     listCount.textContent = isSearch ? '2건' : '4건';
@@ -1317,11 +1315,29 @@
     else setMode('read');
   }
 
+  function rgbToHex(rgb) {
+    const m = rgb.match(/\d+/g);
+    if (!m || m.length < 3) return '#12191c';
+    return '#' + m.slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
+  }
+
+  function syncTokenPickers() {
+    const cs = getComputedStyle(win);
+    document.querySelectorAll('input[data-var]').forEach(input => {
+      const val = cs.getPropertyValue(input.dataset.var).trim();
+      input.value = val.startsWith('#') ? val : rgbToHex(val);
+    });
+  }
+
   document.querySelectorAll('[data-theme]').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('[data-theme]').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
+      document.querySelectorAll('input[data-var]').forEach(input => {
+        win.style.removeProperty(input.dataset.var);
+      });
       win.classList.toggle('light', btn.dataset.theme === 'light');
+      syncTokenPickers();
       refreshExportPreview();
     });
   });
@@ -1331,8 +1347,8 @@
       document.querySelectorAll('[data-size]').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       const [w, h] = btn.dataset.size.split('x').map(Number);
-      document.documentElement.style.setProperty('--kos-window-w', w + 'px');
-      document.documentElement.style.setProperty('--kos-window-h', h + 'px');
+      win.style.setProperty('--kos-window-w', w + 'px');
+      win.style.setProperty('--kos-window-h', h + 'px');
       win.classList.toggle('compact', w < 940);
       retinaMeta.textContent = `${w}×${h} · ${window.devicePixelRatio || 2}x`;
     });
@@ -1344,7 +1360,12 @@
   document.querySelectorAll('.seg-btn[data-mode]').forEach(btn => {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
   });
-  document.getElementById('exit-search-btn').addEventListener('click', () => applyScene('read'));
+  document.getElementById('search-btn').addEventListener('click', () => applyScene('search'));
+  document.getElementById('exit-search-btn').addEventListener('click', () => {
+    applyScene('read');
+    stashedSearchBar.style.display = 'flex';
+  });
+  document.getElementById('restore-search-btn').addEventListener('click', () => applyScene('search'));
   syncPill.addEventListener('click', () => syncDrawer.classList.toggle('open'));
 
   const toggleInspector = () => inspector.classList.toggle('open');
@@ -1369,38 +1390,42 @@
   }
 
   function buildRustThemeSnippet() {
-    const cs = getComputedStyle(document.documentElement);
+    const cs = getComputedStyle(win);
+    const mode = win.classList.contains('light') ? 'LIGHT_SURFACES' : 'DARK_SURFACES';
     const entries = [
-      ['CANVAS', '--kos-canvas'],
-      ['SIDEBAR', '--kos-sidebar'],
-      ['LIST', '--kos-list'],
-      ['EDITOR_BG', '--kos-editor'],
-      ['ACCENT', '--kos-accent'],
-      ['SELECTION', '--kos-selection'],
-      ['TEXT', '--kos-text'],
-      ['BORDER', '--kos-border'],
+      ['canvas', '--kos-canvas'],
+      ['sidebar', '--kos-sidebar'],
+      ['list', '--kos-list'],
+      ['editor', '--kos-editor'],
+      ['accent', '--kos-accent'],
+      ['selection', '--kos-selection'],
+      ['text', '--kos-text'],
+      ['border', '--kos-border'],
     ];
-    return entries.map(([name, cssVar]) => {
+    const body = entries.map(([field, cssVar]) => {
       const val = cs.getPropertyValue(cssVar).trim();
-      return `pub(super) const ${name}: Color32 = Color32::from_rgb(${hexToRgbTuple(val)});`;
+      const hex = val.startsWith('#') ? val : rgbToHex(val);
+      return `    ${field}: Color32::from_rgb(${hexToRgbTuple(hex)}),`;
     }).join('\n');
+    return `// ${mode} (apps/desktop/src/app/theme.rs)\n${body}`;
   }
 
   function refreshExportPreview() {
-    const cs = getComputedStyle(document.documentElement);
+    const cs = getComputedStyle(win);
+    const mode = win.classList.contains('light') ? 'LIGHT' : 'DARK';
     document.getElementById('rust-export-preview').textContent =
-      `CANVAS=${cs.getPropertyValue('--kos-canvas').trim()} SIDEBAR=${cs.getPropertyValue('--kos-sidebar').trim()} ACCENT=${cs.getPropertyValue('--kos-accent').trim()} RADIUS=${cs.getPropertyValue('--kos-radius').trim()}`;
+      `[${mode}] canvas=${cs.getPropertyValue('--kos-canvas').trim()} sidebar=${cs.getPropertyValue('--kos-sidebar').trim()} accent=${cs.getPropertyValue('--kos-accent').trim()} radius=${cs.getPropertyValue('--kos-radius').trim()}`;
   }
 
   document.querySelectorAll('input[data-var]').forEach(input => {
     input.addEventListener('input', () => {
-      document.documentElement.style.setProperty(input.dataset.var, input.value);
+      win.style.setProperty(input.dataset.var, input.value);
       refreshExportPreview();
     });
   });
   document.querySelectorAll('input[data-px]').forEach(input => {
     input.addEventListener('input', () => {
-      document.documentElement.style.setProperty(input.dataset.px, input.value + 'px');
+      win.style.setProperty(input.dataset.px, input.value + 'px');
       refreshExportPreview();
     });
   });
@@ -1408,11 +1433,12 @@
     const snippet = buildRustThemeSnippet();
     try {
       await navigator.clipboard.writeText(snippet);
-      document.getElementById('rust-export-preview').textContent = 'Rust theme.rs 상수를 클립보드에 복사했습니다.';
+      document.getElementById('rust-export-preview').textContent = 'SurfacePalette 상수를 클립보드에 복사했습니다.';
     } catch {
       document.getElementById('rust-export-preview').textContent = snippet.replace(/\n/g, ' | ');
     }
   });
+  syncTokenPickers();
   refreshExportPreview();
 </script>
 </body>

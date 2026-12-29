@@ -41,7 +41,7 @@ use self::{
 
 pub(crate) use self::session::SaveState;
 #[cfg(test)]
-pub(crate) use self::{
+use self::{
     editor_assist::{
         apply_wikilink_completion, collect_wikilink_candidates, detect_unclosed_wikilink,
         find_matches_char_ranges, replace_all_matches, replace_single_match,
@@ -68,7 +68,6 @@ pub(super) enum LoginTab {
 
 pub(crate) struct App {
     first_frame: bool,
-    theme_mode: ThemeMode,
     worker: Worker,
     drafts: Option<DraftStore>,
     attachments: Option<AttachmentCache>,
@@ -167,16 +166,12 @@ pub(crate) enum Pending {
 }
 
 impl App {
-    #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
-    pub fn new(ctx: &egui::Context, launch: LaunchOption) -> std::io::Result<Self> {
-        Self::new_with_theme(ctx, launch, ThemeMode::Dark)
-    }
-
-    pub fn new_with_theme(
+    pub(crate) fn new(
         ctx: &egui::Context,
         launch: LaunchOption,
         theme_mode: ThemeMode,
     ) -> std::io::Result<Self> {
+        platform::install_platform_fonts(ctx);
         apply_theme_mode(ctx, theme_mode);
         let initial_vault = match &launch {
             LaunchOption::LocalVault(path) => path.to_string_lossy().into_owned(),
@@ -187,7 +182,6 @@ impl App {
         };
         let mut app = Self {
             first_frame: true,
-            theme_mode,
             worker: Worker::start(ctx.clone())?,
             drafts: DraftStore::default_location(),
             attachments: AttachmentCache::default_location(),

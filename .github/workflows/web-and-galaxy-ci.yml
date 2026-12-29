@@ -9,11 +9,7 @@ on:
       - "backend/schemas/ink-document-v1.schema.json"
       - ".github/workflows/web-and-galaxy-ci.yml"
   pull_request:
-    paths:
-      - "frontend/**"
-      - "apps/galaxy/**"
-      - "backend/schemas/ink-document-v1.schema.json"
-      - ".github/workflows/web-and-galaxy-ci.yml"
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -43,12 +39,27 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 35 components
+        run: yes | sdkmanager --licenses >/dev/null || true; sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
       - name: Verify Ink v1 contract fixture
-        run: ./gradlew -p apps/galaxy/ink-contract verifyInkFixture || gradle --no-daemon -p apps/galaxy/ink-contract verifyInkFixture
+        run: gradle --no-daemon -p apps/galaxy/ink-contract verifyInkFixture
       - name: Run Galaxy unit tests and assemble Debug APK
+        run: gradle --no-daemon -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
+      - name: Generate Galaxy Debug APK SHA-256 checksum
         run: |
-          if [ -x apps/galaxy/gradlew ]; then
-            ./apps/galaxy/gradlew --no-daemon -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
-          else
-            gradle --no-daemon -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
-          fi
+          set -euo pipefail
+          APK_DIR="apps/galaxy/app/build/outputs/apk/debug"
+          (cd "$APK_DIR" && sha256sum app-debug.apk > app-debug.apk.sha256)
+          cat "${APK_DIR}/app-debug.apk.sha256"
+      - name: Upload Galaxy Debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: KnowledgeOS-galaxy-debug-apk
+          path: |
+            apps/galaxy/app/build/outputs/apk/debug/app-debug.apk
+            apps/galaxy/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14

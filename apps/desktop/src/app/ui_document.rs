@@ -22,10 +22,7 @@ use super::{
     },
     session::{DraftBackupState, SaveState, ViewMode},
     syntax_highlight::highlight_markdown_editor_job,
-    theme::{
-        ACCENT, BANNER_BG, BORDER, CONFLICT_BG, CONTROL, ERROR, MUTED, READ_MAX_WIDTH, SELECTION,
-        SYN_TAG, SYN_TAG_BG, TEXT, WARNING, banner_frame, panel_frame, segmented_frame, surfaces,
-    },
+    theme::{CONTROL, READ_MAX_WIDTH, banner_frame, panel_frame, segmented_frame, surfaces},
 };
 
 impl Workspace {
@@ -66,7 +63,7 @@ impl Workspace {
                         } else {
                             "목록에서 Markdown 문서를 선택하세요."
                         };
-                        ui.label(RichText::new(hint).color(MUTED));
+                        ui.label(RichText::new(hint).color(pal.muted));
                     });
                     return;
                 };
@@ -83,7 +80,7 @@ impl Workspace {
                     super::theme::leading_label(
                         ui,
                         (ui.available_width() - reserved).max(36.0),
-                        RichText::new(&caption).color(MUTED),
+                        RichText::new(&caption).color(pal.muted),
                     )
                     .on_hover_text(&caption);
 
@@ -134,7 +131,7 @@ impl Workspace {
                                 if ui
                                     .add_enabled(
                                         !busy,
-                                        Button::new(RichText::new("휴지통으로 이동").color(ERROR)),
+                                        Button::new(RichText::new("휴지통으로 이동").color(pal.error)),
                                     )
                                     .clicked()
                                 {
@@ -236,16 +233,16 @@ impl Workspace {
 
                 if self.duplicating_note && can_edit {
                     ui.add_space(6.0);
-                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                    banner_frame(pal.banner, pal.border).show(ui, |ui| {
                         ui.label(
                             RichText::new("현재 폴더에 노트 사본 만들기 (현재 편집 초안 포함)")
                                 .size(12.5)
-                                .color(MUTED),
+                                .color(pal.muted),
                         );
                         ui.horizontal(|ui| {
                             ui.add_enabled(
                                 !busy,
-                                super::theme::field(&mut self.duplicate_target_path)
+                                super::theme::field(ui.ctx(), &mut self.duplicate_target_path)
                                     .desired_width((ui.available_width() - 154.0).max(80.0))
                                     .hint_text("사본 이름"),
                             );
@@ -279,23 +276,23 @@ impl Workspace {
                             }
                         });
                         if let Some(err) = &self.create_error {
-                            ui.colored_label(ERROR, RichText::new(err).size(12.0));
+                            ui.colored_label(pal.error, RichText::new(err).size(12.0));
                         }
                     });
                 }
 
                 if self.moving_note && can_edit {
                     ui.add_space(6.0);
-                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                    banner_frame(pal.banner, pal.border).show(ui, |ui| {
                         ui.label(
                             RichText::new("노트 이동·이름 변경 (허용 범위 내 링크 자동 갱신)")
                                 .size(12.5)
-                                .color(MUTED),
+                                .color(pal.muted),
                         );
                         ui.horizontal(|ui| {
                             ui.add_enabled(
                                 !busy,
-                                super::theme::field(&mut self.move_target_path)
+                                super::theme::field(ui.ctx(), &mut self.move_target_path)
                                     .desired_width((ui.available_width() - 154.0).max(80.0)),
                             );
                             if ui
@@ -327,16 +324,20 @@ impl Workspace {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         let (status_text, status_color) = match session.save_state {
-                            SaveState::Clean => ("● 저장됨", ACCENT),
-                            SaveState::Dirty => ("● 저장되지 않은 변경", WARNING),
-                            SaveState::Saving => ("● 저장 중…", MUTED),
-                            SaveState::Conflict => ("● 외부 변경 충돌", ERROR),
-                            SaveState::Error => ("● 저장 실패", ERROR),
+                            SaveState::Clean => ("● 저장됨", pal.accent),
+                            SaveState::Dirty => ("● 저장되지 않은 변경", pal.warning),
+                            SaveState::Saving => ("● 저장 중…", pal.muted),
+                            SaveState::Conflict => ("● 외부 변경 충돌", pal.error),
+                            SaveState::Error => ("● 저장 실패", pal.error),
                         };
                         ui.label(RichText::new(status_text).size(12.5).color(status_color))
                             .on_hover_text(&session.document.hash);
                         if ime_composing {
-                            ui.label(RichText::new("· 한글 입력 조합 중").size(12.5).color(MUTED));
+                            ui.label(
+                                RichText::new("· 한글 입력 조합 중")
+                                    .size(12.5)
+                                    .color(pal.muted),
+                            );
                         } else {
                             let backup_text = match session.backup_state {
                                 DraftBackupState::Idle => None,
@@ -345,7 +346,7 @@ impl Workspace {
                                 DraftBackupState::Error => Some("· 로컬 초안 저장 실패"),
                             };
                             if let Some(backup_text) = backup_text {
-                                ui.label(RichText::new(backup_text).size(12.5).color(MUTED));
+                                ui.label(RichText::new(backup_text).size(12.5).color(pal.muted));
                             }
                         }
                         if live_summary.tasks_total > 0 {
@@ -356,7 +357,7 @@ impl Workspace {
                                     live_summary.tasks_done, live_summary.tasks_total
                                 ))
                                 .size(12.5)
-                                .color(if all_done { ACCENT } else { WARNING }),
+                                .color(if all_done { pal.accent } else { pal.warning }),
                             );
                         }
                     });
@@ -364,14 +365,14 @@ impl Workspace {
 
                 if let Some(notice) = &self.link_notice {
                     ui.add_space(6.0);
-                    banner_frame(BANNER_BG, WARNING).show(ui, |ui| {
-                        ui.label(RichText::new(notice).size(13.0).color(WARNING));
+                    banner_frame(pal.banner, pal.warning).show(ui, |ui| {
+                        ui.label(RichText::new(notice).size(13.0).color(pal.warning));
                     });
                 }
 
                 if let Some(disambiguation) = &self.disambiguation {
                     ui.add_space(8.0);
-                    banner_frame(BANNER_BG, WARNING).show(ui, |ui| {
+                    banner_frame(pal.banner, pal.warning).show(ui, |ui| {
                         let kind_label = match disambiguation.target_kind {
                             LinkTargetKind::Note => "노트",
                             LinkTargetKind::Attachment => "첨부파일",
@@ -384,7 +385,7 @@ impl Workspace {
                                     disambiguation.candidates.len()
                                 ))
                                 .strong()
-                                .color(WARNING),
+                                .color(pal.warning),
                             );
                             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("닫기").clicked() {
@@ -396,7 +397,7 @@ impl Workspace {
                             ui.label(
                                 RichText::new(format!("열고 이동할 제목 앵커: #{anchor}"))
                                     .size(12.5)
-                                    .color(MUTED),
+                                    .color(pal.muted),
                             );
                         }
                         ui.add_space(4.0);
@@ -404,7 +405,7 @@ impl Workspace {
                             if ui
                                 .add_enabled(
                                     !busy,
-                                    Button::new(RichText::new(candidate).color(ACCENT))
+                                    Button::new(RichText::new(candidate).color(pal.accent))
                                         .min_size(egui::vec2(ui.available_width(), 26.0)),
                                 )
                                 .clicked()
@@ -429,8 +430,12 @@ impl Workspace {
                     ui.add_space(8.0);
                     let conflict = session.recovery_conflict;
                     banner_frame(
-                        if conflict { CONFLICT_BG } else { BANNER_BG },
-                        if conflict { ERROR } else { WARNING },
+                        if conflict {
+                            pal.conflict_bg
+                        } else {
+                            pal.banner
+                        },
+                        if conflict { pal.error } else { pal.warning },
                     )
                     .show(ui, |ui| {
                         ui.label(
@@ -440,7 +445,7 @@ impl Workspace {
                                 "저장하지 않은 로컬 초안이 있습니다."
                             })
                             .strong()
-                            .color(if conflict { ERROR } else { WARNING }),
+                            .color(if conflict { pal.error } else { pal.warning }),
                         );
                         ui.label(
                             RichText::new(if conflict {
@@ -449,7 +454,7 @@ impl Workspace {
                                 "앱을 다시 열어 이전 초안을 찾았습니다. 이어서 작성하거나 폐기할 수 있습니다."
                             })
                             .size(13.0)
-                            .color(TEXT),
+                            .color(pal.text),
                         );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
@@ -469,18 +474,18 @@ impl Workspace {
                     });
                 } else if session.save_state == SaveState::Conflict {
                     ui.add_space(8.0);
-                    banner_frame(CONFLICT_BG, ERROR).show(ui, |ui| {
+                    banner_frame(pal.conflict_bg, pal.error).show(ui, |ui| {
                         ui.label(
                             RichText::new("서버의 문서가 먼저 변경되었습니다.")
                                 .strong()
-                                .color(ERROR),
+                                .color(pal.error),
                         );
                         ui.label(
                             RichText::new(
                                 "현재 초안은 화면과 로컬 저장소에 보존됩니다. 자동으로 덮어쓰지 않습니다.",
                             )
                             .size(13.0)
-                            .color(TEXT),
+                            .color(pal.text),
                         );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
@@ -499,9 +504,9 @@ impl Workspace {
                     && let Some(save_error) = &session.save_error
                 {
                     ui.add_space(8.0);
-                    banner_frame(CONFLICT_BG, ERROR).show(ui, |ui| {
-                        ui.label(RichText::new("저장하지 못했습니다.").strong().color(ERROR));
-                        ui.label(RichText::new(save_error).size(13.0).color(TEXT));
+                    banner_frame(pal.conflict_bg, pal.error).show(ui, |ui| {
+                        ui.label(RichText::new("저장하지 못했습니다.").strong().color(pal.error));
+                        ui.label(RichText::new(save_error).size(13.0).color(pal.text));
                         ui.add_space(4.0);
                         if ui
                             .add_enabled(!busy, Button::new("저장 다시 시도"))
@@ -529,9 +534,11 @@ impl Workspace {
                                 .add_enabled(
                                     !busy,
                                     Button::new(
-                                        RichText::new(format!("#{tag}")).size(12.0).color(SYN_TAG),
+                                        RichText::new(format!("#{tag}"))
+                                            .size(12.0)
+                                            .color(pal.syn_tag),
                                     )
-                                    .fill(SYN_TAG_BG)
+                                    .fill(pal.syn_tag_bg)
                                     .corner_radius(CornerRadius::same(10))
                                     .min_size(egui::vec2(0.0, 22.0)),
                                 )
@@ -814,12 +821,10 @@ fn render_editor_card(
     draft_changed: &mut bool,
 ) {
     let before_top = ui.cursor().top();
-    if let Some(tool) = render_markdown_toolbar(ui, ime_composing, &mut find_state.open) {
-        if apply_tool_with_editor_state(ui.ctx(), editor_id, draft, tool) {
-            *draft_changed = true;
-        }
-    } else if find_state.open && find_state.query.is_empty() && find_state.focus_query {
-        // Focus requested by toolbar toggle
+    if let Some(tool) = render_markdown_toolbar(ui, ime_composing, &mut find_state.open)
+        && apply_tool_with_editor_state(ui.ctx(), editor_id, draft, tool)
+    {
+        *draft_changed = true;
     }
 
     if render_find_replace_bar(ui, editor_id, draft, find_state, ime_composing) {
@@ -840,12 +845,12 @@ fn render_editor_card(
 
     let used_top = (ui.cursor().top() - before_top).max(38.0);
     let editor_box_h = (total_height - used_top - 4.0).max(88.0);
+    let pal = surfaces(ui.ctx());
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-        let job = highlight_markdown_editor_job(text.as_str(), wrap_width);
+        let job = highlight_markdown_editor_job(text.as_str(), wrap_width, pal);
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
 
-    let pal = surfaces(ui.ctx());
     egui::Frame::new()
         .fill(pal.editor)
         .stroke(Stroke::new(1.0, pal.border))
@@ -1001,6 +1006,7 @@ fn render_reader_scroll_area(
                         render_markdown_body(ui, body, ctx, md_interactions);
 
                         if show_footer_relations && let Some(meta) = &session.metadata {
+                            let pal = surfaces(ui.ctx());
                             if !meta.links.is_empty() {
                                 ui.add_space(16.0);
                                 ui.separator();
@@ -1009,7 +1015,7 @@ fn render_reader_scroll_area(
                                     RichText::new(format!("연결 및 첨부 · {}건", meta.links.len()))
                                         .size(14.0)
                                         .strong()
-                                        .color(MUTED),
+                                        .color(pal.muted),
                                 );
                                 ui.add_space(6.0);
                                 ui.horizontal_wrapped(|ui| {
@@ -1028,14 +1034,14 @@ fn render_reader_scroll_area(
                                 RichText::new(format!("백링크 · {}건", meta.backlinks.len()))
                                     .size(14.0)
                                     .strong()
-                                    .color(MUTED),
+                                    .color(pal.muted),
                             );
                             ui.add_space(6.0);
                             if meta.backlinks.is_empty() {
                                 ui.label(
                                     RichText::new("이 문서를 참조하는 노트가 없습니다.")
                                         .size(13.0)
-                                        .color(MUTED),
+                                        .color(pal.muted),
                                 );
                             } else {
                                 for backlink in &meta.backlinks {
@@ -1056,7 +1062,7 @@ fn render_reader_scroll_area(
                                     if ui
                                         .add_enabled(
                                             !busy,
-                                            Button::new(RichText::new(label).color(ACCENT))
+                                            Button::new(RichText::new(label).color(pal.accent))
                                                 .min_size(egui::vec2(0.0, 26.0)),
                                         )
                                         .clicked()
@@ -1076,6 +1082,7 @@ fn render_editor_status_footer(
     ui: &mut egui::Ui,
     summary: &super::markdown_view::LiveDocumentSummary,
 ) {
+    let pal = surfaces(ui.ctx());
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(
@@ -1085,7 +1092,7 @@ fn render_editor_status_footer(
             ))
             .monospace()
             .size(11.5)
-            .color(MUTED),
+            .color(pal.muted),
         );
         if ui.available_width() >= 260.0 {
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1098,10 +1105,9 @@ fn render_editor_status_footer(
                         crate::platform::shortcut_label("E"),
                     ))
                     .size(11.5)
-                    .color(MUTED),
+                    .color(pal.muted),
                 );
             });
         }
     });
-    let _ = SELECTION;
 }

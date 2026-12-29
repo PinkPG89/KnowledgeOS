@@ -77,12 +77,12 @@ docker run -d --name "$pg_primary" --network "$net_name" \
   sh -c 'cp /tmp/server.crt /tmp/pg.crt && cp /tmp/server.key /tmp/pg.key && chown postgres:postgres /tmp/pg.crt /tmp/pg.key && chmod 600 /tmp/pg.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg.crt -c ssl_key_file=/tmp/pg.key' >/dev/null
 
 for _ in $(seq 1 30); do
-  if docker exec "$pg_primary" pg_isready -U knowledgeos_runtime -d knowledgeos >/dev/null 2>&1; then
+  if docker exec "$pg_primary" pg_isready -h 127.0.0.1 -U knowledgeos_runtime -d knowledgeos >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
-docker exec "$pg_primary" pg_isready -U knowledgeos_runtime -d knowledgeos >/dev/null
+docker exec "$pg_primary" pg_isready -h 127.0.0.1 -U knowledgeos_runtime -d knowledgeos >/dev/null
 
 echo "[2/7] Applying v2 auth schema and bootstrapping isolated drill admin..."
 docker exec -i "$pg_primary" psql -v ON_ERROR_STOP=1 -U knowledgeos_runtime -d knowledgeos \
@@ -204,6 +204,7 @@ docker exec "$pg_primary" pg_dump -U knowledgeos_runtime -d knowledgeos > "$work
 
 echo "[7/7] Restoring into brand-new clean PG 18.7 + clean Vault/State and verifying..."
 tar -C "$work_dir/restored-vault" -xf "$work_dir/backup/vault.tar"
+chmod -R a+rwX "$work_dir/restored-vault"
 restored_sha=$(sha256sum "$work_dir/restored-vault/team/notes/백업검증.md" | awk '{print $1}')
 [[ "$orig_sha" == "$restored_sha" ]]
 
@@ -217,11 +218,12 @@ docker run -d --name "$pg_restored" --network "$net_name" \
   sh -c 'cp /tmp/server.crt /tmp/pg.crt && cp /tmp/server.key /tmp/pg.key && chown postgres:postgres /tmp/pg.crt /tmp/pg.key && chmod 600 /tmp/pg.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg.crt -c ssl_key_file=/tmp/pg.key' >/dev/null
 
 for _ in $(seq 1 30); do
-  if docker exec "$pg_restored" pg_isready -U knowledgeos_runtime -d knowledgeos >/dev/null 2>&1; then
+  if docker exec "$pg_restored" pg_isready -h 127.0.0.1 -U knowledgeos_runtime -d knowledgeos >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
+docker exec "$pg_restored" pg_isready -h 127.0.0.1 -U knowledgeos_runtime -d knowledgeos >/dev/null
 docker exec -i "$pg_restored" psql -v ON_ERROR_STOP=1 -U knowledgeos_runtime -d knowledgeos \
   < "$work_dir/backup/knowledgeos.sql" >/dev/null
 

@@ -13,10 +13,7 @@ use super::{
     markdown_view::{render_link_chip, summarize_live_markdown},
     session::ViewMode,
     syntax_highlight::highlight_markdown_editor_job,
-    theme::{
-        ACCENT, BANNER_BG, BORDER, CANVAS, CODE_BG, EDITOR_BG, ERROR, LIST, MUTED, SYN_LINK,
-        SYN_TAG, SYN_TAG_BG, TEXT, TOOLBAR_BG, banner_frame, field, panel_frame, primary, surfaces,
-    },
+    theme::{banner_frame, field, panel_frame, primary, surfaces},
 };
 
 impl Workspace {
@@ -75,6 +72,7 @@ impl Workspace {
         let mut close_panel = false;
         let mut next_tab = tab;
 
+        let pal = surfaces(ui.ctx());
         ui.horizontal(|ui| {
             for (candidate, label) in [
                 (InspectorTab::Outline, "목차 · 연결"),
@@ -93,7 +91,9 @@ impl Workspace {
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(Button::new(RichText::new("닫기").size(12.0).color(MUTED)))
+                    .add(Button::new(
+                        RichText::new("닫기").size(12.0).color(pal.muted),
+                    ))
                     .on_hover_text("보조 패널 닫기")
                     .clicked()
                 {
@@ -129,8 +129,9 @@ impl Workspace {
     }
 
     fn render_outline_tab(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+        let pal = surfaces(ui.ctx());
         let Some(session) = &mut self.document else {
-            ui.label(RichText::new("열려 있는 Markdown 문서가 없습니다.").color(MUTED));
+            ui.label(RichText::new("열려 있는 Markdown 문서가 없습니다.").color(pal.muted));
             return None;
         };
 
@@ -146,7 +147,7 @@ impl Workspace {
             RichText::new(format!("문서 목차 · {}개 섹션", summary.headings.len()))
                 .size(13.0)
                 .strong()
-                .color(MUTED),
+                .color(pal.muted),
         );
         ui.add_space(4.0);
 
@@ -154,7 +155,7 @@ impl Workspace {
             ui.label(
                 RichText::new("제목(`# `, `## `)을 작성하면 목차가 실시간으로 표시됩니다.")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(pal.muted),
             );
         } else {
             for heading in &summary.headings {
@@ -173,11 +174,16 @@ impl Workspace {
                         3 => "H3",
                         _ => "·",
                     };
-                    ui.label(RichText::new(prefix).monospace().size(11.0).color(MUTED));
+                    ui.label(
+                        RichText::new(prefix)
+                            .monospace()
+                            .size(11.0)
+                            .color(pal.muted),
+                    );
                     let btn_text = RichText::new(&heading.text).size(13.0).color(if is_active {
-                        ACCENT
+                        pal.accent
                     } else {
-                        TEXT
+                        pal.text
                     });
                     if ui
                         .add(
@@ -202,7 +208,7 @@ impl Workspace {
                 RichText::new(format!("태그 · {}개", summary.tags.len()))
                     .size(13.0)
                     .strong()
-                    .color(MUTED),
+                    .color(pal.muted),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -210,9 +216,13 @@ impl Workspace {
                     if ui
                         .add_enabled(
                             !busy,
-                            Button::new(RichText::new(format!("#{tag}")).size(12.0).color(SYN_TAG))
-                                .fill(SYN_TAG_BG)
-                                .corner_radius(CornerRadius::same(10)),
+                            Button::new(
+                                RichText::new(format!("#{tag}"))
+                                    .size(12.0)
+                                    .color(pal.syn_tag),
+                            )
+                            .fill(pal.syn_tag_bg)
+                            .corner_radius(CornerRadius::same(10)),
                         )
                         .clicked()
                     {
@@ -230,13 +240,13 @@ impl Workspace {
                 RichText::new(format!("연결 및 첨부 · {}건", meta.links.len()))
                     .size(13.0)
                     .strong()
-                    .color(MUTED),
+                    .color(pal.muted),
             );
             if meta.links.is_empty() {
                 ui.label(
                     RichText::new("연결된 문서나 첨부가 없습니다.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(pal.muted),
                 );
             } else {
                 ui.horizontal_wrapped(|ui| {
@@ -255,13 +265,13 @@ impl Workspace {
                 RichText::new(format!("백링크 · {}건", meta.backlinks.len()))
                     .size(13.0)
                     .strong()
-                    .color(MUTED),
+                    .color(pal.muted),
             );
             if meta.backlinks.is_empty() {
                 ui.label(
                     RichText::new("참조하는 노트가 없습니다.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(pal.muted),
                 );
             } else {
                 for backlink in &meta.backlinks {
@@ -271,7 +281,7 @@ impl Workspace {
                             Button::new(
                                 RichText::new(format!("{} ({})", backlink.title, backlink.path))
                                     .size(12.5)
-                                    .color(ACCENT),
+                                    .color(pal.accent),
                             )
                             .truncate(),
                         )
@@ -311,17 +321,18 @@ impl Workspace {
         ime_composing: bool,
     ) -> Option<(Job, Pending)> {
         let mut action = None;
+        let pal = surfaces(ui.ctx());
         ui.label(
             RichText::new("허용된 Vault 범위의 노트와 필기를 근거로 인용 초안을 구성합니다.")
                 .size(12.5)
-                .color(MUTED),
+                .color(pal.muted),
         );
         ui.add_space(6.0);
 
         let query_id = Id::unique("desktop-ai-query");
         let resp = ui.add_enabled(
             !busy,
-            field(&mut self.ai_query)
+            field(ui.ctx(), &mut self.ai_query)
                 .id(query_id)
                 .desired_width(ui.available_width())
                 .hint_text("근거를 찾을 주제나 키워드"),
@@ -333,7 +344,7 @@ impl Workspace {
         if ui
             .add_enabled(
                 can_generate,
-                primary("근거 초안 만들기", ui.available_width()),
+                primary(ui.ctx(), "근거 초안 만들기", ui.available_width()),
             )
             .clicked()
             || (enter && can_generate)
@@ -349,7 +360,7 @@ impl Workspace {
 
         if let Some(err) = &self.ai_error {
             ui.add_space(4.0);
-            ui.colored_label(ERROR, RichText::new(err).size(12.5));
+            ui.colored_label(pal.error, RichText::new(err).size(12.5));
         }
 
         let mut open_cited_note: Option<String> = None;
@@ -363,17 +374,17 @@ impl Workspace {
                 RichText::new(format!("인용 원본 · {}건", draft.citations.len()))
                     .size(13.0)
                     .strong()
-                    .color(ACCENT),
+                    .color(pal.accent),
             );
             if draft.citations.is_empty() {
                 ui.label(
                     RichText::new("일치하는 원본 문서를 찾지 못했습니다.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(pal.muted),
                 );
             } else {
                 for citation in &draft.citations {
-                    banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+                    banner_frame(pal.banner, pal.border).show(ui, |ui| {
                         if let Some(path) = &citation.path {
                             if ui
                                 .add_enabled(
@@ -381,7 +392,7 @@ impl Workspace {
                                     Button::new(
                                         RichText::new(format!("↗ {} ({path})", citation.title))
                                             .size(12.5)
-                                            .color(SYN_LINK),
+                                            .color(pal.syn_link),
                                     )
                                     .truncate(),
                                 )
@@ -396,7 +407,7 @@ impl Workspace {
                                     Button::new(
                                         RichText::new(format!("필기: {}", citation.title))
                                             .size(12.5)
-                                            .color(ACCENT),
+                                            .color(pal.accent),
                                     ),
                                 )
                                 .clicked()
@@ -406,7 +417,7 @@ impl Workspace {
                         if !citation.snippet.is_empty() {
                             ui.add(
                                 Label::new(
-                                    RichText::new(&citation.snippet).size(11.5).color(MUTED),
+                                    RichText::new(&citation.snippet).size(11.5).color(pal.muted),
                                 )
                                 .wrap(),
                             );
@@ -419,15 +430,15 @@ impl Workspace {
             ui.label(
                 RichText::new("초안 본문 (키워드 강조)")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(pal.muted),
             );
             let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-                let job = highlight_markdown_editor_job(text.as_str(), wrap_width);
+                let job = highlight_markdown_editor_job(text.as_str(), wrap_width, pal);
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             egui::Frame::new()
-                .fill(EDITOR_BG)
-                .stroke(Stroke::new(1.0, BORDER))
+                .fill(pal.editor)
+                .stroke(Stroke::new(1.0, pal.border))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
@@ -443,10 +454,10 @@ impl Workspace {
 
             if self.can_edit {
                 ui.add_space(6.0);
-                ui.label(RichText::new("채택 저장 경로").size(12.5).color(MUTED));
+                ui.label(RichText::new("채택 저장 경로").size(12.5).color(pal.muted));
                 ui.add_enabled(
                     !busy,
-                    field(&mut self.ai_target_path)
+                    field(ui.ctx(), &mut self.ai_target_path)
                         .desired_width(ui.available_width())
                         .hint_text("예: 정리 초안.md"),
                 );
@@ -457,7 +468,7 @@ impl Workspace {
                 if ui
                     .add_enabled(
                         ready,
-                        Button::new(RichText::new("노트로 채택 및 열기").color(ACCENT)),
+                        Button::new(RichText::new("노트로 채택 및 열기").color(pal.accent)),
                     )
                     .clicked()
                 {
@@ -509,6 +520,7 @@ impl Workspace {
 
     fn render_objects_tab(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut action = None;
+        let pal = surfaces(ui.ctx());
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("S펜 필기 · 객체 ({}건)", self.objects_list.len()))
@@ -526,7 +538,7 @@ impl Workspace {
 
         if let Some(err) = &self.objects_error {
             ui.add_space(4.0);
-            ui.colored_label(ERROR, RichText::new(err).size(12.5));
+            ui.colored_label(pal.error, RichText::new(err).size(12.5));
         }
 
         ui.add_space(6.0);
@@ -534,7 +546,7 @@ impl Workspace {
             ui.label(
                 RichText::new("저장된 필기 Knowledge Object가 없습니다. Galaxy 앱에서 게시하거나 동기화하면 이곳에서 원본 스트로크를 열람합니다.")
                     .size(12.5)
-                    .color(MUTED),
+                    .color(pal.muted),
             );
         } else {
             let selected_id = self
@@ -571,12 +583,12 @@ impl Workspace {
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(6.0);
-            banner_frame(LIST, BORDER).show(ui, |ui| {
+            banner_frame(pal.list, pal.border).show(ui, |ui| {
                 ui.label(
                     RichText::new(&detail.object.title)
                         .size(14.5)
                         .strong()
-                        .color(ACCENT),
+                        .color(pal.accent),
                 );
                 let short_manifest: String = detail.object.manifest_hash.chars().take(21).collect();
                 ui.label(
@@ -586,7 +598,7 @@ impl Workspace {
                     ))
                     .monospace()
                     .size(11.5)
-                    .color(MUTED),
+                    .color(pal.muted),
                 );
                 if !detail.object.tags.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -594,8 +606,8 @@ impl Workspace {
                             ui.label(
                                 RichText::new(format!("#{tag}"))
                                     .size(11.5)
-                                    .color(SYN_TAG)
-                                    .background_color(SYN_TAG_BG),
+                                    .color(pal.syn_tag)
+                                    .background_color(pal.syn_tag_bg),
                             );
                         }
                     });
@@ -612,6 +624,7 @@ impl Workspace {
 }
 
 fn paint_ink_canvas(ui: &mut egui::Ui, ink: &InkDocumentView) {
+    let pal = surfaces(ui.ctx());
     let canvas_w = ink.canvas.width_um.max(1.0);
     let canvas_h = ink.canvas.height_um.max(1.0);
     let avail_w = ui.available_width().max(120.0);
@@ -619,13 +632,13 @@ fn paint_ink_canvas(ui: &mut egui::Ui, ink: &InkDocumentView) {
     let draw_h = (avail_w * aspect).min(210.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, draw_h), Sense::hover());
 
-    let bg = parse_hex_color(&ink.canvas.background).unwrap_or(CODE_BG);
+    let bg = parse_hex_color(&ink.canvas.background).unwrap_or(pal.code);
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,
         CornerRadius::same(6),
         bg,
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, pal.border),
         egui::StrokeKind::Inside,
     );
 
@@ -638,7 +651,7 @@ fn paint_ink_canvas(ui: &mut egui::Ui, ink: &InkDocumentView) {
 
     for layer in ink.layers.iter().filter(|l| l.visible) {
         for stroke in &layer.strokes {
-            let base_color = parse_hex_color(&stroke.brush.color).unwrap_or(ACCENT);
+            let base_color = parse_hex_color(&stroke.brush.color).unwrap_or(pal.accent);
             let color = if stroke.tool == "highlighter" {
                 Color32::from_rgba_unmultiplied(base_color.r(), base_color.g(), base_color.b(), 120)
             } else {
@@ -662,8 +675,6 @@ fn paint_ink_canvas(ui: &mut egui::Ui, ink: &InkDocumentView) {
             }
         }
     }
-    let _ = TOOLBAR_BG;
-    let _ = CANVAS;
 }
 
 fn parse_hex_color(raw: &str) -> Option<Color32> {

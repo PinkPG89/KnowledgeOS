@@ -7,10 +7,7 @@ use crate::{
 
 use super::{
     Pending, Workspace, error_message,
-    theme::{
-        BANNER_BG, BORDER, CONTROL, ERROR, MUTED, TEXT, WARNING, banner_frame, panel_frame, row,
-        surfaces,
-    },
+    theme::{CONTROL, banner_frame, panel_frame, row, surfaces},
 };
 
 impl Workspace {
@@ -119,7 +116,7 @@ impl Workspace {
                         let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
                         ui.add_enabled_ui(!busy, |ui| {
                             if ui
-                                .add(super::theme::primary("+ 새 노트", w))
+                                .add(super::theme::primary(ui.ctx(), "+ 새 노트", w))
                                 .on_hover_text(format!(
                                     "새 노트 ({})",
                                     crate::platform::shortcut_label("N")
@@ -241,7 +238,7 @@ impl Workspace {
                                     search.query,
                                     search.results.len()
                                 ))
-                                .color(MUTED),
+                                .color(pal.muted),
                             );
                             if search.results.is_empty() {
                                 ui.label("일치하는 문서가 없습니다.");
@@ -262,7 +259,7 @@ impl Workspace {
                                     &hit.snippet
                                 };
                                 ui.add(
-                                    Label::new(RichText::new(caption).color(MUTED).size(12.0))
+                                    Label::new(RichText::new(caption).color(pal.muted).size(12.0))
                                         .truncate(),
                                 );
                                 ui.add_space(6.0);
@@ -312,11 +309,12 @@ impl Workspace {
         ime_composing: bool,
     ) -> Option<(Job, Pending)> {
         let mut folder_action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
-            ui.label(RichText::new("새 폴더").size(12.0).color(MUTED));
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
+            ui.label(RichText::new("새 폴더").size(12.0).color(pal.muted));
             let resp = ui.add_enabled(
                 !busy,
-                super::theme::field(&mut self.new_folder_name)
+                super::theme::field(ui.ctx(), &mut self.new_folder_name)
                     .desired_width(ui.available_width())
                     .hint_text("폴더 이름"),
             );
@@ -365,15 +363,16 @@ impl Workspace {
         ime_composing: bool,
     ) -> Option<(Job, Pending)> {
         let mut move_action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
             ui.label(
                 RichText::new("폴더 이동·이름 변경 (하위 링크 자동 갱신)")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal.muted),
             );
             let resp = ui.add_enabled(
                 !busy,
-                super::theme::field(&mut self.move_folder_target_path)
+                super::theme::field(ui.ctx(), &mut self.move_folder_target_path)
                     .desired_width(ui.available_width())
                     .hint_text("새 폴더 경로"),
             );
@@ -407,24 +406,29 @@ impl Workspace {
 
     fn trash_box(&self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut restore_action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
             ui.label(
                 RichText::new(format!("휴지통 · {}건", self.trash_entries.len()))
                     .size(12.0)
-                    .color(WARNING),
+                    .color(pal.warning),
             );
             if self.trash_entries.is_empty() {
                 ui.label(
                     RichText::new("휴지통이 비어 있습니다.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(pal.muted),
                 );
             }
             for entry in &self.trash_entries {
                 ui.horizontal(|ui| {
                     ui.add(
-                        Label::new(RichText::new(&entry.original_path).size(12.0).color(TEXT))
-                            .truncate(),
+                        Label::new(
+                            RichText::new(&entry.original_path)
+                                .size(12.0)
+                                .color(pal.text),
+                        )
+                        .truncate(),
                     );
                     if ui.add_enabled(!busy, Button::new("복원")).clicked() {
                         restore_action = Some((
@@ -448,12 +452,17 @@ impl Workspace {
         ime_composing: bool,
     ) -> Option<(Job, Pending)> {
         let mut action = None;
+        let pal = surfaces(ui.ctx());
         let input_id = Id::unique("new-note-name");
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
-            ui.label(RichText::new("새 Markdown 노트").size(12.0).color(MUTED));
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
+            ui.label(
+                RichText::new("새 Markdown 노트")
+                    .size(12.0)
+                    .color(pal.muted),
+            );
             let response = ui.add_enabled(
                 !busy,
-                super::theme::field(&mut self.new_note_name)
+                super::theme::field(ui.ctx(), &mut self.new_note_name)
                     .id(input_id)
                     .desired_width(ui.available_width())
                     .hint_text("이름 (예: 회의 메모)"),
@@ -465,12 +474,6 @@ impl Workspace {
             let enter = response.lost_focus()
                 && !ime_composing
                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            let escape = !ime_composing && ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if escape {
-                self.creating_note = false;
-                self.create_error = None;
-                return;
-            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let submit = ui
@@ -505,7 +508,7 @@ impl Workspace {
                 }
             });
             if let Some(error) = &self.create_error {
-                ui.colored_label(ERROR, RichText::new(error).size(12.0));
+                ui.colored_label(pal.error, RichText::new(error).size(12.0));
             }
         });
         action
@@ -513,14 +516,15 @@ impl Workspace {
 
     fn saved_drafts_box(&self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
             ui.label(
                 RichText::new(format!(
                     "보관된 로컬 초안 · {}건",
                     self.saved_draft_paths.len()
                 ))
                 .size(12.0)
-                .color(WARNING),
+                .color(pal.warning),
             );
             for path in &self.saved_draft_paths {
                 let selected = self

@@ -3,9 +3,7 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 
-use super::theme::{
-    ACCENT, BORDER, MUTED, SYN_CODE, SYN_HIGHLIGHT_TEXT, SYN_LINK, TEXT, TOOLBAR_BG,
-};
+use super::theme::surfaces;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MarkdownTool {
@@ -99,10 +97,11 @@ pub(super) fn render_markdown_toolbar(
     let mut chosen = None;
     let avail = ui.available_width();
     let enabled = !ime_composing;
+    let pal = surfaces(ui.ctx());
 
     egui::Frame::new()
-        .fill(TOOLBAR_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.toolbar)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius {
             nw: 6,
             ne: 6,
@@ -280,6 +279,7 @@ fn find_toggle_button(ui: &mut egui::Ui, find_open: &mut bool, enabled: bool) {
 }
 
 fn toolbar_divider(ui: &mut egui::Ui) {
+    let pal = surfaces(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(egui::vec2(5.0, 18.0), egui::Sense::hover());
     let x = rect.center().x;
     ui.painter().line_segment(
@@ -287,22 +287,23 @@ fn toolbar_divider(ui: &mut egui::Ui) {
             egui::pos2(x, rect.top() + 2.0),
             egui::pos2(x, rect.bottom() - 2.0),
         ],
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, pal.border),
     );
 }
 
 fn tool_button(ui: &mut egui::Ui, tool: MarkdownTool, enabled: bool) -> bool {
+    let pal = surfaces(ui.ctx());
     let mut label = RichText::new(tool.badge()).size(12.5);
     label = match tool {
         MarkdownTool::Heading1 | MarkdownTool::Heading2 | MarkdownTool::Heading3 => {
-            label.strong().color(ACCENT)
+            label.strong().color(pal.accent)
         }
-        MarkdownTool::Bold => label.strong().color(TEXT),
-        MarkdownTool::Italic => label.italics().color(TEXT),
-        MarkdownTool::Highlight => label.monospace().color(SYN_HIGHLIGHT_TEXT),
-        MarkdownTool::InlineCode | MarkdownTool::CodeBlock => label.monospace().color(SYN_CODE),
-        MarkdownTool::WikiLink | MarkdownTool::ExternalLink => label.color(SYN_LINK),
-        _ => label.color(TEXT),
+        MarkdownTool::Bold => label.strong().color(pal.text),
+        MarkdownTool::Italic => label.italics().color(pal.text),
+        MarkdownTool::Highlight => label.monospace().color(pal.syn_highlight_text),
+        MarkdownTool::InlineCode | MarkdownTool::CodeBlock => label.monospace().color(pal.syn_code),
+        MarkdownTool::WikiLink | MarkdownTool::ExternalLink => label.color(pal.syn_link),
+        _ => label.color(pal.text),
     };
     ui.add_enabled(enabled, Button::new(label).min_size(egui::vec2(26.0, 26.0)))
         .on_hover_text(tool.tooltip())
@@ -316,9 +317,10 @@ fn overflow_menu(
     tools: &[MarkdownTool],
     chosen: &mut Option<MarkdownTool>,
 ) {
+    let pal = surfaces(ui.ctx());
     ui.add_enabled_ui(enabled, |ui| {
         egui::containers::menu::MenuButton::from_button(
-            Button::new(RichText::new(title).size(12.5).color(MUTED))
+            Button::new(RichText::new(title).size(12.5).color(pal.muted))
                 .min_size(egui::vec2(56.0, 26.0)),
         )
         .ui(ui, |ui| {

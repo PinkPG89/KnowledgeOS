@@ -9,9 +9,9 @@ import dev.pinkpg.knowledgeos.ink.InkStroke
 import dev.pinkpg.knowledgeos.ink.InkTool
 import dev.pinkpg.knowledgeos.ink.UuidV7
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlin.math.hypot
 
@@ -74,8 +74,12 @@ class LassoGestureSession(
         when (mode) {
             LassoMode.DrawingPolygon -> polygonPoints.add(xUm to yUm)
             LassoMode.DraggingSelection -> {
-                dragDeltaXUm = xUm - dragStartXUm
-                dragDeltaYUm = yUm - dragStartYUm
+                val (clampedDx, clampedDy) = controller.clampSelectionDelta(
+                    xUm - dragStartXUm,
+                    yUm - dragStartYUm,
+                )
+                dragDeltaXUm = clampedDx
+                dragDeltaYUm = clampedDy
             }
             LassoMode.Idle -> Unit
         }
@@ -179,11 +183,16 @@ class InkCanvasController(
         get() = redoStack.isNotEmpty()
 
     fun linkedPdfSha256(): String? =
-        extraExtensions["com.knowledgeos.pdf_source"]
-            ?.get("sha256")
-            ?.jsonPrimitive
-            ?.content
+        (extraExtensions["com.knowledgeos.pdf_source"]?.get("sha256") as? JsonPrimitive)
+            ?.contentOrNull
             ?.takeIf { it.startsWith("sha256:") }
+
+    fun clampSelectionDelta(dxUm: Int, dyUm: Int): Pair<Int, Int> {
+        val bounds = selectedBoundsUm() ?: return 0 to 0
+        val clampedDx = dxUm.coerceIn(-bounds.minX, canvas.widthUm - bounds.maxX)
+        val clampedDy = dyUm.coerceIn(-bounds.minY, canvas.heightUm - bounds.maxY)
+        return clampedDx to clampedDy
+    }
 
     fun selectedBoundsUm(): UmBounds? {
         if (selectedIds.isEmpty()) return null
@@ -319,9 +328,11 @@ class InkCanvasController(
         selectedIds.clear()
     }
 
-    /** 올가미로 선택된 획을 지정한 변위(um)만큼 이동하고 캔버스 경계 안으로 클램프합니다. */
+    /** 올가미로 선택된 획을 지정한 변위(um)만큼 균일 이동하고 형태를 유지한 채 캔버스 경계 안으로 클램프합니다. */
     fun moveSelectedStrokes(dxUm: Int, dyUm: Int): Int {
-        if (selectedIds.isEmpty() || (dxUm == 0 && dyUm == 0)) return 0
+        if (selectedIds.isEmpty()) return 0
+        val (clampedDx, clampedDy) = clampSelectionDelta(dxUm, dyUm)
+        if (clampedDx == 0 && clampedDy == 0) return 0
         val page = pages[currentPageIdx]
         var movedCount = 0
         val updatedStrokes = page.strokes.map { stroke ->
@@ -332,8 +343,8 @@ class InkCanvasController(
                 stroke.copy(
                     samples = stroke.samples.map { s ->
                         s.copy(
-                            xUm = (s.xUm + dxUm).coerceIn(0, canvas.widthUm),
-                            yUm = (s.yUm + dyUm).coerceIn(0, canvas.heightUm),
+                            xUm = s.xUm + clampedDx,
+                            yUm = s.yUm + clampedDy,
                         )
                     },
                 )
@@ -383,9 +394,9 @@ class InkCanvasController(
     fun loadDocument(doc: InkDocumentV1) {
         documentId = doc.id
         pages.clear()
-        val textMap = doc.extensions["com.knowledgeos.handwriting_text"]
-            ?.jsonObject
-            ?.mapValues { (_, v) -> v.jsonPrimitive.content }
+        val textMap = (doc.extensions["com.knowledgeos.handwriting_text"] as? JsonObject)
+            ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+            ?.toMap()
             .orEmpty()
         if (doc.layers.isEmpty()) {
             pages.add(InkPageState(layerId = UuidV7.generate(), name = "page-1", strokes = emptyList()))
@@ -403,7 +414,8 @@ class InkCanvasController(
         }
         extraExtensions = doc.extensions
             .filterKeys { it != "com.knowledgeos.capture" && it != "com.knowledgeos.handwriting_text" }
-            .mapValues { (_, v) -> v.jsonObject }
+            .mapNotNull { (k, v) -> (v as? JsonObject)?.let { k to it } }
+            .toMap()
         currentPageIdx = 0
         selectedIds.clear()
         maxDurationUs = maxOf(

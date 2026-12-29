@@ -11,8 +11,8 @@ use super::{
     App, InspectorTab, LoginTab, Pending, Workspace,
     session::ViewMode,
     theme::{
-        apply_theme_mode, card_frame, login_field, panel_frame, segmented_frame, status_pill,
-        surfaces, toolbar_frame,
+        card_frame, login_field, panel_frame, segmented_frame, status_pill, surfaces, theme_mode,
+        toggle_theme, toolbar_frame,
     },
 };
 
@@ -80,7 +80,7 @@ impl App {
                 );
             });
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let next_label = match self.theme_mode {
+                let next_label = match theme_mode(ui.ctx()) {
                     crate::ThemeMode::Dark => "라이트",
                     crate::ThemeMode::Light => "다크",
                 };
@@ -89,11 +89,7 @@ impl App {
                     .on_hover_text("라이트/다크 테마 전환")
                     .clicked()
                 {
-                    self.theme_mode = match self.theme_mode {
-                        crate::ThemeMode::Dark => crate::ThemeMode::Light,
-                        crate::ThemeMode::Light => crate::ThemeMode::Dark,
-                    };
-                    apply_theme_mode(ui.ctx(), self.theme_mode);
+                    toggle_theme(ui.ctx());
                 }
             });
         });
@@ -137,8 +133,7 @@ impl App {
                             let response = ui
                                 .add_sized(
                                     [input_width, CONTROL],
-                                    field(&mut self.vault_path)
-                                        .background_color(pal.editor)
+                                    field(ui.ctx(), &mut self.vault_path)
                                         .hint_text("폴더 경로 입력"),
                                 )
                                 .labelled_by(label.id);
@@ -162,7 +157,7 @@ impl App {
                     let ready = !self.vault_path.trim().is_empty();
                     if ui
                         .add_enabled_ui(ready, |ui| {
-                            ui.add_sized([width, CONTROL], primary("Vault 열기", width))
+                            ui.add_sized([width, CONTROL], primary(ui.ctx(), "Vault 열기", width))
                         })
                         .inner
                         .clicked()
@@ -181,7 +176,7 @@ impl App {
                     let ready = !self.account.trim().is_empty() && !self.key.trim().is_empty();
                     if ui
                         .add_enabled_ui(ready, |ui| {
-                            ui.add_sized([width, CONTROL], primary("서버 연결", width))
+                            ui.add_sized([width, CONTROL], primary(ui.ctx(), "서버 연결", width))
                         })
                         .inner
                         .clicked()
@@ -285,7 +280,43 @@ impl Workspace {
         ime_composing: bool,
         drafts: Option<&DraftStore>,
     ) -> Option<(Job, Pending)> {
-        if !self.can_edit || busy {
+        if busy || ime_composing {
+            return None;
+        }
+        let has_inline_form = self.can_edit
+            && (self.creating_note
+                || self.creating_folder
+                || self.moving_folder
+                || self.moving_note
+                || self.duplicating_note);
+        let has_escapable = self.find_replace.open
+            || self.disambiguation.is_some()
+            || self.showing_sync
+            || has_inline_form
+            || self.search.is_some();
+        if has_escapable
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            if self.find_replace.open {
+                self.find_replace.open = false;
+                self.focus_editor = true;
+            } else if self.disambiguation.is_some() {
+                self.disambiguation = None;
+            } else if self.showing_sync {
+                self.showing_sync = false;
+            } else if has_inline_form {
+                self.creating_note = false;
+                self.creating_folder = false;
+                self.moving_folder = false;
+                self.moving_note = false;
+                self.duplicating_note = false;
+                self.create_error = None;
+            } else if self.search.is_some() {
+                self.exit_search_to_folder();
+            }
+            return None;
+        }
+        if !self.can_edit {
             return None;
         }
         if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
@@ -304,8 +335,7 @@ impl Workspace {
             self.create_error = None;
             self.focus_new_note = true;
         }
-        if !ime_composing
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::E))
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::E))
             && let Some(session) = &mut self.document
             && session.recovered_draft.is_none()
         {
@@ -316,29 +346,6 @@ impl Workspace {
             };
             if matches!(session.mode, ViewMode::Edit | ViewMode::Split) {
                 self.focus_editor = true;
-            }
-        }
-        if !ime_composing
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            if self.disambiguation.is_some() {
-                self.disambiguation = None;
-            } else if self.showing_sync {
-                self.showing_sync = false;
-            } else if self.creating_note
-                || self.creating_folder
-                || self.moving_folder
-                || self.moving_note
-                || self.duplicating_note
-            {
-                self.creating_note = false;
-                self.creating_folder = false;
-                self.moving_folder = false;
-                self.moving_note = false;
-                self.duplicating_note = false;
-                self.create_error = None;
-            } else if self.search.is_some() {
-                self.exit_search_to_folder();
             }
         }
         None
@@ -397,8 +404,7 @@ impl Workspace {
                     ui.separator();
                     ui.add_enabled_ui(!busy, |ui| {
                         let input = ui.add(
-                            super::theme::field(&mut self.query)
-                                .background_color(pal.editor)
+                            super::theme::field(ui.ctx(), &mut self.query)
                                 .id(search_id)
                                 .desired_width(
                                     (width - badge_width - reserved_right).clamp(100.0, 340.0),
@@ -439,20 +445,16 @@ impl Workspace {
                         if ui.add_enabled(!busy, Button::new(close_label)).clicked() {
                             action = Some((Job::Logout, Pending::Logout));
                         }
-                        let is_light = ui.ctx().theme() == egui::Theme::Light;
+                        let next_label = match theme_mode(ui.ctx()) {
+                            crate::ThemeMode::Light => "다크",
+                            crate::ThemeMode::Dark => "라이트",
+                        };
                         if ui
-                            .button(if is_light { "다크" } else { "라이트" })
+                            .button(next_label)
                             .on_hover_text("라이트/다크 테마 전환")
                             .clicked()
                         {
-                            apply_theme_mode(
-                                ui.ctx(),
-                                if is_light {
-                                    crate::ThemeMode::Dark
-                                } else {
-                                    crate::ThemeMode::Light
-                                },
-                            );
+                            toggle_theme(ui.ctx());
                         }
                         if busy {
                             ui.spinner();
