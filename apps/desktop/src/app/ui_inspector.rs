@@ -14,8 +14,8 @@ use super::{
     session::ViewMode,
     syntax_highlight::highlight_markdown_editor_job,
     theme::{
-        ACCENT, BANNER_BG, BORDER, CANVAS, CODE_BG, EDITOR_BG, ERROR, LIST, MUTED, SIDEBAR,
-        SYN_LINK, SYN_TAG, SYN_TAG_BG, TEXT, TOOLBAR_BG, banner_frame, field, panel_frame, primary,
+        ACCENT, BANNER_BG, BORDER, CANVAS, CODE_BG, EDITOR_BG, ERROR, LIST, MUTED, SYN_LINK,
+        SYN_TAG, SYN_TAG_BG, TEXT, TOOLBAR_BG, banner_frame, field, panel_frame, primary, surfaces,
     },
 };
 
@@ -25,6 +25,7 @@ impl Workspace {
         ui: &mut egui::Ui,
         busy: bool,
         wide_inspector: bool,
+        ime_composing: bool,
     ) -> Option<(Job, Pending)> {
         let tab = self.inspector_tab?;
         let mut action = None;
@@ -34,23 +35,26 @@ impl Workspace {
             action = Some((Job::ListObjects, Pending::Objects));
         }
 
+        let pal = surfaces(ui.ctx());
         if wide_inspector {
             egui::Panel::right("workspace-inspector")
                 .resizable(true)
                 .default_size(288.0)
                 .size_range(244.0..=368.0)
-                .frame(panel_frame(SIDEBAR, 14))
+                .frame(panel_frame(pal.sidebar, 14))
                 .show(ui, |ui| {
-                    if let Some(panel_action) = self.render_inspector_contents(ui, tab, busy, 520.0)
+                    if let Some(panel_action) =
+                        self.render_inspector_contents(ui, tab, busy, 520.0, ime_composing)
                     {
                         action = Some(panel_action);
                     }
                 });
         } else {
             egui::Panel::top("workspace-inspector-compact")
-                .frame(panel_frame(SIDEBAR, 14))
+                .frame(panel_frame(pal.sidebar, 14))
                 .show(ui, |ui| {
-                    if let Some(panel_action) = self.render_inspector_contents(ui, tab, busy, 188.0)
+                    if let Some(panel_action) =
+                        self.render_inspector_contents(ui, tab, busy, 188.0, ime_composing)
                     {
                         action = Some(panel_action);
                     }
@@ -66,6 +70,7 @@ impl Workspace {
         tab: InspectorTab,
         busy: bool,
         max_scroll_height: f32,
+        ime_composing: bool,
     ) -> Option<(Job, Pending)> {
         let mut close_panel = false;
         let mut next_tab = tab;
@@ -117,7 +122,7 @@ impl Workspace {
             .max_height(max_scroll_height)
             .show(ui, |ui| match next_tab {
                 InspectorTab::Outline => self.render_outline_tab(ui, busy),
-                InspectorTab::AiDraft => self.render_ai_draft_tab(ui, busy),
+                InspectorTab::AiDraft => self.render_ai_draft_tab(ui, busy, ime_composing),
                 InspectorTab::Objects => self.render_objects_tab(ui, busy),
             })
             .inner
@@ -299,7 +304,12 @@ impl Workspace {
         None
     }
 
-    fn render_ai_draft_tab(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+    fn render_ai_draft_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        ime_composing: bool,
+    ) -> Option<(Job, Pending)> {
         let mut action = None;
         ui.label(
             RichText::new("허용된 Vault 범위의 노트와 필기를 근거로 인용 초안을 구성합니다.")
@@ -316,7 +326,8 @@ impl Workspace {
                 .desired_width(ui.available_width())
                 .hint_text("근거를 찾을 주제나 키워드"),
         );
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter =
+            resp.lost_focus() && !ime_composing && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(4.0);
         let can_generate = !busy && !self.ai_query.trim().is_empty();
         if ui

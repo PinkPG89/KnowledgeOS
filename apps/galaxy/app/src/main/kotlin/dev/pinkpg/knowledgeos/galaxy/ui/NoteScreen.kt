@@ -47,6 +47,7 @@ import dev.pinkpg.knowledgeos.galaxy.capture.InkAuthoringHost
 import dev.pinkpg.knowledgeos.galaxy.capture.InkCanvasController
 import dev.pinkpg.knowledgeos.galaxy.capture.PalmRejectionFilter
 import dev.pinkpg.knowledgeos.galaxy.migration.SamsungNotesImporter
+import dev.pinkpg.knowledgeos.galaxy.pdf.PdfAnnotationStore
 import dev.pinkpg.knowledgeos.galaxy.pdf.SharePdfExporter
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalInkRepository
 import dev.pinkpg.knowledgeos.galaxy.storage.LocalNoteState
@@ -64,6 +65,7 @@ fun NoteScreen(
     palmFilter: PalmRejectionFilter,
     repository: LocalInkRepository,
     vaultRepository: LocalVaultRepository,
+    pdfStore: PdfAnnotationStore,
     samsungImporter: SamsungNotesImporter,
     initialState: LocalNoteState?,
     onNoteSaved: (LocalNoteState) -> Unit,
@@ -116,12 +118,18 @@ fun NoteScreen(
         }
         val docSnapshot = controller.toDocument()
         val totalPages = docSnapshot.layers.size.coerceAtLeast(1)
+        val linkedSha = controller.linkedPdfSha256()
         scope.launch {
             val writeResult = runCatching {
                 withContext(Dispatchers.IO) {
+                    val originalPdf = linkedSha?.let { sha ->
+                        runCatching { pdfStore.readVerifiedOriginalPdf(sha) }.getOrNull()
+                    }
                     val stream = context.contentResolver.openOutputStream(uri)
                         ?: error("선택한 위치에 PDF 파일을 열 수 없습니다.")
-                    stream.use { out -> SharePdfExporter.writeToStream(docSnapshot, out) }
+                    stream.use { out ->
+                        SharePdfExporter.writeAnnotatedToStream(docSnapshot, originalPdf, out)
+                    }
                 }
             }
             writeResult.onSuccess { writtenBytes ->
@@ -142,9 +150,13 @@ fun NoteScreen(
         scope.launch {
             val importResult = runCatching {
                 withContext(Dispatchers.IO) {
-                    val displayName = resolveDisplayName(context.contentResolver, uri)
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("선택한 파일을 읽을 수 없습니다.")
+                    val (displayName, reportedSize) = resolveFileMeta(context.contentResolver, uri)
+                    if (reportedSize != null && reportedSize > PdfAnnotationStore.MAX_PDF_BYTES) {
+                        error("파일 크기가 최대 허용 한도(32 MiB)를 초과했습니다.")
+                    }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        PdfAnnotationStore.readBoundedStream(stream, PdfAnnotationStore.MAX_PDF_BYTES)
+                    } ?: error("선택한 파일을 읽을 수 없습니다.")
                     if (displayName.lowercase().endsWith(".pdf")) {
                         samsungImporter.importPdf(displayName, bytes)
                     } else if (displayName.lowercase().endsWith(".sdocx")) {
@@ -497,10 +509,21 @@ fun NoteScreen(
                                         canvasRevision++
                                         persistOfflineNow()
                                     },
-                                ).also { hostRef = it }
+                                    onSelectionChanged = {
+                                        canvasRevision++
+                                    },
+                                ).also { host ->
+                                    hostRef = host
+                                    val pdfFile = controller.linkedPdfSha256()
+                                        ?.let { sha -> pdfStore.resolvePreservedPdfFile(sha) }
+                                    host.setBackgroundPdf(pdfFile, controller.activePageIndex)
+                                }
                             },
                             update = { host ->
                                 hostRef = host
+                                val pdfFile = controller.linkedPdfSha256()
+                                    ?.let { sha -> pdfStore.resolvePreservedPdfFile(sha) }
+                                host.setBackgroundPdf(pdfFile, controller.activePageIndex)
                                 host.refreshCommittedCanvas()
                             },
                         )
@@ -662,18 +685,24 @@ private fun StatusBadge(
     }
 }
 
-private fun resolveDisplayName(
+private fun resolveFileMeta(
     resolver: android.content.ContentResolver,
     uri: Uri,
-): String {
-    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+): Pair<String, Long?> {
+    var name: String? = null
+    var size: Long? = null
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) {
-                val name = cursor.getString(idx)
-                if (!name.isNullOrBlank()) return name
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0) {
+                name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
+            }
+            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                size = cursor.getLong(sizeIdx).takeIf { it >= 0L }
             }
         }
     }
-    return uri.lastPathSegment?.substringAfterLast('/') ?: "imported-note.pdf"
+    val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "imported-note.pdf"
+    return (name ?: fallback) to size
 }

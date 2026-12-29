@@ -719,6 +719,139 @@ fn in_document_find_replace_and_wikilink_autocomplete_handle_korean_and_case() {
     assert_eq!(new_caret, draft.chars().count());
 }
 
+#[test]
+fn search_state_restores_after_folder_return_and_keeps_active_document() {
+    let mut workspace = Workspace::new(
+        "http://127.0.0.1:3000".into(),
+        "editor".into(),
+        true,
+        Directory {
+            path: "team/notes".into(),
+            entries: vec![Entry {
+                kind: Kind::File,
+                path: "team/notes/동기화.md".into(),
+                name: "동기화.md".into(),
+            }],
+        },
+        false,
+        None,
+    );
+    workspace.apply(
+        Reply::Search(vec![crate::api::Match {
+            path: "team/notes/동기화.md".into(),
+            title: "동기화".into(),
+            snippet: "오프라인 동기화 검증".into(),
+        }]),
+        Some(Pending::Search("동기화".into())),
+        None,
+    );
+    workspace.apply(
+        Reply::Document {
+            document: Document {
+                path: "team/notes/동기화.md".into(),
+                content: "# 동기화\n본문\n".into(),
+                hash: sha256_prefixed(
+                    b"# \xeb\x8f\x99\xea\xb8\xb0\xed\x99\x94\n\xeb\xb3\xb8\xeb\xac\xb8\n",
+                ),
+            },
+            metadata: None,
+            anchor: None,
+        },
+        Some(Pending::Load),
+        None,
+    );
+    assert!(workspace.search.is_some());
+    assert_eq!(
+        workspace
+            .document
+            .as_ref()
+            .map(|d| d.document.path.as_str()),
+        Some("team/notes/동기화.md")
+    );
+
+    workspace.exit_search_to_folder();
+    assert!(workspace.search.is_none());
+    assert!(workspace.last_search.is_some());
+    assert_eq!(
+        workspace
+            .document
+            .as_ref()
+            .map(|d| d.document.path.as_str()),
+        Some("team/notes/동기화.md")
+    );
+
+    workspace.restore_last_search();
+    assert_eq!(
+        workspace.search.as_ref().map(|s| s.query.as_str()),
+        Some("동기화")
+    );
+    assert_eq!(workspace.query, "동기화");
+    assert!(workspace.last_search.is_none());
+
+    workspace.clear_search();
+    assert!(workspace.query.is_empty());
+    assert!(workspace.search.is_none());
+    assert!(workspace.last_search.is_none());
+}
+
+#[test]
+fn desktop_workspace_renders_cleanly_at_default_and_compact_sizes() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let mut workspace = Workspace::new(
+        "http://127.0.0.1:3000".into(),
+        "editor".into(),
+        true,
+        Directory {
+            path: "team/notes".into(),
+            entries: vec![Entry {
+                kind: Kind::File,
+                path: "team/notes/시안.md".into(),
+                name: "시안.md".into(),
+            }],
+        },
+        true,
+        None,
+    );
+    workspace.apply(
+        Reply::Document {
+            document: Document {
+                path: "team/notes/시안.md".into(),
+                content: "# 시안\n\n> [!NOTE] 확인\n> 작은 창 테스트\n".into(),
+                hash: sha256_prefixed(b"test"),
+            },
+            metadata: None,
+            anchor: None,
+        },
+        Some(Pending::Load),
+        None,
+    );
+    for theme_mode in [crate::ThemeMode::Dark, crate::ThemeMode::Light] {
+        super::theme::apply_theme_mode(&ctx, theme_mode);
+        for (w, h, mode) in [
+            (1160.0, 740.0, ViewMode::Read),
+            (1160.0, 740.0, ViewMode::Split),
+            (700.0, 520.0, ViewMode::Edit),
+            (700.0, 520.0, ViewMode::Split),
+        ] {
+            workspace.document.as_mut().unwrap().mode = mode;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = workspace.show(ui, false, false, None, None, None);
+                },
+            );
+            output.textures_delta.clear();
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
 fn vault_picker_button_requests_a_dialog_without_opening_the_vault() {

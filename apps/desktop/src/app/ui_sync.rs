@@ -4,15 +4,16 @@ use crate::workspace::Job;
 
 use super::{
     Pending, Workspace,
-    theme::{BANNER_BG, ERROR, MUTED, WARNING, panel_frame},
+    theme::{ERROR, MUTED, WARNING, panel_frame, surfaces},
 };
 
 impl Workspace {
     pub(super) fn sync_panel(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut action = None;
         let open_doc = self.document.as_ref().map(|s| s.document.path.clone());
+        let pal = surfaces(ui.ctx());
         egui::Panel::top("sync-panel")
-            .frame(panel_frame(BANNER_BG, 14))
+            .frame(panel_frame(pal.banner, 14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Portable Vault 양방향 동기화").strong());

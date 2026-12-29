@@ -23,8 +23,8 @@ use super::{
     session::{DraftBackupState, SaveState, ViewMode},
     syntax_highlight::highlight_markdown_editor_job,
     theme::{
-        ACCENT, BANNER_BG, BORDER, CANVAS, CONFLICT_BG, EDITOR_BG, ERROR, LIST, MUTED, SELECTION,
-        SYN_TAG, SYN_TAG_BG, TEXT, TOOLBAR_BG, WARNING, banner_frame, panel_frame,
+        ACCENT, BANNER_BG, BORDER, CONFLICT_BG, CONTROL, ERROR, MUTED, READ_MAX_WIDTH, SELECTION,
+        SYN_TAG, SYN_TAG_BG, TEXT, WARNING, banner_frame, panel_frame, segmented_frame, surfaces,
     },
 };
 
@@ -53,8 +53,9 @@ impl Workspace {
         let mut trash_action: Option<String> = None;
         let mut md_interactions = MarkdownInteractions::default();
 
+        let pal = surfaces(ui.ctx());
         egui::CentralPanel::default()
-            .frame(panel_frame(CANVAS, 22))
+            .frame(panel_frame(pal.canvas, 22))
             .show(ui, |ui| {
                 let Some(session) = &mut self.document else {
                     ui.vertical_centered(|ui| {
@@ -151,7 +152,7 @@ impl Workspace {
                                 .add_enabled(
                                     allowed,
                                     Button::new(if saving { "저장 중" } else { "저장" })
-                                        .min_size(egui::vec2(54.0, 32.0)),
+                                        .min_size(egui::vec2(54.0, CONTROL)),
                                 )
                                 .on_hover_text(crate::platform::shortcut_label("S"))
                                 .clicked()
@@ -180,35 +181,55 @@ impl Workspace {
                                 "보기 방식 전환 ({})",
                                 crate::platform::shortcut_label("E")
                             );
-                            if ui
-                                .add_enabled(
-                                    can_switch,
-                                    Button::selectable(session.mode == ViewMode::Split, "분할"),
-                                )
-                                .on_hover_text(format!("편집 + 실시간 미리보기 · {toggle_tip}"))
-                                .clicked()
-                            {
-                                session.mode = ViewMode::Split;
-                                self.focus_editor = true;
-                            }
-                            if ui
-                                .add_enabled(
-                                    can_switch,
-                                    Button::selectable(session.mode == ViewMode::Edit, "편집"),
-                                )
-                                .on_hover_text(&toggle_tip)
-                                .clicked()
-                            {
-                                session.mode = ViewMode::Edit;
-                                self.focus_editor = true;
-                            }
-                            if ui
-                                .selectable_label(session.mode == ViewMode::Read, "열람")
-                                .on_hover_text(&toggle_tip)
-                                .clicked()
-                            {
-                                session.mode = ViewMode::Read;
-                            }
+                            segmented_frame(ui.ctx()).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                ui.spacing_mut().interact_size.y = 24.0;
+                                if ui
+                                    .add_enabled(
+                                        can_switch,
+                                        Button::selectable(
+                                            session.mode == ViewMode::Split,
+                                            RichText::new("분할").size(12.5),
+                                        )
+                                        .min_size(egui::vec2(40.0, 24.0)),
+                                    )
+                                    .on_hover_text(format!(
+                                        "편집 + 실시간 미리보기 · {toggle_tip}"
+                                    ))
+                                    .clicked()
+                                {
+                                    session.mode = ViewMode::Split;
+                                    self.focus_editor = true;
+                                }
+                                if ui
+                                    .add_enabled(
+                                        can_switch,
+                                        Button::selectable(
+                                            session.mode == ViewMode::Edit,
+                                            RichText::new("편집").size(12.5),
+                                        )
+                                        .min_size(egui::vec2(40.0, 24.0)),
+                                    )
+                                    .on_hover_text(&toggle_tip)
+                                    .clicked()
+                                {
+                                    session.mode = ViewMode::Edit;
+                                    self.focus_editor = true;
+                                }
+                                if ui
+                                    .add(
+                                        Button::selectable(
+                                            session.mode == ViewMode::Read,
+                                            RichText::new("열람").size(12.5),
+                                        )
+                                        .min_size(egui::vec2(40.0, 24.0)),
+                                    )
+                                    .on_hover_text(&toggle_tip)
+                                    .clicked()
+                                {
+                                    session.mode = ViewMode::Read;
+                                }
+                            });
                         }
                     });
                 });
@@ -824,9 +845,10 @@ fn render_editor_card(
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
 
+    let pal = surfaces(ui.ctx());
     egui::Frame::new()
-        .fill(EDITOR_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.editor)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius {
             nw: 0,
             ne: 0,
@@ -873,10 +895,11 @@ fn render_split_preview_card(
     md_interactions: &mut MarkdownInteractions,
     clicked_backlink: &mut Option<(String, Option<String>)>,
 ) {
+    let pal = surfaces(ui.ctx());
     let header_w = (ui.available_width() - 20.0).max(40.0);
     egui::Frame::new()
-        .fill(TOOLBAR_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.toolbar)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius {
             nw: 6,
             ne: 6,
@@ -891,15 +914,15 @@ fn render_split_preview_card(
                     RichText::new("실시간 Markdown 미리보기")
                         .size(12.5)
                         .strong()
-                        .color(ACCENT),
+                        .color(pal.accent),
                 );
             });
         });
 
     let preview_h = (total_height - 46.0).max(96.0);
     egui::Frame::new()
-        .fill(LIST)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.list)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius {
             nw: 0,
             ne: 0,
@@ -948,87 +971,104 @@ fn render_reader_scroll_area(
         .id_salt((scroll_salt, &session.document.path))
         .max_height(max_height)
         .show(ui, |ui| {
-            if let Some(raw) = properties {
-                render_properties_card(ui, raw);
-                ui.add_space(8.0);
-            }
-            let ctx = MarkdownRenderContext {
-                source_path: &session.document.path,
-                body_line_offset,
-                links: links_slice,
-                active_anchor: session.active_anchor.as_deref(),
-                scroll_to_anchor: session.scroll_to_anchor,
-                can_toggle_tasks,
-                busy,
+            let measure = if show_footer_relations {
+                ui.available_width().min(READ_MAX_WIDTH)
+            } else {
+                ui.available_width()
             };
-            render_markdown_body(ui, body, ctx, md_interactions);
+            let side_pad = ((ui.available_width() - measure) * 0.5).max(0.0);
+            ui.horizontal(|ui| {
+                if side_pad > 0.0 {
+                    ui.add_space(side_pad);
+                }
+                ui.allocate_ui_with_layout(
+                    egui::vec2(measure, 0.0),
+                    Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        if let Some(raw) = properties {
+                            render_properties_card(ui, raw);
+                            ui.add_space(8.0);
+                        }
+                        let ctx = MarkdownRenderContext {
+                            source_path: &session.document.path,
+                            body_line_offset,
+                            links: links_slice,
+                            active_anchor: session.active_anchor.as_deref(),
+                            scroll_to_anchor: session.scroll_to_anchor,
+                            can_toggle_tasks,
+                            busy,
+                        };
+                        render_markdown_body(ui, body, ctx, md_interactions);
 
-            if show_footer_relations && let Some(meta) = &session.metadata {
-                if !meta.links.is_empty() {
-                    ui.add_space(16.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!("연결 및 첨부 · {}건", meta.links.len()))
-                            .size(14.0)
-                            .strong()
-                            .color(MUTED),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for link in &meta.links {
-                            if render_link_chip(ui, link, busy) {
-                                md_interactions.clicked_link = Some(link.clone());
+                        if show_footer_relations && let Some(meta) = &session.metadata {
+                            if !meta.links.is_empty() {
+                                ui.add_space(16.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!("연결 및 첨부 · {}건", meta.links.len()))
+                                        .size(14.0)
+                                        .strong()
+                                        .color(MUTED),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for link in &meta.links {
+                                        if render_link_chip(ui, link, busy) {
+                                            md_interactions.clicked_link = Some(link.clone());
+                                        }
+                                    }
+                                });
+                            }
+
+                            ui.add_space(16.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("백링크 · {}건", meta.backlinks.len()))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(MUTED),
+                            );
+                            ui.add_space(6.0);
+                            if meta.backlinks.is_empty() {
+                                ui.label(
+                                    RichText::new("이 문서를 참조하는 노트가 없습니다.")
+                                        .size(13.0)
+                                        .color(MUTED),
+                                );
+                            } else {
+                                for backlink in &meta.backlinks {
+                                    let suffix = if backlink.ambiguous {
+                                        " · 동명 후보"
+                                    } else {
+                                        ""
+                                    };
+                                    let anchor_text = backlink
+                                        .anchor
+                                        .as_deref()
+                                        .map(|a| format!(" → #{a}"))
+                                        .unwrap_or_default();
+                                    let label = format!(
+                                        "{} ({}){anchor_text}{suffix}",
+                                        backlink.title, backlink.path
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            Button::new(RichText::new(label).color(ACCENT))
+                                                .min_size(egui::vec2(0.0, 26.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        *clicked_backlink = Some((backlink.path.clone(), None));
+                                    }
+                                }
                             }
                         }
-                    });
-                }
-
-                ui.add_space(16.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(format!("백링크 · {}건", meta.backlinks.len()))
-                        .size(14.0)
-                        .strong()
-                        .color(MUTED),
+                    },
                 );
-                ui.add_space(6.0);
-                if meta.backlinks.is_empty() {
-                    ui.label(
-                        RichText::new("이 문서를 참조하는 노트가 없습니다.")
-                            .size(13.0)
-                            .color(MUTED),
-                    );
-                } else {
-                    for backlink in &meta.backlinks {
-                        let suffix = if backlink.ambiguous {
-                            " · 동명 후보"
-                        } else {
-                            ""
-                        };
-                        let anchor_text = backlink
-                            .anchor
-                            .as_deref()
-                            .map(|a| format!(" → #{a}"))
-                            .unwrap_or_default();
-                        let label = format!(
-                            "{} ({}){anchor_text}{suffix}",
-                            backlink.title, backlink.path
-                        );
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                Button::new(RichText::new(label).color(ACCENT))
-                                    .min_size(egui::vec2(0.0, 26.0)),
-                            )
-                            .clicked()
-                        {
-                            *clicked_backlink = Some((backlink.path.clone(), None));
-                        }
-                    }
-                }
-            }
+            });
         });
 }
 
