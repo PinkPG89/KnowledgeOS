@@ -45,9 +45,9 @@ jobs:
         with:
           gradle-version: "8.13"
       - name: Verify Ink v1 contract fixture
-        run: gradle --no-daemon -p apps/galaxy/ink-contract verifyInkFixture
+        run: gradle --no-daemon --warning-mode fail -p apps/galaxy/ink-contract verifyInkFixture
       - name: Run Galaxy unit tests and assemble Debug APK
-        run: gradle --no-daemon -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
+        run: gradle --no-daemon --warning-mode fail -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
       - name: Generate Galaxy Debug APK SHA-256 checksum
         run: |
           set -euo pipefail

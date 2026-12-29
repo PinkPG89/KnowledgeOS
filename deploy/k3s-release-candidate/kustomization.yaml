@@ -4,6 +4,6 @@ resources:
   - ../k3s
 images:
   - name: localhost/pinkpg/knowledgeos-backend
-    newTag: 0.2.0-rc1-k3s
+    newTag: 0.2.0-rc2-k3s
   - name: localhost/pinkpg/knowledgeos-frontend
-    newTag: 0.2.0-rc1-k3s
+    newTag: 0.2.0-rc2-k3s

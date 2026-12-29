@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Approval-gated script: imports ONLY the new release candidate tags (0.2.0-rc1-k3s)
-# into k3s containerd while strictly preserving existing 0.1.0-k3s tags.
+# Approval-gated script: imports ONLY the new release candidate tags (0.2.0-rc2-k3s)
+# into k3s containerd while strictly preserving existing 0.1.0-k3s and 0.2.0-rc1-k3s tags.
 if (( EUID != 0 )); then
-  echo 'Run this script with sudo AFTER explicit approval to import reviewed 0.2.0-rc1-k3s images into k3s containerd.' >&2
+  echo 'Run this script with sudo AFTER explicit approval to import reviewed 0.2.0-rc2-k3s images into k3s containerd.' >&2
   exit 1
 fi
 
-BACKEND_IMAGE="localhost/pinkpg/knowledgeos-backend:0.2.0-rc1-k3s"
-FRONTEND_IMAGE="localhost/pinkpg/knowledgeos-frontend:0.2.0-rc1-k3s"
+BACKEND_IMAGE="localhost/pinkpg/knowledgeos-backend:0.2.0-rc2-k3s"
+FRONTEND_IMAGE="localhost/pinkpg/knowledgeos-frontend:0.2.0-rc2-k3s"
 
 # Update EXPECTED_IDS with the exact reviewed Docker image IDs before execution.
 EXPECTED_BACKEND_ID="${KNOWLEDGEOS_RC_BACKEND_ID:-}"
