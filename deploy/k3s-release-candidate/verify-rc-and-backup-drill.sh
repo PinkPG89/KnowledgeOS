@@ -4,12 +4,12 @@ umask 077
 
 # Isolated Docker end-to-end verification + hosted TLS (verify-full equivalent) negative tests
 # + least-privilege DB role separation + outage & backup/restore drill
-# for KnowledgeOS release candidate images (0.2.0-rc3-k3s).
-# Does NOT touch k3s, existing 0.1.0-k3s / 0.2.0-rc1-k3s / 0.2.0-rc2-k3s tags, live PVCs, or real Vault data.
+# for KnowledgeOS release candidate images (0.2.0-rc4-k3s).
+# Does NOT touch k3s, existing 0.1.0-k3s / 0.2.0-rc1..rc3 tags, live PVCs, or real Vault data.
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-backend_image="${KNOWLEDGEOS_RC_BACKEND_IMAGE:-localhost/pinkpg/knowledgeos-backend:0.2.0-rc3-k3s}"
-frontend_image="${KNOWLEDGEOS_RC_FRONTEND_IMAGE:-localhost/pinkpg/knowledgeos-frontend:0.2.0-rc3-k3s}"
+backend_image="${KNOWLEDGEOS_RC_BACKEND_IMAGE:-localhost/pinkpg/knowledgeos-backend:0.2.0-rc4-k3s}"
+frontend_image="${KNOWLEDGEOS_RC_FRONTEND_IMAGE:-localhost/pinkpg/knowledgeos-frontend:0.2.0-rc4-k3s}"
 pg_image="${KNOWLEDGEOS_PG_IMAGE:-postgres:18.7-alpine}"
 
 host_uid=$(id -u)
@@ -158,7 +158,7 @@ PY
 
 cat > "$work_dir/vault/team/notes/welcome.md" <<'MD'
 # 복구 검증 기준 노트
-KnowledgeOS 0.2.0-rc3-k3s 백업 및 복원 무결성 검증용 합성 문서입니다.
+KnowledgeOS 0.2.0-rc4-k3s 백업 및 복원 무결성 검증용 합성 문서입니다.
 MD
 
 start_pg_container() {
