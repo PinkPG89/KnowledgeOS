@@ -7,9 +7,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,7 +19,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -40,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.pinkpg.knowledgeos.galaxy.BuildConfig
@@ -242,22 +247,22 @@ fun NoteScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
+                    OutlinedTextField(
+                        value = noteTitle,
+                        onValueChange = { updated ->
+                            noteTitle = updated
+                            persistOfflineNow(updated)
+                        },
+                        label = { SingleLineLabel("노트 제목") },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = noteTitle,
-                            onValueChange = { updated ->
-                                noteTitle = updated
-                                persistOfflineNow(updated)
-                            },
-                            label = { Text("노트 제목") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
+                    )
 
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         StatusBadge(
                             label = if (localState != null) "로컬 저장됨 · 획 ${strokeCount}개" else "로컬 대기",
                             bg = Color(0xFFECFDF5),
@@ -278,14 +283,16 @@ fun NoteScreen(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilterChip(
                             selected = !showLibrary,
                             onClick = { showLibrary = false },
-                            label = { Text("필기 캔버스") },
+                            label = { SingleLineLabel("필기 캔버스") },
                         )
                         FilterChip(
                             selected = showLibrary,
@@ -293,142 +300,153 @@ fun NoteScreen(
                                 refreshVaultLibrary()
                                 showLibrary = true
                             },
-                            label = { Text("노트 목록 (${vaultNotes.size})") },
+                            label = { SingleLineLabel("노트 목록 (${vaultNotes.size})") },
                         )
-                        FilterChip(
-                            selected = activeTool == ActiveEditorTool.Pen,
-                            onClick = { selectEditorTool(ActiveEditorTool.Pen) },
-                            label = { Text("펜") },
-                        )
-                        FilterChip(
-                            selected = activeTool == ActiveEditorTool.Highlighter,
-                            onClick = { selectEditorTool(ActiveEditorTool.Highlighter) },
-                            label = { Text("형광펜") },
-                        )
-                        FilterChip(
-                            selected = activeTool == ActiveEditorTool.Eraser,
-                            onClick = { selectEditorTool(ActiveEditorTool.Eraser) },
-                            label = { Text("지우개") },
-                        )
-                        FilterChip(
-                            selected = activeTool == ActiveEditorTool.Lasso,
-                            onClick = { selectEditorTool(ActiveEditorTool.Lasso) },
-                            label = { Text(if (selectedCount > 0) "올가미 ($selectedCount)" else "올가미") },
-                        )
-                        FilterChip(
-                            selected = stylusOnly,
-                            onClick = {
-                                stylusOnly = !stylusOnly
-                                palmFilter.stylusOnlyMode = stylusOnly
-                            },
-                            label = { Text(if (stylusOnly) "S펜 전용: 켜짐" else "S펜 전용: 꺼짐") },
-                        )
+                        if (!showLibrary) {
+                            FilterChip(
+                                selected = activeTool == ActiveEditorTool.Pen,
+                                onClick = { selectEditorTool(ActiveEditorTool.Pen) },
+                                label = { SingleLineLabel("펜") },
+                            )
+                            FilterChip(
+                                selected = activeTool == ActiveEditorTool.Highlighter,
+                                onClick = { selectEditorTool(ActiveEditorTool.Highlighter) },
+                                label = { SingleLineLabel("형광펜") },
+                            )
+                            FilterChip(
+                                selected = activeTool == ActiveEditorTool.Eraser,
+                                onClick = { selectEditorTool(ActiveEditorTool.Eraser) },
+                                label = { SingleLineLabel("지우개") },
+                            )
+                            FilterChip(
+                                selected = activeTool == ActiveEditorTool.Lasso,
+                                onClick = { selectEditorTool(ActiveEditorTool.Lasso) },
+                                label = { SingleLineLabel(if (selectedCount > 0) "올가미 ($selectedCount)" else "올가미") },
+                            )
+                            FilterChip(
+                                selected = stylusOnly,
+                                onClick = {
+                                    stylusOnly = !stylusOnly
+                                    palmFilter.stylusOnlyMode = stylusOnly
+                                },
+                                label = { SingleLineLabel(if (stylusOnly) "S펜 전용: 켜짐" else "S펜 전용: 꺼짐") },
+                            )
+                        }
+                    }
 
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        OutlinedButton(
-                            enabled = activePageIndex > 0,
-                            onClick = {
-                                if (controller.selectPage(activePageIndex - 1)) {
-                                    canvasRevision++
-                                    hostRef?.refreshCommittedCanvas()
-                                }
-                            },
+                    if (!showLibrary) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("◀")
-                        }
-                        Text(
-                            text = "${activePageIndex + 1}/$pageCount",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        OutlinedButton(
-                            enabled = activePageIndex + 1 < pageCount,
-                            onClick = {
-                                if (controller.selectPage(activePageIndex + 1)) {
-                                    canvasRevision++
-                                    hostRef?.refreshCommittedCanvas()
-                                }
-                            },
-                        ) {
-                            Text("▶")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                controller.addPage()
-                                canvasRevision++
-                                hostRef?.refreshCommittedCanvas()
-                                persistOfflineNow()
-                            },
-                        ) {
-                            Text("페이지 +")
-                        }
-                        if (selectedCount > 0) {
+                            OutlinedButton(
+                                enabled = activePageIndex > 0,
+                                onClick = {
+                                    if (controller.selectPage(activePageIndex - 1)) {
+                                        canvasRevision++
+                                        hostRef?.refreshCommittedCanvas()
+                                    }
+                                },
+                            ) {
+                                SingleLineLabel("◀")
+                            }
+                            Text(
+                                text = "${activePageIndex + 1}/$pageCount",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            OutlinedButton(
+                                enabled = activePageIndex + 1 < pageCount,
+                                onClick = {
+                                    if (controller.selectPage(activePageIndex + 1)) {
+                                        canvasRevision++
+                                        hostRef?.refreshCommittedCanvas()
+                                    }
+                                },
+                            ) {
+                                SingleLineLabel("▶")
+                            }
                             OutlinedButton(
                                 onClick = {
-                                    if (controller.deleteSelectedStrokes() > 0) {
+                                    controller.addPage()
+                                    canvasRevision++
+                                    hostRef?.refreshCommittedCanvas()
+                                    persistOfflineNow()
+                                },
+                            ) {
+                                SingleLineLabel("페이지 +")
+                            }
+                            if (selectedCount > 0) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (controller.deleteSelectedStrokes() > 0) {
+                                            canvasRevision++
+                                            hostRef?.refreshCommittedCanvas()
+                                            persistOfflineNow()
+                                        }
+                                    },
+                                ) {
+                                    SingleLineLabel("선택 삭제")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val suggested = "${noteTitle.ifBlank { "knowledgeos-note" }}.pdf"
+                                    pdfExportLauncher.launch(suggested)
+                                },
+                            ) {
+                                SingleLineLabel("PDF 내보내기")
+                            }
+                            OutlinedButton(
+                                enabled = canUndo,
+                                onClick = {
+                                    if (controller.undo()) {
                                         canvasRevision++
                                         hostRef?.refreshCommittedCanvas()
                                         persistOfflineNow()
                                     }
                                 },
                             ) {
-                                Text("선택 삭제")
+                                SingleLineLabel("실행 취소")
                             }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val suggested = "${noteTitle.ifBlank { "knowledgeos-note" }}.pdf"
-                                pdfExportLauncher.launch(suggested)
-                            },
-                        ) {
-                            Text("PDF 내보내기")
-                        }
-
-                        OutlinedButton(
-                            enabled = canUndo,
-                            onClick = {
-                                if (controller.undo()) {
+                            OutlinedButton(
+                                enabled = canRedo,
+                                onClick = {
+                                    if (controller.redo()) {
+                                        canvasRevision++
+                                        hostRef?.refreshCommittedCanvas()
+                                        persistOfflineNow()
+                                    }
+                                },
+                            ) {
+                                SingleLineLabel("재실행")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    controller.resetNewNote()
+                                    noteTitle = "Galaxy 필기 노트"
                                     canvasRevision++
                                     hostRef?.refreshCommittedCanvas()
-                                    persistOfflineNow()
-                                }
-                            },
-                        ) {
-                            Text("실행 취소")
-                        }
-                        OutlinedButton(
-                            enabled = canRedo,
-                            onClick = {
-                                if (controller.redo()) {
-                                    canvasRevision++
-                                    hostRef?.refreshCommittedCanvas()
-                                    persistOfflineNow()
-                                }
-                            },
-                        ) {
-                            Text("재실행")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                controller.resetNewNote()
-                                noteTitle = "Galaxy 필기 노트"
-                                canvasRevision++
-                                hostRef?.refreshCommittedCanvas()
-                                persistOfflineNow("Galaxy 필기 노트")
-                                syncBanner = "새 노트를 시작하고 로컬에 저장했습니다."
-                            },
-                        ) {
-                            Text("새 노트")
-                        }
-                        Button(
-                            enabled = !isSyncing,
-                            onClick = {
-                                syncError = null
-                                syncModeTwoWay = showLibrary
-                                showSyncDialog = true
-                            },
-                        ) {
-                            Text(if (showLibrary) "양방향 동기화" else "서버 동기화")
+                                    persistOfflineNow("Galaxy 필기 노트")
+                                    syncBanner = "새 노트를 시작하고 로컬에 저장했습니다."
+                                },
+                            ) {
+                                SingleLineLabel("새 노트")
+                            }
+                            Button(
+                                enabled = !isSyncing,
+                                onClick = {
+                                    syncError = null
+                                    syncModeTwoWay = false
+                                    showSyncDialog = true
+                                },
+                            ) {
+                                SingleLineLabel("서버 동기화")
+                            }
                         }
                     }
 
@@ -547,7 +565,10 @@ fun NoteScreen(
             onDismissRequest = { if (!isSyncing) showSyncDialog = false },
             title = { Text("KnowledgeOS 서버 동기화") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         text = "현재 로컬 Ink v1 원본을 /api/objects/ink로 멱등 게시합니다.",
                         style = MaterialTheme.typography.bodySmall,
@@ -659,7 +680,7 @@ fun NoteScreen(
                         }
                     },
                 ) {
-                    Text(if (isSyncing) "전송 중…" else "게시")
+                    SingleLineLabel(if (isSyncing) "전송 중…" else "게시")
                 }
             },
             dismissButton = {
@@ -667,7 +688,7 @@ fun NoteScreen(
                     enabled = !isSyncing,
                     onClick = { showSyncDialog = false },
                 ) {
-                    Text("닫기")
+                    SingleLineLabel("닫기")
                 }
             },
         )
@@ -690,6 +711,9 @@ private fun StatusBadge(
             color = fg,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
