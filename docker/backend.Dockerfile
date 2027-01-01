@@ -7,6 +7,7 @@ FROM rust:${RUST_VERSION}-bookworm AS builder
 WORKDIR /build
 
 COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/crates ./crates
 COPY backend/src ./src
 
 RUN cargo build --release --locked

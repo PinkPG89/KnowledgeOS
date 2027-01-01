@@ -65,7 +65,10 @@ pub mod vault_identity_store;
 /// 보호 payload codec과 secure key provider가 공유하는 infrastructure 경계입니다.
 pub mod protected_payload;
 
-/// Windows Credential Manager와 Linux Secret Service에서 Vault key를 읽는 provider입니다.
+/// 플랫폼별 네이티브 비밀 저장소(Linux `0700`/`0600`·AEAD 키스토어, Windows Credential Manager)입니다.
+mod native_secret_store;
+
+/// Windows Credential Manager와 Linux 전용 private keystore에서 Vault key를 읽는 provider입니다.
 pub mod os_keyring;
 
 /// `KnowledgeOS` 프로세스 간 file lock으로 keyring write를 직렬화하는 create-only adapter입니다.

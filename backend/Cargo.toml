@@ -1,3 +1,6 @@
+[workspace]
+members = ["crates/win-cred"]
+
 [package]
 name = "knowledgeos-backend"
 version = "0.1.0"
@@ -33,8 +36,8 @@ argon2 = { version = "0.5.3", features = ["zeroize"] }
 native-tls = { version = "0.2.18", features = ["vendored"] }
 postgres-native-tls = "0.5"
 
-[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-keyring = { version = "=3.6.3", default-features = false, features = ["crypto-rust", "sync-secret-service", "vendored", "windows-native"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+knowledgeos-win-cred = { path = "crates/win-cred" }
 
 [dev-dependencies]
 http-body-util = "0.1"
