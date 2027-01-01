@@ -818,7 +818,15 @@ pub(crate) async fn exchange_raw(
     origin: &Url,
     request: Request<Full<Bytes>>,
 ) -> Result<(StatusCode, hyper::HeaderMap, Bytes), Error> {
-    tokio::time::timeout(TIMEOUT, async {
+    exchange_raw_with_timeout(origin, request, TIMEOUT).await
+}
+
+pub(crate) async fn exchange_raw_with_timeout(
+    origin: &Url,
+    request: Request<Full<Bytes>>,
+    timeout: Duration,
+) -> Result<(StatusCode, hyper::HeaderMap, Bytes), Error> {
+    tokio::time::timeout(timeout, async {
         let host = origin.host().ok_or(Error::Address)?;
         let host = match host {
             url::Host::Domain(host) => host.to_owned(),
@@ -1028,5 +1036,36 @@ mod tests {
                 "expected invalid for {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn exchange_raw_with_timeout_enforces_caller_deadline_on_stalled_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accept TCP connection without writing an HTTP response, simulating a stalled peer.
+        let holder = std::thread::spawn(move || {
+            let _accepted = listener.accept();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+
+        let origin = Url::parse(&format!("http://{addr}")).unwrap();
+        let url = endpoint(&origin, &["health"]);
+        let req = request(Method::GET, &url)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = runtime
+            .block_on(exchange_raw_with_timeout(
+                &origin,
+                req,
+                Duration::from_millis(120),
+            ))
+            .expect_err("stalled server must hit per-request timeout");
+        assert_eq!(err, Error::Timeout);
+        let _ = holder.join();
     }
 }

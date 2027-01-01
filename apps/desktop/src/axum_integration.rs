@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -105,11 +106,11 @@ impl BackendServer {
             .env("KNOWLEDGEOS_WEB_ACCOUNTS_FILE", &accounts_file)
             .env("KNOWLEDGEOS_TRUSTED_ORIGIN", &origin)
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .expect("spawn knowledgeos-backend");
 
-        let server = Self {
+        let mut server = Self {
             child,
             root,
             vault,
@@ -121,15 +122,39 @@ impl BackendServer {
         server
     }
 
-    fn wait_ready(&self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    fn wait_ready(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let probe = format!(
+            "GET /api/health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            self.address
+        );
         while Instant::now() < deadline {
-            if std::net::TcpStream::connect(&self.address).is_ok() {
-                return;
+            if let Some(status) = self.child.try_wait().expect("poll backend child") {
+                panic!(
+                    "backend exited before becoming ready on {} (status: {status})",
+                    self.address
+                );
+            }
+            if let Ok(mut stream) = std::net::TcpStream::connect(&self.address) {
+                let io_timeout = Some(Duration::from_secs(2));
+                let _ = stream.set_write_timeout(io_timeout);
+                let _ = stream.set_read_timeout(io_timeout);
+                if stream.write_all(probe.as_bytes()).is_ok() {
+                    let mut buf = [0u8; 64];
+                    if let Ok(n) = stream.read(&mut buf)
+                        && (buf[..n].starts_with(b"HTTP/1.1 200")
+                            || buf[..n].starts_with(b"HTTP/1.0 200"))
+                    {
+                        return;
+                    }
+                }
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("backend did not start listening on {}", self.address);
+        panic!(
+            "backend did not return HTTP 200 on /api/health at {}",
+            self.address
+        );
     }
 
     fn vault_file(&self, rel: &str) -> PathBuf {

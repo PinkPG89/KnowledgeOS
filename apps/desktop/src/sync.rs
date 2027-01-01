@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use http_body_util::Full;
 use hyper::{Method, StatusCode, body::Bytes, header};
@@ -7,7 +7,12 @@ use serde_json::{Value, json};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::api::{Api, Error, endpoint, exchange_raw, request};
+use crate::api::{Api, Error, endpoint, exchange_raw_with_timeout, request};
+
+/// 벌크 동기화 요청(`snapshot`, `apply-snapshot`, `changes`, `apply-changes`, `scan-outbox`)은
+/// 최대 100건/16 MiB 원자 파일 쓰기·SQLite 커밋·Tantivy 색인 정합을 단일 HTTP 호출에서 수행하므로
+/// 단건 UI 요청(5초)과 분리된 타임아웃을 적용합니다.
+const SYNC_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub(crate) struct SyncConnection {
@@ -154,7 +159,8 @@ pub(crate) async fn connect_device(
         .header("x-knowledgeos-account", remote_api.account_id())
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| Error::Response)?;
-    let (status, _, resp_bytes) = exchange_raw(remote_api.server_origin(), req).await?;
+    let (status, _, resp_bytes) =
+        exchange_raw_with_timeout(remote_api.server_origin(), req, SYNC_REQUEST_TIMEOUT).await?;
     let _ = remote_api.logout().await;
     if !status.is_success() {
         return Err(classify_status(status));
@@ -640,7 +646,8 @@ async fn get_local_status(local_api: &Api) -> Result<LocalStatusResponse, Error>
         .header("x-knowledgeos-account", local_api.account_id())
         .body(Full::new(Bytes::new()))
         .map_err(|_| Error::Response)?;
-    let (status, _, bytes) = exchange_raw(local_api.server_origin(), req).await?;
+    let (status, _, bytes) =
+        exchange_raw_with_timeout(local_api.server_origin(), req, SYNC_REQUEST_TIMEOUT).await?;
     if !status.is_success() {
         return Err(classify_status(status));
     }
@@ -666,7 +673,8 @@ async fn post_local_json(local_api: &Api, url: &url::Url, payload: &Value) -> Re
         .header("x-knowledgeos-account", local_api.account_id())
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| Error::Response)?;
-    let (status, _, bytes) = exchange_raw(local_api.server_origin(), req).await?;
+    let (status, _, bytes) =
+        exchange_raw_with_timeout(local_api.server_origin(), req, SYNC_REQUEST_TIMEOUT).await?;
     if !status.is_success() {
         return Err(classify_status(status));
     }
@@ -692,7 +700,7 @@ async fn send_bearer(
     let req = builder
         .body(Full::new(payload))
         .map_err(|_| Error::Response)?;
-    exchange_raw(&conn.remote_address, req).await
+    exchange_raw_with_timeout(&conn.remote_address, req, SYNC_REQUEST_TIMEOUT).await
 }
 
 fn classify_status(status: StatusCode) -> Error {
