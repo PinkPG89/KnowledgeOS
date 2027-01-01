@@ -57,8 +57,10 @@
     "node": "^20.19.0 || >=22.12.0"
   },
   "overrides": {
-    "glob": "^14.0.9",
-    "minimatch": "^11.0.18",
+    "@isaacs/nonrecursive-glob-match": "^1.1.13",
+    "glob": "^15.0.14",
+    "minimatch": "^11.0.25",
+    "parse5": "^8.1.1",
     "sharp": "^0.35.6"
   }
 }
