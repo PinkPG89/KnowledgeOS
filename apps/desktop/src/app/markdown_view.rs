@@ -12,12 +12,7 @@ use super::{
     syntax_highlight::{
         callout_accent_color, highlight_code_block_job, is_tag_boundary_before, scan_hashtag_len,
     },
-    theme::{
-        ACCENT, BANNER_BG, BORDER, CANVAS, CODE_BG, EDITOR_BG, ERROR, LIST, MUTED, SELECTION,
-        SYN_BOLD, SYN_CALLOUT_IMPORTANT, SYN_CALLOUT_NOTE, SYN_CODE, SYN_HIGHLIGHT_BG,
-        SYN_HIGHLIGHT_TEXT, SYN_ITALIC, SYN_LINK, SYN_QUOTE, SYN_TAG, SYN_TAG_BG, SYN_TYPE, TEXT,
-        TOOLBAR_BG, WARNING, banner_frame,
-    },
+    theme::{SurfacePalette, banner_frame, surfaces},
 };
 
 #[derive(Default)]
@@ -52,6 +47,7 @@ pub(super) fn render_markdown_body(
     ctx: MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
+    let pal = surfaces(ui.ctx());
     let lines: Vec<&str> = body.lines().collect();
     let mut idx = 0usize;
     let mut code_block_seq = 0usize;
@@ -137,7 +133,7 @@ pub(super) fn render_markdown_body(
         }
 
         // 8. Standard paragraph line with inline Markdown formatting, links, and tags
-        render_inline_rich_flow(ui, line, 16.0, TEXT, false, &ctx, out);
+        render_inline_rich_flow(ui, line, 16.0, pal.text, false, &ctx, out);
         idx += 1;
     }
 }
@@ -149,6 +145,7 @@ fn render_heading_block(
     ctx: &MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
+    let pal = surfaces(ui.ctx());
     let size = match level {
         1 => 24.0,
         2 => 20.5,
@@ -167,11 +164,11 @@ fn render_heading_block(
         _ => 6.0,
     });
 
-    let color = if matched { ACCENT } else { TEXT };
+    let color = if matched { pal.accent } else { pal.text };
     let response = if matched {
-        banner_frame(SELECTION, ACCENT)
+        banner_frame(pal.selection, pal.accent)
             .show(ui, |ui| {
-                render_inline_rich_flow(ui, heading_text, size, ACCENT, true, ctx, out);
+                render_inline_rich_flow(ui, heading_text, size, pal.accent, true, ctx, out);
             })
             .response
     } else {
@@ -193,6 +190,7 @@ fn render_heading_block(
 }
 
 fn render_code_block_card(ui: &mut egui::Ui, code: &str, language: &str, seq: usize) {
+    let pal = surfaces(ui.ctx());
     let lang_badge = if language.is_empty() {
         "code"
     } else {
@@ -200,12 +198,12 @@ fn render_code_block_card(ui: &mut egui::Ui, code: &str, language: &str, seq: us
     };
     ui.add_space(4.0);
     egui::Frame::new()
-        .fill(CODE_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.code)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius::same(7))
         .show(ui, |ui| {
             egui::Frame::new()
-                .fill(TOOLBAR_BG)
+                .fill(pal.toolbar)
                 .corner_radius(CornerRadius {
                     nw: 7,
                     ne: 7,
@@ -220,12 +218,12 @@ fn render_code_block_card(ui: &mut egui::Ui, code: &str, language: &str, seq: us
                                 .monospace()
                                 .size(12.0)
                                 .strong()
-                                .color(SYN_TYPE),
+                                .color(pal.syn_type),
                         );
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
-                                    Button::new(RichText::new("복사").size(12.0).color(MUTED))
+                                    Button::new(RichText::new("복사").size(12.0).color(pal.muted))
                                         .min_size(egui::vec2(44.0, 22.0)),
                                 )
                                 .on_hover_text("코드 블록 복사")
@@ -243,7 +241,8 @@ fn render_code_block_card(ui: &mut egui::Ui, code: &str, language: &str, seq: us
                     ScrollArea::horizontal()
                         .id_salt(("md-code-scroll", seq))
                         .show(ui, |ui| {
-                            let job = highlight_code_block_job(code, language, 14.0, f32::INFINITY);
+                            let job =
+                                highlight_code_block_job(code, language, 14.0, f32::INFINITY, pal);
                             ui.add(Label::new(job).selectable(true));
                         });
                 });
@@ -256,6 +255,7 @@ fn render_quote_or_callout(
     ctx: &MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
+    let pal = surfaces(ui.ctx());
     let stripped: Vec<&str> = raw_lines
         .iter()
         .map(|l| strip_blockquote_prefix(l.trim_start()))
@@ -265,11 +265,11 @@ fn render_quote_or_callout(
         .first()
         .and_then(|first| parse_callout_header(first))
     {
-        let accent = callout_accent_color(kind);
+        let accent = callout_accent_color(kind, pal);
         let fill =
             Color32::from_rgba_unmultiplied(accent.r() / 7, accent.g() / 6, accent.b() / 6, 255)
                 .gamma_multiply(1.0);
-        let card_bg = blend_colors(BANNER_BG, fill, 0.25);
+        let card_bg = blend_colors(pal.banner, fill, 0.25);
         let badge = callout_korean_label(kind);
         let header_text = if title.is_empty() {
             badge.to_owned()
@@ -290,7 +290,7 @@ fn render_quote_or_callout(
                         if body_line.trim().is_empty() {
                             ui.add_space(4.0);
                         } else {
-                            render_inline_rich_flow(ui, body_line, 15.0, TEXT, false, ctx, out);
+                            render_inline_rich_flow(ui, body_line, 15.0, pal.text, false, ctx, out);
                         }
                     }
                 }
@@ -300,7 +300,7 @@ fn render_quote_or_callout(
 
     // Standard blockquote with left accent bar
     egui::Frame::new()
-        .fill(TOOLBAR_BG)
+        .fill(pal.toolbar)
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -312,7 +312,7 @@ fn render_quote_or_callout(
                         if line.trim().is_empty() {
                             ui.add_space(4.0);
                         } else {
-                            render_inline_rich_flow(ui, line, 15.5, SYN_QUOTE, false, ctx, out);
+                            render_inline_rich_flow(ui, line, 15.5, pal.syn_quote, false, ctx, out);
                         }
                     }
                 });
@@ -323,7 +323,7 @@ fn render_quote_or_callout(
                     egui::pos2(start_rect.left() + 2.0, end_rect.top()),
                     egui::pos2(start_rect.left() + 2.0, end_rect.bottom()),
                 ],
-                Stroke::new(3.0, ACCENT),
+                Stroke::new(3.0, pal.accent),
             );
         });
 }
@@ -407,6 +407,7 @@ fn render_list_item(
     ctx: &MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
+    let pal = surfaces(ui.ctx());
     ui.horizontal_top(|ui| {
         if item.indent_level > 0 {
             ui.add_space(item.indent_level as f32 * 18.0);
@@ -418,9 +419,9 @@ fn render_list_item(
                     1 => "◦",
                     _ => "▪",
                 };
-                ui.label(RichText::new(bullet).size(16.0).strong().color(ACCENT));
+                ui.label(RichText::new(bullet).size(16.0).strong().color(pal.accent));
                 ui.vertical(|ui| {
-                    render_inline_rich_flow(ui, item.content, 16.0, TEXT, false, ctx, out);
+                    render_inline_rich_flow(ui, item.content, 16.0, pal.text, false, ctx, out);
                 });
             }
             ListMarker::Ordered(num) => {
@@ -429,10 +430,10 @@ fn render_list_item(
                         .size(15.0)
                         .monospace()
                         .strong()
-                        .color(ACCENT),
+                        .color(pal.accent),
                 );
                 ui.vertical(|ui| {
-                    render_inline_rich_flow(ui, item.content, 16.0, TEXT, false, ctx, out);
+                    render_inline_rich_flow(ui, item.content, 16.0, pal.text, false, ctx, out);
                 });
             }
             ListMarker::Task(mut checked) => {
@@ -454,7 +455,7 @@ fn render_list_item(
                 {
                     out.toggled_task_line = Some(abs_line);
                 }
-                let text_color = if before { MUTED } else { TEXT };
+                let text_color = if before { pal.muted } else { pal.text };
                 ui.vertical(|ui| {
                     if before {
                         let wrapped = format!("~~{}~~", item.content);
@@ -485,6 +486,7 @@ fn render_table_card(
     ctx: &MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
+    let pal = surfaces(ui.ctx());
     let cols = header
         .len()
         .max(alignments.len())
@@ -495,8 +497,8 @@ fn render_table_card(
 
     ui.add_space(4.0);
     egui::Frame::new()
-        .fill(LIST)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.list)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::same(1))
         .show(ui, |ui| {
@@ -513,7 +515,7 @@ fn render_table_card(
                                 let align =
                                     alignments.get(col).copied().unwrap_or(ColumnAlign::Left);
                                 egui::Frame::new()
-                                    .fill(TOOLBAR_BG)
+                                    .fill(pal.toolbar)
                                     .inner_margin(Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         render_aligned_cell(ui, cell, align, true, ctx, out);
@@ -522,7 +524,11 @@ fn render_table_card(
                             ui.end_row();
 
                             for (row_idx, row) in rows.iter().enumerate() {
-                                let row_bg = if row_idx % 2 == 0 { CANVAS } else { EDITOR_BG };
+                                let row_bg = if row_idx % 2 == 0 {
+                                    pal.canvas
+                                } else {
+                                    pal.editor
+                                };
                                 for col in 0..cols {
                                     let cell = row.get(col).map_or("", String::as_str);
                                     let align =
@@ -549,7 +555,8 @@ fn render_aligned_cell(
     ctx: &MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
-    let color = if is_header { ACCENT } else { TEXT };
+    let pal = surfaces(ui.ctx());
+    let color = if is_header { pal.accent } else { pal.text };
     let h_align = match align {
         ColumnAlign::Left => egui::Align::Min,
         ColumnAlign::Center => egui::Align::Center,
@@ -594,12 +601,13 @@ fn render_inline_rich_flow_with_wrap(
     ctx: &MarkdownRenderContext<'_>,
     out: &mut MarkdownInteractions,
 ) {
+    let pal = surfaces(ui.ctx());
     let atoms = split_interactive_atoms(text, ctx.source_path, ctx.links);
 
     if atoms.len() == 1
         && let InlineAtom::RichRun(only) = &atoms[0]
     {
-        let job = build_inline_styled_job(only, font_size, base_color, force_bold, wrap_width);
+        let job = build_inline_styled_job(only, font_size, base_color, force_bold, wrap_width, pal);
         ui.add(Label::new(job).wrap().selectable(true));
         return;
     }
@@ -613,7 +621,7 @@ fn render_inline_rich_flow_with_wrap(
                 InlineAtom::RichRun(segment) => {
                     if !segment.is_empty() {
                         let job = build_inline_styled_job(
-                            segment, font_size, base_color, force_bold, wrap_width,
+                            segment, font_size, base_color, force_bold, wrap_width, pal,
                         );
                         ui.add(Label::new(job).wrap().selectable(true));
                     }
@@ -628,7 +636,7 @@ fn render_inline_rich_flow_with_wrap(
                         Hyperlink::from_label_and_url(
                             RichText::new(format!("↗ {label}"))
                                 .size((font_size - 1.0).max(13.0))
-                                .color(SYN_LINK)
+                                .color(pal.syn_link)
                                 .underline(),
                             url,
                         )
@@ -644,9 +652,9 @@ fn render_inline_rich_flow_with_wrap(
                             Button::new(
                                 RichText::new(tag_raw)
                                     .size((font_size - 2.5).max(12.0))
-                                    .color(SYN_TAG),
+                                    .color(pal.syn_tag),
                             )
-                            .fill(SYN_TAG_BG)
+                            .fill(pal.syn_tag_bg)
                             .corner_radius(CornerRadius::same(10))
                             .min_size(egui::vec2(0.0, 21.0)),
                         )
@@ -974,20 +982,21 @@ fn has_attachment_ext(target: &str) -> bool {
 /// Converts inline Markdown (`**bold**`, `*italic*`, `***both***`, `~~strike~~`,
 /// `` `code` ``, `==highlight==`, `\*` escapes, and status keywords) into a styled
 /// `LayoutJob` with syntax markers stripped cleanly!
-pub(crate) fn build_inline_styled_job(
+pub(super) fn build_inline_styled_job(
     text: &str,
     font_size: f32,
     base_color: Color32,
     force_bold: bool,
     wrap_width: f32,
+    pal: &SurfacePalette,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
 
     let base = SpanStyle {
         size: font_size,
-        color: if force_bold && base_color == TEXT {
-            SYN_BOLD
+        color: if force_bold && base_color == pal.text {
+            pal.syn_bold
         } else {
             base_color
         },
@@ -998,7 +1007,7 @@ pub(crate) fn build_inline_styled_job(
         mono: false,
     };
 
-    append_rendered_inline_spans(&mut job, text, base);
+    append_rendered_inline_spans(&mut job, text, base, pal);
     job
 }
 
@@ -1035,7 +1044,12 @@ impl SpanStyle {
     }
 }
 
-fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle) {
+fn append_rendered_inline_spans(
+    job: &mut LayoutJob,
+    text: &str,
+    base: SpanStyle,
+    pal: &SurfacePalette,
+) {
     let mut idx = 0usize;
     let mut plain_start = 0usize;
 
@@ -1047,7 +1061,7 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
             && let Some(ch) = rest[1..].chars().next()
             && ch.is_ascii_punctuation()
         {
-            append_prose_with_keywords(job, &text[plain_start..idx], base);
+            append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
             let esc_end = idx + 1 + ch.len_utf8();
             job.append(&text[idx + 1..esc_end], 0.0, base.to_format());
             idx = esc_end;
@@ -1060,14 +1074,14 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
             let ticks = rest.bytes().take_while(|&b| b == b'`').count();
             let needle = &rest[..ticks];
             if let Some(close_rel) = rest[ticks..].find(needle) {
-                append_prose_with_keywords(job, &text[plain_start..idx], base);
+                append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
                 let inner = &rest[ticks..ticks + close_rel];
                 let code_text = format!(" {inner} ");
                 let mut code_style = base;
                 code_style.mono = true;
                 code_style.size = (base.size - 1.5).max(12.5);
-                code_style.color = SYN_CODE;
-                code_style.bg = CODE_BG;
+                code_style.color = pal.syn_code;
+                code_style.bg = pal.code;
                 job.append(&code_text, 0.0, code_style.to_format());
                 idx += ticks + close_rel + ticks;
                 plain_start = idx;
@@ -1077,11 +1091,11 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
 
         // 3. Highlight ==...==
         if let Some(close_rel) = match_delimited(rest, "==") {
-            append_prose_with_keywords(job, &text[plain_start..idx], base);
+            append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut hl = base;
-            hl.color = SYN_HIGHLIGHT_TEXT;
-            hl.bg = SYN_HIGHLIGHT_BG;
-            append_rendered_inline_spans(job, &rest[2..2 + close_rel], hl);
+            hl.color = pal.syn_highlight_text;
+            hl.bg = pal.syn_highlight_bg;
+            append_rendered_inline_spans(job, &rest[2..2 + close_rel], hl, pal);
             idx += 4 + close_rel;
             plain_start = idx;
             continue;
@@ -1089,11 +1103,11 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
 
         // 4. Strikethrough ~~...~~
         if let Some(close_rel) = match_delimited(rest, "~~") {
-            append_prose_with_keywords(job, &text[plain_start..idx], base);
+            append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut st = base;
-            st.color = MUTED;
+            st.color = pal.muted;
             st.strike = true;
-            append_rendered_inline_spans(job, &rest[2..2 + close_rel], st);
+            append_rendered_inline_spans(job, &rest[2..2 + close_rel], st, pal);
             idx += 4 + close_rel;
             plain_start = idx;
             continue;
@@ -1101,12 +1115,12 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
 
         // 5. Bold + Italic ***...***
         if let Some(close_rel) = match_delimited(rest, "***") {
-            append_prose_with_keywords(job, &text[plain_start..idx], base);
+            append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut bi = base;
             bi.bold = true;
             bi.italic = true;
-            bi.color = SYN_BOLD;
-            append_rendered_inline_spans(job, &rest[3..3 + close_rel], bi);
+            bi.color = pal.syn_bold;
+            append_rendered_inline_spans(job, &rest[3..3 + close_rel], bi, pal);
             idx += 6 + close_rel;
             plain_start = idx;
             continue;
@@ -1115,13 +1129,13 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
         // 6. Bold **...** or __...__
         if let Some(close_rel) = match_delimited(rest, "**").or_else(|| match_delimited(rest, "__"))
         {
-            append_prose_with_keywords(job, &text[plain_start..idx], base);
+            append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut b = base;
             b.bold = true;
-            if b.color == TEXT {
-                b.color = SYN_BOLD;
+            if b.color == pal.text {
+                b.color = pal.syn_bold;
             }
-            append_rendered_inline_spans(job, &rest[2..2 + close_rel], b);
+            append_rendered_inline_spans(job, &rest[2..2 + close_rel], b, pal);
             idx += 4 + close_rel;
             plain_start = idx;
             continue;
@@ -1129,13 +1143,13 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
 
         // 7. Italic *...* or _..._
         if let Some((delim_len, close_rel)) = match_single_emphasis(text, idx) {
-            append_prose_with_keywords(job, &text[plain_start..idx], base);
+            append_prose_with_keywords(job, &text[plain_start..idx], base, pal);
             let mut it = base;
             it.italic = true;
-            if it.color == TEXT {
-                it.color = SYN_ITALIC;
+            if it.color == pal.text {
+                it.color = pal.syn_italic;
             }
-            append_rendered_inline_spans(job, &rest[delim_len..delim_len + close_rel], it);
+            append_rendered_inline_spans(job, &rest[delim_len..delim_len + close_rel], it, pal);
             idx += delim_len + close_rel + delim_len;
             plain_start = idx;
             continue;
@@ -1145,10 +1159,15 @@ fn append_rendered_inline_spans(job: &mut LayoutJob, text: &str, base: SpanStyle
         idx += ch.len_utf8();
     }
 
-    append_prose_with_keywords(job, &text[plain_start..], base);
+    append_prose_with_keywords(job, &text[plain_start..], base, pal);
 }
 
-fn append_prose_with_keywords(job: &mut LayoutJob, slice: &str, base: SpanStyle) {
+fn append_prose_with_keywords(
+    job: &mut LayoutJob,
+    slice: &str,
+    base: SpanStyle,
+    pal: &SurfacePalette,
+) {
     if slice.is_empty() {
         return;
     }
@@ -1169,7 +1188,7 @@ fn append_prose_with_keywords(job: &mut LayoutJob, slice: &str, base: SpanStyle)
                     .chars()
                     .next()
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-            if next_ok && let Some((fg, bg)) = status_keyword_badge(&rest[..len]) {
+            if next_ok && let Some((fg, bg)) = status_keyword_badge(&rest[..len], pal) {
                 if idx > start {
                     job.append(&slice[start..idx], 0.0, base.to_format());
                 }
@@ -1190,13 +1209,13 @@ fn append_prose_with_keywords(job: &mut LayoutJob, slice: &str, base: SpanStyle)
     }
 }
 
-fn status_keyword_badge(word: &str) -> Option<(Color32, Color32)> {
+fn status_keyword_badge(word: &str, pal: &SurfacePalette) -> Option<(Color32, Color32)> {
     match word {
-        "TODO" | "WARNING" | "WIP" => Some((WARNING, SYN_HIGHLIGHT_BG)),
-        "FIXME" | "BUG" | "ERROR" => Some((ERROR, Color32::from_rgb(64, 34, 34))),
-        "NOTE" | "INFO" => Some((SYN_CALLOUT_NOTE, Color32::from_rgb(28, 49, 62))),
-        "IMPORTANT" => Some((SYN_CALLOUT_IMPORTANT, SYN_TAG_BG)),
-        "DONE" => Some((ACCENT, SELECTION)),
+        "TODO" | "WARNING" | "WIP" => Some((pal.warning, pal.syn_highlight_bg)),
+        "FIXME" | "BUG" | "ERROR" => Some((pal.error, pal.conflict_bg)),
+        "NOTE" | "INFO" => Some((pal.syn_callout_note, Color32::from_rgb(28, 49, 62))),
+        "IMPORTANT" => Some((pal.syn_callout_important, pal.syn_tag_bg)),
+        "DONE" => Some((pal.accent, pal.selection)),
         _ => None,
     }
 }
@@ -1264,19 +1283,21 @@ fn match_single_emphasis(full: &str, idx: usize) -> Option<(usize, usize)> {
 }
 
 fn strip_inline_markdown_markers(text: &str) -> String {
-    let job = build_inline_styled_job(text, 16.0, TEXT, false, f32::INFINITY);
+    let pal = super::theme::palette(crate::ThemeMode::Dark);
+    let job = build_inline_styled_job(text, 16.0, pal.text, false, f32::INFINITY, pal);
     job.text.trim().to_owned()
 }
 
 pub(super) fn render_link_chip(ui: &mut egui::Ui, link: &ResolvedLink, busy: bool) -> bool {
+    let pal = surfaces(ui.ctx());
     let prefix = match link.target_kind {
         LinkTargetKind::Note => "↗ ",
         LinkTargetKind::Attachment => "첨부: ",
     };
     let (color, suffix) = match link.status {
-        LinkStatus::Resolved => (ACCENT, String::new()),
-        LinkStatus::Ambiguous => (WARNING, format!(" · 동명 {}개", link.candidates.len())),
-        LinkStatus::Unresolved => (MUTED, " · 없음".into()),
+        LinkStatus::Resolved => (pal.accent, String::new()),
+        LinkStatus::Ambiguous => (pal.warning, format!(" · 동명 {}개", link.candidates.len())),
+        LinkStatus::Unresolved => (pal.muted, " · 없음".into()),
     };
     let text = format!("{prefix}{}{suffix}", link.label);
     let hover = match link.status {
@@ -1303,14 +1324,17 @@ pub(super) fn render_link_chip(ui: &mut egui::Ui, link: &ResolvedLink, busy: boo
 }
 
 pub(super) fn render_properties_card(ui: &mut egui::Ui, raw: &str) {
+    let pal = surfaces(ui.ctx());
     egui::Frame::new()
-        .fill(TOOLBAR_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.toolbar)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.collapsing(
-                RichText::new("문서 속성 (YAML)").size(13.0).color(MUTED),
+                RichText::new("문서 속성 (YAML)")
+                    .size(13.0)
+                    .color(pal.muted),
                 |ui| {
                     for line in raw.lines() {
                         if let Some((key, val)) = line.split_once(':')
@@ -1322,14 +1346,17 @@ pub(super) fn render_properties_card(ui: &mut egui::Ui, raw: &str) {
                                         .monospace()
                                         .size(12.5)
                                         .strong()
-                                        .color(SYN_TYPE),
+                                        .color(pal.syn_type),
                                 );
                                 ui.label(
-                                    RichText::new(val.trim()).monospace().size(12.5).color(TEXT),
+                                    RichText::new(val.trim())
+                                        .monospace()
+                                        .size(12.5)
+                                        .color(pal.text),
                                 );
                             });
                         } else {
-                            ui.label(RichText::new(line).monospace().size(12.5).color(MUTED));
+                            ui.label(RichText::new(line).monospace().size(12.5).color(pal.muted));
                         }
                     }
                 },
@@ -1752,5 +1779,37 @@ fn scan_inline_tags(line: &str, seen: &mut HashSet<String>, out: &mut Vec<String
         }
         let ch = rest.chars().next().expect("idx < line.len()");
         idx += ch.len_utf8();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{callout_korean_label, status_keyword_badge};
+    use crate::{ThemeMode, app::theme};
+
+    #[test]
+    fn warning_and_error_keywords_and_callouts_match_exact_palette_in_both_themes() {
+        assert_eq!(callout_korean_label("WARNING"), "주의");
+        assert_eq!(callout_korean_label("warning"), "주의");
+        assert_eq!(callout_korean_label("ERROR"), "경고");
+        assert_eq!(callout_korean_label("error"), "경고");
+        assert_eq!(callout_korean_label("pal.warning"), "콜아웃");
+        assert_eq!(callout_korean_label("pal.error"), "콜아웃");
+
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let pal = theme::palette(mode);
+            assert_eq!(
+                status_keyword_badge("WARNING", pal),
+                Some((pal.warning, pal.syn_highlight_bg)),
+                "{mode:?}"
+            );
+            assert_eq!(
+                status_keyword_badge("ERROR", pal),
+                Some((pal.error, pal.conflict_bg)),
+                "{mode:?}"
+            );
+            assert_eq!(status_keyword_badge("pal.warning", pal), None, "{mode:?}");
+            assert_eq!(status_keyword_badge("pal.error", pal), None, "{mode:?}");
+        }
     }
 }

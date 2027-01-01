@@ -91,8 +91,8 @@ been cleared for every commercial, promotional, or redistributive use.
 
 ## Story HTML parser
 
-The Node story scanner and builder include parse5 7.3.0 (MIT) and entities
-6.0.1 (BSD-2-Clause), bundled into `story/vendor/html-parser.mjs`. The parser is
+The Node story scanner and builder include parse5 8.1.1 (MIT) and entities
+9.0.0 (BSD-2-Clause), bundled into `story/vendor/html-parser.mjs`. The parser is
 not embedded in generated HTML. Pinned sources, rebuild instructions and the
 complete licenses are in `story/vendor/`.
 

@@ -3,7 +3,10 @@ use std::{fmt, sync::Arc};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use super::protected_payload::ProtectedKeyProvider;
+use super::{
+    native_secret_store::{self, NativeSecretError},
+    protected_payload::ProtectedKeyProvider,
+};
 
 const SERVICE_NAME: &str = "io.knowledgeos.secure-vault";
 const KEY_BYTES: usize = 32;
@@ -12,10 +15,10 @@ const MAX_KEY_ID_CHARS: usize = 128;
 
 /// OS credential store 안에서 한 Vault의 key들을 격리하는 read-only provider입니다.
 ///
-/// Linux에서는 Secret Service, Windows에서는 Credential Manager를 사용합니다. Android PWA는
-/// 이 Rust provider를 사용할 수 없으며 browser Web Crypto 경계를 사용해야 합니다. keyring
-/// 호출은 blocking I/O이므로 request handler의 async executor가 아니라 blocking worker에서
-/// 수행해야 합니다.
+/// Linux에서는 전용 `0700`/`0600`(선택적 AEAD) keystore, Windows에서는 Credential Manager를
+/// 직접 사용합니다. Android PWA는 이 Rust provider를 사용할 수 없으며 browser Web Crypto
+/// 경계를 사용해야 합니다. 호출은 blocking I/O이므로 request handler의 async executor가 아니라
+/// blocking worker에서 수행해야 합니다.
 #[derive(Clone)]
 pub struct OsKeyringProvider {
     vault_namespace: String,
@@ -112,20 +115,7 @@ impl SecretReader for NativeSecretReader {
         service: &str,
         account: &str,
     ) -> Result<Zeroizing<Vec<u8>>, OsKeyringProviderError> {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            let entry =
-                keyring::Entry::new(service, account).map_err(|error| map_keyring_error(&error))?;
-            let secret = entry
-                .get_secret()
-                .map_err(|error| map_keyring_error(&error))?;
-            Ok(Zeroizing::new(secret))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            let _ = (service, account);
-            Err(OsKeyringProviderError::UnsupportedPlatform)
-        }
+        native_secret_store::read_secret(None, service, account).map_err(map_native_error)
     }
 }
 
@@ -141,17 +131,20 @@ fn validate_component(value: &str, maximum: usize) -> Result<(), ()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn map_keyring_error(error: &keyring::Error) -> OsKeyringProviderError {
+const fn map_native_error(error: NativeSecretError) -> OsKeyringProviderError {
     match error {
-        keyring::Error::NoEntry => OsKeyringProviderError::MissingKey,
-        keyring::Error::NoStorageAccess(_) => OsKeyringProviderError::LockedOrDenied,
-        keyring::Error::Ambiguous(_) => OsKeyringProviderError::AmbiguousEntry,
-        keyring::Error::BadEncoding(_) => OsKeyringProviderError::InvalidStoredSecret,
-        keyring::Error::TooLong(_, _) | keyring::Error::Invalid(_, _) => {
-            OsKeyringProviderError::InvalidLocator
-        }
-        _ => OsKeyringProviderError::PlatformFailure,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::Missing => OsKeyringProviderError::MissingKey,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::LockedOrDenied => OsKeyringProviderError::LockedOrDenied,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::InvalidLocator => OsKeyringProviderError::InvalidLocator,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::InvalidStoredSecret => OsKeyringProviderError::InvalidStoredSecret,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::PlatformFailure => OsKeyringProviderError::PlatformFailure,
+        #[cfg(not(target_os = "linux"))]
+        NativeSecretError::UnsupportedPlatform => OsKeyringProviderError::UnsupportedPlatform,
     }
 }
 
@@ -317,24 +310,37 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn maps_native_errors_without_exposing_platform_details() {
-        assert_eq!(
-            super::map_keyring_error(&keyring::Error::NoEntry),
-            OsKeyringProviderError::MissingKey
-        );
-        let denied = keyring::Error::NoStorageAccess(Box::new(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "platform detail",
-        )));
-        let mapped = super::map_keyring_error(&denied);
-        assert_eq!(mapped, OsKeyringProviderError::LockedOrDenied);
-        assert!(!mapped.to_string().contains("platform detail"));
+        use super::NativeSecretError;
 
-        let malformed = keyring::Error::BadEncoding(b"secret bytes".to_vec());
-        let mapped = super::map_keyring_error(&malformed);
-        assert_eq!(mapped, OsKeyringProviderError::InvalidStoredSecret);
-        assert!(!mapped.to_string().contains("secret bytes"));
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            assert_eq!(
+                super::map_native_error(NativeSecretError::Missing),
+                OsKeyringProviderError::MissingKey
+            );
+            assert_eq!(
+                super::map_native_error(NativeSecretError::LockedOrDenied),
+                OsKeyringProviderError::LockedOrDenied
+            );
+            assert_eq!(
+                super::map_native_error(NativeSecretError::InvalidStoredSecret),
+                OsKeyringProviderError::InvalidStoredSecret
+            );
+            assert_eq!(
+                super::map_native_error(NativeSecretError::InvalidLocator),
+                OsKeyringProviderError::InvalidLocator
+            );
+            assert_eq!(
+                super::map_native_error(NativeSecretError::PlatformFailure),
+                OsKeyringProviderError::PlatformFailure
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            super::map_native_error(NativeSecretError::UnsupportedPlatform),
+            OsKeyringProviderError::UnsupportedPlatform
+        );
     }
 }

@@ -145,13 +145,13 @@
 
 ### P1 · 사용자가 실제로 수행할 수 있는 기능
 
-- [ ] **Galaxy 올가미 연결.** `NoteScreen.kt:293`에 선택 UI가 있으나 `InkAuthoringHost.kt:107`은 지우개만 분리하고 `InkCanvasController.kt:91`은 Lasso를 펜으로 반환한다. 실제 입력에서 다각형 선택 함수를 호출하고 선택선이 필기로 남지 않는지, 이동·삭제·실행 취소가 되는지 확인한다.
-- [ ] **PDF 원본과 주석 함께 열기.** `PdfAnnotationAndExport.kt`는 원본을 보존하지만 페이지 수를 정규식으로 추정하고 벡터 내보내기는 Ink를 그린다. 원본 페이지 배경 렌더링과 주석 합성 경로를 연결한다. `NoteScreen.kt:146`의 전체 파일 읽기 전 크기 제한도 적용한다. 회전·서로 다른 크기의 다중 페이지 PDF를 가져와 재시작 후 좌표, 원본 hash 및 외부 뷰어 출력을 확인한다.
+- [x] **Galaxy 올가미 연결 · 구현 및 단위 테스트 완료 (2026-12-29).** `InkCanvasController.kt`(`LassoGestureSession`, `selectedBoundsUm`, `selectionContainsPoint`)와 `InkAuthoringHost.kt`에서 `ActiveEditorTool.Lasso` 입력을 `InProgressStrokesView`에서 분리해 다각형 점선 선택·선택 영역 박스 표시·드래그 이동(단일 Undo 커밋)·삭제/실행 취소를 연결하고 선택선이 필기 획으로 남지 않음을 `MultiPageAndLassoTest`로 검증했다. (Galaxy 실기기 S펜 터치 체감 검증은 `Galaxy 실기기` 항목에서 별도 확인.)
+- [x] **PDF 원본과 주석 함께 열기 · 구현 및 단위 테스트 완료 (2026-12-29).** `PdfAnnotationAndExport.kt`에 실제 `/Type /Page`·`/MediaBox`/`/CropBox`·`/Rotate` 파서(`inspectPdfPages`), 32 MiB 스트림 크기 상한(`readBoundedStream`, `NoteScreen.kt` 적용), 회전·혼합 크기 다중 페이지 좌표 사상 및 원본 스트림+주석 합성 내보내기(`SharePdfExporter.exportAnnotatedPdf`), `InkAuthoringHost.kt`의 Android `PdfRenderer` 원본 페이지 배경 렌더링을 연결하고 회전(90°/270°)·혼합 크기 다중 페이지 PDF 원본 SHA-256 불변성·재시작 복원·크기 제한 차단을 `PdfExportAndSamsungImportTest`로 검증했다. (실기기 외부 뷰어 출력 재열람은 `Galaxy 실기기`에서 별도 확인.)
 
 ### P2 · 중복·오래된 설명과 검증 공백
 
-- [ ] README의 단일 페이지·양방향 동기화·오프라인 미구현 설명을 현재 구현과 위 제약에 맞춘다. 6절의 과거 산출물 경로와 수치를 현행 기준으로 인용하지 않는다. 산출물 갱신·출처·테스트 코드 혼입은 KnowledgeOS-Artifacts의 `TODO.md`에서 관리한다.
-- [ ] `.github/workflows/desktop-ci.yml` 외에 frontend·Galaxy 변경 시 각각 검증을 실행한다. PostgreSQL 미설정 시 성공으로 집계되는 `hosted_accounts_contract.rs:636`은 별도 실연동 작업으로 분리해 미실행과 성공이 구분되게 한다.
+- [x] README의 단일 페이지·양방향 동기화·오프라인 미구현 설명을 현재 구현과 실기기·승인 제약에 맞게 갱신했다.
+- [x] `.github/workflows/web-and-galaxy-ci.yml`을 추가해 frontend·Galaxy 변경 시 각각 검증이 실행되게 구성했고, `hosted_accounts_contract.rs:635` PostgreSQL 실연동 테스트를 `#[ignore]`로 분리해 미설정 시 성공 집계되지 않게 바로잡았다.
 
 ### 이번 검증 범위
 

@@ -34,7 +34,10 @@ const MAX_ACTIVE_PG_CONNECTIONS_ENV: &str = "KNOWLEDGEOS_ACCOUNTS_PG_MAX_CONNECT
 const PG_POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn connect(url: &str) -> Result<Client, AppError> {
-    connect_accounts_postgres(url).map_err(|_| AppError::WebAccountStore)
+    connect_accounts_postgres(url).map_err(|err| {
+        tracing::error!(%err, "failed to connect to hosted accounts PostgreSQL");
+        AppError::WebAccountStore
+    })
 }
 
 fn account_role(role: &str) -> Result<Role, AppError> {

@@ -7,7 +7,7 @@ use super::{
     apply_wikilink_completion, build_inline_styled_job, collect_wikilink_candidates,
     detect_unclosed_wikilink, find_matches_char_ranges, highlight_markdown_editor_job,
     replace_all_matches, replace_single_match, session::ViewMode, summarize_live_markdown,
-    theme::apply_theme, toggle_task_line_in_draft,
+    theme::apply_theme_mode, toggle_task_line_in_draft,
 };
 use crate::{
     api::{
@@ -202,7 +202,7 @@ fn conflict_preserves_disk_draft_and_blocks_blind_overwrite_after_restart() {
 fn ui_shortcuts_and_layouts_work_at_wide_and_narrow_sizes() {
     let (dir, store) = temp_draft_store("ui-shortcuts");
     let ctx = egui::Context::default();
-    apply_theme(&ctx);
+    apply_theme_mode(&ctx, crate::ThemeMode::Dark);
     let original = "---\ntitle: 테스트\n---\n\n[[링크]]\n";
     let hash = sha256_prefixed(original.as_bytes());
 
@@ -335,7 +335,7 @@ fn ui_shortcuts_and_layouts_work_at_wide_and_narrow_sizes() {
 #[test]
 fn link_navigation_disambiguation_anchors_and_attachments_flow() {
     let ctx = egui::Context::default();
-    apply_theme(&ctx);
+    apply_theme_mode(&ctx, crate::ThemeMode::Dark);
     let content = "# 회의 메모\n\n## 핵심 안건\n\n- [[공통 노트#상세]]\n- [[#핵심 안건]]\n- ![[설계 도표.png]]\n";
     let metadata = DocumentMetadata {
         path: "team/notes/회의 메모.md".into(),
@@ -548,31 +548,40 @@ fn editor_syntax_highlighter_preserves_every_byte_and_assigns_keyword_colors() {
         "```\n",
     );
 
-    let job = highlight_markdown_editor_job(source, 640.0);
-    // Critical invariant: byte-exact match so cursor and Korean IME offsets never drift!
-    assert_eq!(job.text, source);
-    let distinct_colors: std::collections::HashSet<_> =
-        job.sections.iter().map(|s| s.format.color).collect();
-    assert!(
-        distinct_colors.len() >= 7,
-        "expected rich distinct keyword/syntax colors, got {}",
-        distinct_colors.len()
-    );
+    for mode in [crate::ThemeMode::Dark, crate::ThemeMode::Light] {
+        let pal = super::theme::palette(mode);
+        let job = highlight_markdown_editor_job(source, 640.0, pal);
+        // Critical invariant: byte-exact match so cursor and Korean IME offsets never drift!
+        assert_eq!(job.text, source);
+        let distinct_colors: std::collections::HashSet<_> =
+            job.sections.iter().map(|s| s.format.color).collect();
+        assert!(
+            distinct_colors.len() >= 7,
+            "expected rich distinct keyword/syntax colors for {mode:?}, got {}",
+            distinct_colors.len()
+        );
+        // Ensure foreground colors stay visually distinct from editor surface in both themes.
+        assert!(job.sections.iter().all(|s| s.format.color != pal.editor));
+    }
 }
 
 #[test]
 fn inline_markdown_renderer_strips_raw_syntax_markers_and_styles_spans() {
     let raw = "일반 **굵은 한글** *기울임* ~~취소~~ ==강조== `cargo test` foo_bar_baz";
-    let job = build_inline_styled_job(raw, 16.0, super::theme::TEXT, false, 600.0);
-    assert!(!job.text.contains("**"));
-    assert!(!job.text.contains("~~"));
-    assert!(!job.text.contains("=="));
-    assert!(!job.text.contains('`'));
-    assert!(job.text.contains("굵은 한글"));
-    assert!(job.text.contains("기울임"));
-    assert!(job.text.contains("cargo test"));
-    // Mid-word snake_case underscores must remain intact!
-    assert!(job.text.contains("foo_bar_baz"));
+    for mode in [crate::ThemeMode::Dark, crate::ThemeMode::Light] {
+        let pal = super::theme::palette(mode);
+        let job = build_inline_styled_job(raw, 16.0, pal.text, false, 600.0, pal);
+        assert!(!job.text.contains("**"));
+        assert!(!job.text.contains("~~"));
+        assert!(!job.text.contains("=="));
+        assert!(!job.text.contains('`'));
+        assert!(job.text.contains("굵은 한글"));
+        assert!(job.text.contains("기울임"));
+        assert!(job.text.contains("cargo test"));
+        // Mid-word snake_case underscores must remain intact!
+        assert!(job.text.contains("foo_bar_baz"));
+        assert!(job.sections.iter().all(|s| s.format.color != pal.canvas));
+    }
 }
 
 #[test]
@@ -616,7 +625,7 @@ fn markdown_toolbar_tools_and_task_toggle_handle_korean_multibyte_ranges() {
 #[test]
 fn split_mode_toolbar_and_inspector_render_at_wide_and_minimum_windows() {
     let ctx = egui::Context::default();
-    apply_theme(&ctx);
+    apply_theme_mode(&ctx, crate::ThemeMode::Dark);
     let content = concat!(
         "---\ntitle: 렌더링 점검\ntags: [ui, markdown]\n---\n\n",
         "# 렌더링 점검\n\n",
@@ -719,11 +728,235 @@ fn in_document_find_replace_and_wikilink_autocomplete_handle_korean_and_case() {
     assert_eq!(new_caret, draft.chars().count());
 }
 
+#[test]
+fn search_state_restores_after_folder_return_and_keeps_active_document() {
+    let mut workspace = Workspace::new(
+        "http://127.0.0.1:3000".into(),
+        "editor".into(),
+        true,
+        Directory {
+            path: "team/notes".into(),
+            entries: vec![Entry {
+                kind: Kind::File,
+                path: "team/notes/동기화.md".into(),
+                name: "동기화.md".into(),
+            }],
+        },
+        false,
+        None,
+    );
+    workspace.apply(
+        Reply::Search(vec![crate::api::Match {
+            path: "team/notes/동기화.md".into(),
+            title: "동기화".into(),
+            snippet: "오프라인 동기화 검증".into(),
+        }]),
+        Some(Pending::Search("동기화".into())),
+        None,
+    );
+    workspace.apply(
+        Reply::Document {
+            document: Document {
+                path: "team/notes/동기화.md".into(),
+                content: "# 동기화\n본문\n".into(),
+                hash: sha256_prefixed(
+                    b"# \xeb\x8f\x99\xea\xb8\xb0\xed\x99\x94\n\xeb\xb3\xb8\xeb\xac\xb8\n",
+                ),
+            },
+            metadata: None,
+            anchor: None,
+        },
+        Some(Pending::Load),
+        None,
+    );
+    assert!(workspace.search.is_some());
+    assert_eq!(
+        workspace
+            .document
+            .as_ref()
+            .map(|d| d.document.path.as_str()),
+        Some("team/notes/동기화.md")
+    );
+
+    workspace.exit_search_to_folder();
+    assert!(workspace.search.is_none());
+    assert!(workspace.last_search.is_some());
+    assert_eq!(
+        workspace
+            .document
+            .as_ref()
+            .map(|d| d.document.path.as_str()),
+        Some("team/notes/동기화.md")
+    );
+
+    workspace.restore_last_search();
+    assert_eq!(
+        workspace.search.as_ref().map(|s| s.query.as_str()),
+        Some("동기화")
+    );
+    assert_eq!(workspace.query, "동기화");
+    assert!(workspace.last_search.is_none());
+
+    workspace.clear_search();
+    assert!(workspace.query.is_empty());
+    assert!(workspace.search.is_none());
+    assert!(workspace.last_search.is_none());
+}
+
+#[test]
+fn desktop_workspace_renders_cleanly_at_default_and_compact_sizes() {
+    let ctx = egui::Context::default();
+    apply_theme_mode(&ctx, crate::ThemeMode::Dark);
+    let mut workspace = Workspace::new(
+        "http://127.0.0.1:3000".into(),
+        "editor".into(),
+        true,
+        Directory {
+            path: "team/notes".into(),
+            entries: vec![Entry {
+                kind: Kind::File,
+                path: "team/notes/시안.md".into(),
+                name: "시안.md".into(),
+            }],
+        },
+        true,
+        None,
+    );
+    workspace.apply(
+        Reply::Document {
+            document: Document {
+                path: "team/notes/시안.md".into(),
+                content: "# 시안\n\n> [!NOTE] 확인\n> 작은 창 테스트\n".into(),
+                hash: sha256_prefixed(b"test"),
+            },
+            metadata: None,
+            anchor: None,
+        },
+        Some(Pending::Load),
+        None,
+    );
+    for theme_mode in [crate::ThemeMode::Dark, crate::ThemeMode::Light] {
+        super::theme::apply_theme_mode(&ctx, theme_mode);
+        for (w, h, mode) in [
+            (1160.0, 740.0, ViewMode::Read),
+            (1160.0, 740.0, ViewMode::Split),
+            (700.0, 520.0, ViewMode::Edit),
+            (700.0, 520.0, ViewMode::Split),
+        ] {
+            workspace.document.as_mut().unwrap().mode = mode;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = workspace.show(ui, false, false, None, None, None);
+                },
+            );
+            output.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn escape_prioritizes_find_bar_and_works_in_readonly_while_ime_blocks_shortcuts() {
+    let ctx = egui::Context::default();
+    apply_theme_mode(&ctx, crate::ThemeMode::Dark);
+    let mut workspace = Workspace::new(
+        "http://127.0.0.1:3000".into(),
+        "editor".into(),
+        true,
+        Directory {
+            path: "team".into(),
+            entries: vec![],
+        },
+        true,
+        None,
+    );
+    workspace.apply(
+        Reply::Search(vec![crate::api::Match {
+            path: "team/a.md".into(),
+            title: "a".into(),
+            snippet: "snippet".into(),
+        }]),
+        Some(Pending::Search("검색".into())),
+        None,
+    );
+    workspace.find_replace.open = true;
+
+    let press = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+
+    // 1. Esc closes find_replace first without closing active search results.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1160.0, 740.0),
+            )),
+            events: vec![press(egui::Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| {
+            let _ = workspace.show(ui, false, false, None, None, None);
+        },
+    );
+    out.textures_delta.clear();
+    assert!(!workspace.find_replace.open);
+    assert!(workspace.search.is_some());
+
+    // 2. Read-only mode still allows Esc to exit search cleanly (stashing last_search).
+    workspace.can_edit = false;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1160.0, 740.0),
+            )),
+            events: vec![press(egui::Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| {
+            let _ = workspace.show(ui, false, false, None, None, None);
+        },
+    );
+    out.textures_delta.clear();
+    assert!(workspace.search.is_none());
+    assert!(workspace.last_search.is_some());
+
+    // 3. Cmd+N is blocked while Korean IME composition is active.
+    workspace.can_edit = true;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1160.0, 740.0),
+            )),
+            events: vec![press(egui::Key::N, egui::Modifiers::COMMAND)],
+            ..Default::default()
+        },
+        |ui| {
+            let _ = workspace.show(ui, false, true, None, None, None);
+        },
+    );
+    out.textures_delta.clear();
+    assert!(!workspace.creating_note);
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
 fn vault_picker_button_requests_a_dialog_without_opening_the_vault() {
     let ctx = egui::Context::default();
-    let mut app = super::App::new(&ctx, crate::LaunchOption::Picker).unwrap();
+    let mut app =
+        super::App::new(&ctx, crate::LaunchOption::Picker, crate::ThemeMode::Dark).unwrap();
     app.vault_path = "한글 Vault".into();
     let mut frame = |events| {
         let mut browse = false;

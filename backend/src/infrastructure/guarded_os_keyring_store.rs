@@ -11,6 +11,7 @@ use fs4::FileExt;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use super::native_secret_store::{self, NativeSecretError};
 use crate::{
     application::{
         key_lifecycle_service::SecureKeyStore,
@@ -25,7 +26,7 @@ const SERVICE_NAME: &str = "io.knowledgeos.secure-vault";
 const LOCK_FILE_NAME: &str = "keyring-write.lock";
 const KEY_BYTES: usize = 32;
 
-/// 현재 실행 플랫폼이 공식 OS credential store(Linux Secret Service, Windows Credential Manager)를
+/// 현재 실행 플랫폼이 공식 OS 비밀 저장소(Linux private keystore, Windows Credential Manager)를
 /// 지원하는지 반환합니다.
 ///
 /// macOS를 포함한 미지원 OS에서는 보호 기능을 fail-closed로 비활성화합니다.
@@ -36,7 +37,6 @@ pub const fn is_native_keyring_supported() -> bool {
 
 /// `KnowledgeOS` 프로세스가 수행하는 OS credential write를 하나로 직렬화하는 내부 core입니다.
 ///
-/// `keyring`의 write API는 기존 locator를 교체하므로 lock 내부에서 먼저 존재 여부를 확인합니다.
 /// 동일 state root를 사용하는 `KnowledgeOS` backend와 local command 사이에는 create-only를
 /// 보장합니다. OS credential store를 직접 수정하는 외부 프로그램은 이 advisory lock에 참여하지
 /// 않으므로 별도 threat boundary입니다.
@@ -57,11 +57,14 @@ impl GuardedOsSecretStore {
         if !is_native_keyring_supported() {
             return Err(GuardedOsKeyringStoreError::UnsupportedPlatform);
         }
+        let canonical_state = prepare_state_root(state_root.as_ref())?;
         Self::with_service_and_backend(
             vault_id,
-            state_root,
+            &canonical_state,
             service_name,
-            Arc::new(NativeCredentialBackend),
+            Arc::new(NativeCredentialBackend {
+                state_root: canonical_state.clone(),
+            }),
         )
     }
 
@@ -421,8 +424,10 @@ impl CredentialBackend for InMemoryCredentialBackend {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct NativeCredentialBackend;
+#[derive(Clone, Debug)]
+struct NativeCredentialBackend {
+    state_root: PathBuf,
+}
 
 impl CredentialBackend for NativeCredentialBackend {
     fn read_secret(
@@ -430,20 +435,8 @@ impl CredentialBackend for NativeCredentialBackend {
         service: &str,
         account: &str,
     ) -> Result<Zeroizing<Vec<u8>>, GuardedOsKeyringStoreError> {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            let entry =
-                keyring::Entry::new(service, account).map_err(|error| map_keyring_error(&error))?;
-            entry
-                .get_secret()
-                .map(Zeroizing::new)
-                .map_err(|error| map_keyring_error(&error))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            let _ = (service, account);
-            Err(GuardedOsKeyringStoreError::UnsupportedPlatform)
-        }
+        native_secret_store::read_secret(Some(&self.state_root), service, account)
+            .map_err(map_native_error)
     }
 
     fn write_secret(
@@ -452,19 +445,8 @@ impl CredentialBackend for NativeCredentialBackend {
         account: &str,
         material: &[u8],
     ) -> Result<(), GuardedOsKeyringStoreError> {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            let entry =
-                keyring::Entry::new(service, account).map_err(|error| map_keyring_error(&error))?;
-            entry
-                .set_secret(material)
-                .map_err(|error| map_keyring_error(&error))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            let _ = (service, account, material);
-            Err(GuardedOsKeyringStoreError::UnsupportedPlatform)
-        }
+        native_secret_store::write_secret(Some(&self.state_root), service, account, material)
+            .map_err(map_native_error)
     }
 
     fn delete_secret(
@@ -472,33 +454,25 @@ impl CredentialBackend for NativeCredentialBackend {
         service: &str,
         account: &str,
     ) -> Result<(), GuardedOsKeyringStoreError> {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            let entry =
-                keyring::Entry::new(service, account).map_err(|error| map_keyring_error(&error))?;
-            entry
-                .delete_credential()
-                .map_err(|error| map_keyring_error(&error))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            let _ = (service, account);
-            Err(GuardedOsKeyringStoreError::UnsupportedPlatform)
-        }
+        native_secret_store::delete_secret(Some(&self.state_root), service, account)
+            .map_err(map_native_error)
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn map_keyring_error(error: &keyring::Error) -> GuardedOsKeyringStoreError {
+const fn map_native_error(error: NativeSecretError) -> GuardedOsKeyringStoreError {
     match error {
-        keyring::Error::NoEntry => GuardedOsKeyringStoreError::MissingKey,
-        keyring::Error::NoStorageAccess(_) => GuardedOsKeyringStoreError::LockedOrDenied,
-        keyring::Error::Ambiguous(_) => GuardedOsKeyringStoreError::AmbiguousEntry,
-        keyring::Error::BadEncoding(_) => GuardedOsKeyringStoreError::InvalidStoredSecret,
-        keyring::Error::TooLong(_, _) | keyring::Error::Invalid(_, _) => {
-            GuardedOsKeyringStoreError::InvalidLocator
-        }
-        _ => GuardedOsKeyringStoreError::PlatformFailure,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::Missing => GuardedOsKeyringStoreError::MissingKey,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::LockedOrDenied => GuardedOsKeyringStoreError::LockedOrDenied,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::InvalidLocator => GuardedOsKeyringStoreError::InvalidLocator,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::InvalidStoredSecret => GuardedOsKeyringStoreError::InvalidStoredSecret,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        NativeSecretError::PlatformFailure => GuardedOsKeyringStoreError::PlatformFailure,
+        #[cfg(not(target_os = "linux"))]
+        NativeSecretError::UnsupportedPlatform => GuardedOsKeyringStoreError::UnsupportedPlatform,
     }
 }
 
@@ -980,27 +954,37 @@ mod tests {
         assert!(!root.path().join("keyring-write.lock").exists());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn maps_native_errors_without_platform_or_secret_details() {
-        assert!(matches!(
-            super::map_keyring_error(&keyring::Error::NoEntry),
-            GuardedOsKeyringStoreError::MissingKey
-        ));
-        let denied = keyring::Error::NoStorageAccess(Box::new(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "platform detail",
-        )));
-        let mapped = super::map_keyring_error(&denied);
-        assert!(matches!(mapped, GuardedOsKeyringStoreError::LockedOrDenied));
-        assert!(!mapped.to_string().contains("platform detail"));
+        use super::NativeSecretError;
 
-        let malformed = keyring::Error::BadEncoding(b"secret bytes".to_vec());
-        let mapped = super::map_keyring_error(&malformed);
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            assert!(matches!(
+                super::map_native_error(NativeSecretError::Missing),
+                GuardedOsKeyringStoreError::MissingKey
+            ));
+            assert!(matches!(
+                super::map_native_error(NativeSecretError::LockedOrDenied),
+                GuardedOsKeyringStoreError::LockedOrDenied
+            ));
+            assert!(matches!(
+                super::map_native_error(NativeSecretError::InvalidStoredSecret),
+                GuardedOsKeyringStoreError::InvalidStoredSecret
+            ));
+            assert!(matches!(
+                super::map_native_error(NativeSecretError::InvalidLocator),
+                GuardedOsKeyringStoreError::InvalidLocator
+            ));
+            assert!(matches!(
+                super::map_native_error(NativeSecretError::PlatformFailure),
+                GuardedOsKeyringStoreError::PlatformFailure
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
         assert!(matches!(
-            mapped,
-            GuardedOsKeyringStoreError::InvalidStoredSecret
+            super::map_native_error(NativeSecretError::UnsupportedPlatform),
+            GuardedOsKeyringStoreError::UnsupportedPlatform
         ));
-        assert!(!mapped.to_string().contains("secret bytes"));
     }
 }

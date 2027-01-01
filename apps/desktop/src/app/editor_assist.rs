@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     markdown_view::summarize_live_markdown,
-    theme::{ACCENT, BANNER_BG, BORDER, MUTED, SYN_LINK, TEXT, WARNING, field},
+    theme::{field, surfaces},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -247,18 +247,19 @@ pub(super) fn render_find_replace_bar(
     }
 
     let find_input_id = Id::unique(("doc-find-query", editor_id));
+    let pal = surfaces(ui.ctx());
 
     egui::Frame::new()
-        .fill(BANNER_BG)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal.banner)
+        .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("본문 찾기").size(12.0).color(MUTED));
+                ui.label(RichText::new("본문 찾기").size(12.0).color(pal.muted));
                 let find_resp = ui.add(
-                    field(&mut state.query)
+                    field(ui.ctx(), &mut state.query)
                         .id(find_input_id)
                         .desired_width(148.0)
                         .hint_text("찾을 단어"),
@@ -285,9 +286,9 @@ pub(super) fn render_find_replace_bar(
                     format!("{}/{}건", state.active_index + 1, matches.len())
                 };
                 let count_color = if !state.query.is_empty() && matches.is_empty() {
-                    WARNING
+                    pal.warning
                 } else {
-                    ACCENT
+                    pal.accent
                 };
                 ui.label(
                     RichText::new(count_label)
@@ -315,9 +316,9 @@ pub(super) fn render_find_replace_bar(
                 }
 
                 ui.separator();
-                ui.label(RichText::new("바꾸기").size(12.0).color(MUTED));
+                ui.label(RichText::new("바꾸기").size(12.0).color(pal.muted));
                 ui.add(
-                    field(&mut state.replacement)
+                    field(ui.ctx(), &mut state.replacement)
                         .desired_width(136.0)
                         .hint_text("바꿀 내용"),
                 );
@@ -345,9 +346,9 @@ pub(super) fn render_find_replace_bar(
 
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button(RichText::new("닫기").size(12.0).color(MUTED))
+                        .button(RichText::new("닫기").size(12.0).color(pal.muted))
                         .clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        || (!ime_composing && ui.input(|i| i.key_pressed(egui::Key::Escape)))
                     {
                         close_bar = true;
                     }
@@ -399,10 +400,11 @@ pub(super) fn render_wikilink_autocomplete_bar(
     }
 
     let mut chosen_target: Option<String> = None;
+    let pal = surfaces(ui.ctx());
     ui.add_space(3.0);
     egui::Frame::new()
-        .fill(BANNER_BG)
-        .stroke(Stroke::new(1.0, SYN_LINK))
+        .fill(pal.banner)
+        .stroke(Stroke::new(1.0, pal.syn_link))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(8, 5))
         .show(ui, |ui| {
@@ -413,13 +415,17 @@ pub(super) fn render_wikilink_autocomplete_bar(
                     RichText::new("[[ 위키링크 자동완성:")
                         .monospace()
                         .size(12.0)
-                        .color(SYN_LINK),
+                        .color(pal.syn_link),
                 );
                 for cand in &candidates {
                     if ui
                         .add(
-                            Button::new(RichText::new(&cand.display_label).size(12.5).color(TEXT))
-                                .min_size(egui::vec2(0.0, 23.0)),
+                            Button::new(
+                                RichText::new(&cand.display_label)
+                                    .size(12.5)
+                                    .color(pal.text),
+                            )
+                            .min_size(egui::vec2(0.0, 23.0)),
                         )
                         .clicked()
                     {

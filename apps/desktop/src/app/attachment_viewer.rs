@@ -9,7 +9,7 @@ use crate::{
 
 use super::{
     Workspace,
-    theme::{ACCENT, BANNER_BG, ERROR, MUTED, TEXT, banner_frame},
+    theme::{banner_frame, surfaces},
 };
 
 pub(super) struct AttachmentPreview {
@@ -102,14 +102,15 @@ pub(super) fn render_attachment_preview(
 ) -> AttachmentViewerAction {
     let mut close = false;
     let mut open_external = false;
+    let pal = surfaces(ui.ctx());
 
     ui.add_space(8.0);
-    banner_frame(BANNER_BG, ACCENT).show(ui, |ui| {
+    banner_frame(pal.banner, pal.accent).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!("첨부 · {}", preview.data.path))
                     .strong()
-                    .color(ACCENT),
+                    .color(pal.accent),
             );
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("닫기").clicked() {
@@ -131,7 +132,7 @@ pub(super) fn render_attachment_preview(
                 preview.data.bytes.len()
             ))
             .size(12.5)
-            .color(MUTED),
+            .color(pal.muted),
         );
         if let Some(texture) = &preview.texture {
             ui.add_space(6.0);
@@ -153,14 +154,14 @@ pub(super) fn render_attachment_preview(
                     "PDF 파일을 불러왔습니다. '시스템 뷰어로 열기'로 열람하세요."
                 })
                 .size(13.0)
-                .color(TEXT),
+                .color(pal.text),
             );
         }
         if let Some(notice) = &preview.notice {
-            ui.label(RichText::new(notice).size(12.0).color(ACCENT));
+            ui.label(RichText::new(notice).size(12.0).color(pal.accent));
         }
         if let Some(err) = &preview.error {
-            ui.label(RichText::new(err).size(12.0).color(ERROR));
+            ui.label(RichText::new(err).size(12.0).color(pal.error));
         }
     });
 

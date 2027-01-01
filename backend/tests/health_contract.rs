@@ -13,9 +13,11 @@ use std::{
     },
 };
 
+#[cfg(unix)]
+use axum::http::header;
 use axum::{
     body::Body,
-    http::{Request, StatusCode, header},
+    http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -24,10 +26,13 @@ use tower::ServiceExt;
 
 use hosted_auth_memory::InMemoryHostedAuthStore;
 use knowledgeos_backend::{
-    build_router, build_router_from_state, config::AppConfig, state::AppState,
+    build_router, build_router_from_state, config::AppConfig, infrastructure::vault::VaultRoot,
+    state::AppState,
 };
 
+#[cfg(unix)]
 const EDITOR_TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+#[cfg(unix)]
 const READER_TOKEN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
 async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
@@ -119,9 +124,16 @@ async fn ready_endpoint_separates_required_dependencies_and_optional_degradation
     assert_eq!(hosted_fail_payload["status"], "not_ready");
     assert_eq!(hosted_fail_payload["checks"]["hosted_auth"], "failed");
 
-    // 4. Required dependency broken (Vault directory removed) -> 503 Service Unavailable, status="not_ready"
-    std::fs::remove_dir_all(vault.path()).expect("remove vault dir");
-    let (fail_status, fail_payload) = get_json(&healthy_app, "/api/ready").await;
+    // 4. Required dependency broken (Vault directory missing) -> 503 Service Unavailable, status="not_ready"
+    let missing_vault_dir = TempDir::new().expect("temporary missing Vault dir");
+    let missing_vault = VaultRoot::open(missing_vault_dir.path()).expect("open temporary Vault");
+    missing_vault_dir
+        .close()
+        .expect("remove unopened temporary Vault dir");
+    let mut broken_state = state.clone();
+    broken_state.vault = missing_vault;
+    let broken_app = build_router_from_state(broken_state);
+    let (fail_status, fail_payload) = get_json(&broken_app, "/api/ready").await;
     assert_eq!(fail_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(fail_payload["status"], "not_ready");
     assert_eq!(fail_payload["checks"]["vault"], "failed");

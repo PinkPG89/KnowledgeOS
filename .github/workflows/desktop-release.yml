@@ -34,20 +34,27 @@ jobs:
         run: cargo fmt --manifest-path apps/desktop/Cargo.toml -- --check
 
       - name: Clippy (backend)
-        run: cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path backend/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Clippy (desktop)
         run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 
       - name: Test backend
-        run: cargo test --locked --manifest-path backend/Cargo.toml
+        run: cargo test --locked --manifest-path backend/Cargo.toml --workspace
 
-      - name: Build backend & run desktop unit + live Axum integration tests
+      - name: Build release backend & run desktop unit + live Axum integration tests
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path backend/Cargo.toml
-          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+          cargo build --release --locked --manifest-path backend/Cargo.toml
+          EXE_SUFFIX=""
+          REPO_ROOT="$(pwd)"
+          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            EXE_SUFFIX=".exe"
+            REPO_ROOT="$(pwd -W)"
+          fi
+          export KNOWLEDGEOS_BACKEND_BIN="${REPO_ROOT}/backend/target/release/knowledgeos-backend${EXE_SUFFIX}"
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored --test-threads=2
 
       - name: Package macOS .app & zip
         if: matrix.platform == 'macos'

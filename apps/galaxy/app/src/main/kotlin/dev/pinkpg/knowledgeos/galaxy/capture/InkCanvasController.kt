@@ -9,9 +9,9 @@ import dev.pinkpg.knowledgeos.ink.InkStroke
 import dev.pinkpg.knowledgeos.ink.InkTool
 import dev.pinkpg.knowledgeos.ink.UuidV7
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlin.math.hypot
 
@@ -20,6 +20,99 @@ enum class ActiveEditorTool {
     Highlighter,
     Eraser,
     Lasso,
+}
+
+data class UmBounds(
+    val minX: Int,
+    val minY: Int,
+    val maxX: Int,
+    val maxY: Int,
+)
+
+enum class LassoMode {
+    Idle,
+    DrawingPolygon,
+    DraggingSelection,
+}
+
+/**
+ * 올가미 제스처 상태 머신 (JVM 단위 테스트 및 Android 터치 입력 공용).
+ * 선택선 자체는 필기 획으로 저장하지 않으며, 선택 영역 내부 드래그는 단일 Undo 이동으로 커밋합니다.
+ */
+class LassoGestureSession(
+    private val controller: InkCanvasController,
+) {
+    var mode: LassoMode = LassoMode.Idle
+        private set
+
+    private val polygonPoints = mutableListOf<Pair<Int, Int>>()
+    private var dragStartXUm: Int = 0
+    private var dragStartYUm: Int = 0
+    var dragDeltaXUm: Int = 0
+        private set
+    var dragDeltaYUm: Int = 0
+        private set
+
+    val activePolygonUm: List<Pair<Int, Int>>
+        get() = polygonPoints.toList()
+
+    fun begin(xUm: Int, yUm: Int) {
+        polygonPoints.clear()
+        dragDeltaXUm = 0
+        dragDeltaYUm = 0
+        if (controller.hasSelection && controller.selectionContainsPoint(xUm, yUm)) {
+            mode = LassoMode.DraggingSelection
+            dragStartXUm = xUm
+            dragStartYUm = yUm
+        } else {
+            mode = LassoMode.DrawingPolygon
+            polygonPoints.add(xUm to yUm)
+        }
+    }
+
+    fun move(xUm: Int, yUm: Int) {
+        when (mode) {
+            LassoMode.DrawingPolygon -> polygonPoints.add(xUm to yUm)
+            LassoMode.DraggingSelection -> {
+                val (clampedDx, clampedDy) = controller.clampSelectionDelta(
+                    xUm - dragStartXUm,
+                    yUm - dragStartYUm,
+                )
+                dragDeltaXUm = clampedDx
+                dragDeltaYUm = clampedDy
+            }
+            LassoMode.Idle -> Unit
+        }
+    }
+
+    /** 제스처를 완료하고 문서 획이 변경되었으면 true를 반환합니다. */
+    fun finish(): Boolean {
+        val currentMode = mode
+        mode = LassoMode.Idle
+        return when (currentMode) {
+            LassoMode.DrawingPolygon -> {
+                val poly = polygonPoints.toList()
+                polygonPoints.clear()
+                controller.selectStrokesInLasso(poly)
+                false
+            }
+            LassoMode.DraggingSelection -> {
+                val dx = dragDeltaXUm
+                val dy = dragDeltaYUm
+                dragDeltaXUm = 0
+                dragDeltaYUm = 0
+                controller.moveSelectedStrokes(dx, dy) > 0
+            }
+            LassoMode.Idle -> false
+        }
+    }
+
+    fun cancel() {
+        mode = LassoMode.Idle
+        polygonPoints.clear()
+        dragDeltaXUm = 0
+        dragDeltaYUm = 0
+    }
 }
 
 data class InkPageState(
@@ -80,11 +173,51 @@ class InkCanvasController(
     val selectedStrokeIds: Set<String>
         get() = selectedIds.toSet()
 
+    val hasSelection: Boolean
+        get() = selectedIds.isNotEmpty()
+
     val canUndo: Boolean
         get() = undoStack.isNotEmpty()
 
     val canRedo: Boolean
         get() = redoStack.isNotEmpty()
+
+    fun linkedPdfSha256(): String? =
+        (extraExtensions["com.knowledgeos.pdf_source"]?.get("sha256") as? JsonPrimitive)
+            ?.contentOrNull
+            ?.takeIf { it.startsWith("sha256:") }
+
+    fun clampSelectionDelta(dxUm: Int, dyUm: Int): Pair<Int, Int> {
+        val bounds = selectedBoundsUm() ?: return 0 to 0
+        val clampedDx = dxUm.coerceIn(-bounds.minX, canvas.widthUm - bounds.maxX)
+        val clampedDy = dyUm.coerceIn(-bounds.minY, canvas.heightUm - bounds.maxY)
+        return clampedDx to clampedDy
+    }
+
+    fun selectedBoundsUm(): UmBounds? {
+        if (selectedIds.isEmpty()) return null
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        for (stroke in pages[currentPageIdx].strokes) {
+            if (stroke.id !in selectedIds) continue
+            for (s in stroke.samples) {
+                if (s.xUm < minX) minX = s.xUm
+                if (s.yUm < minY) minY = s.yUm
+                if (s.xUm > maxX) maxX = s.xUm
+                if (s.yUm > maxY) maxY = s.yUm
+            }
+        }
+        if (minX == Int.MAX_VALUE) return null
+        return UmBounds(minX, minY, maxX, maxY)
+    }
+
+    fun selectionContainsPoint(xUm: Int, yUm: Int, paddingUm: Int = 5_000): Boolean {
+        val bounds = selectedBoundsUm() ?: return false
+        return xUm in (bounds.minX - paddingUm)..(bounds.maxX + paddingUm) &&
+            yUm in (bounds.minY - paddingUm)..(bounds.maxY + paddingUm)
+    }
 
     fun currentInkTool(): InkTool = when (activeTool) {
         ActiveEditorTool.Highlighter -> InkTool.Highlighter
@@ -195,9 +328,11 @@ class InkCanvasController(
         selectedIds.clear()
     }
 
-    /** 올가미로 선택된 획을 지정한 변위(um)만큼 이동하고 캔버스 경계 안으로 클램프합니다. */
+    /** 올가미로 선택된 획을 지정한 변위(um)만큼 균일 이동하고 형태를 유지한 채 캔버스 경계 안으로 클램프합니다. */
     fun moveSelectedStrokes(dxUm: Int, dyUm: Int): Int {
-        if (selectedIds.isEmpty() || (dxUm == 0 && dyUm == 0)) return 0
+        if (selectedIds.isEmpty()) return 0
+        val (clampedDx, clampedDy) = clampSelectionDelta(dxUm, dyUm)
+        if (clampedDx == 0 && clampedDy == 0) return 0
         val page = pages[currentPageIdx]
         var movedCount = 0
         val updatedStrokes = page.strokes.map { stroke ->
@@ -208,8 +343,8 @@ class InkCanvasController(
                 stroke.copy(
                     samples = stroke.samples.map { s ->
                         s.copy(
-                            xUm = (s.xUm + dxUm).coerceIn(0, canvas.widthUm),
-                            yUm = (s.yUm + dyUm).coerceIn(0, canvas.heightUm),
+                            xUm = s.xUm + clampedDx,
+                            yUm = s.yUm + clampedDy,
                         )
                     },
                 )
@@ -259,9 +394,9 @@ class InkCanvasController(
     fun loadDocument(doc: InkDocumentV1) {
         documentId = doc.id
         pages.clear()
-        val textMap = doc.extensions["com.knowledgeos.handwriting_text"]
-            ?.jsonObject
-            ?.mapValues { (_, v) -> v.jsonPrimitive.content }
+        val textMap = (doc.extensions["com.knowledgeos.handwriting_text"] as? JsonObject)
+            ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+            ?.toMap()
             .orEmpty()
         if (doc.layers.isEmpty()) {
             pages.add(InkPageState(layerId = UuidV7.generate(), name = "page-1", strokes = emptyList()))
@@ -279,7 +414,8 @@ class InkCanvasController(
         }
         extraExtensions = doc.extensions
             .filterKeys { it != "com.knowledgeos.capture" && it != "com.knowledgeos.handwriting_text" }
-            .mapValues { (_, v) -> v.jsonObject }
+            .mapNotNull { (k, v) -> (v as? JsonObject)?.let { k to it } }
+            .toMap()
         currentPageIdx = 0
         selectedIds.clear()
         maxDurationUs = maxOf(

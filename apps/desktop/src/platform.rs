@@ -267,56 +267,148 @@ fn is_windows_reserved_device_name(stem: &str) -> bool {
     false
 }
 
-/// Windows·Linux에서 한글 글리프가 누락되지 않도록 시스템 한글 글꼴을 폴백으로 등록합니다.
-pub(crate) fn install_korean_fallback_font(ctx: &egui::Context) {
-    #[cfg(target_os = "macos")]
+/// macOS·Windows·Linux에서 네이티브 시스템 글꼴과 한글 글꼴을 1회 등록하고
+/// egui 기본 글꼴을 폴백으로 유지합니다.
+pub(crate) fn install_platform_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut changed = false;
+    let mut has_ui_primary = false;
+
+    if let Some((name, data)) =
+        load_first_font("knowledgeos_ui_primary", &ui_primary_font_candidates())
     {
-        let _ = ctx;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let Some(font_bytes) = load_system_korean_font() else {
-            return;
-        };
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            "knowledgeos_korean_fallback".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(font_bytes)),
-        );
+        fonts
+            .font_data
+            .insert(name.clone(), std::sync::Arc::new(data));
         if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            family.push("knowledgeos_korean_fallback".to_owned());
+            family.insert(0, name);
+        }
+        has_ui_primary = true;
+        changed = true;
+    }
+
+    if let Some((name, data)) =
+        load_first_font("knowledgeos_mono_primary", &mono_primary_font_candidates())
+    {
+        fonts
+            .font_data
+            .insert(name.clone(), std::sync::Arc::new(data));
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            family.insert(0, name);
+        }
+        changed = true;
+    }
+
+    if let Some((name, data)) =
+        load_first_font("knowledgeos_korean_fallback", &korean_font_candidates())
+    {
+        fonts
+            .font_data
+            .insert(name.clone(), std::sync::Arc::new(data));
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            if has_ui_primary {
+                // Place Korean native font right after the primary UI Latin font.
+                family.insert(1, name.clone());
+            } else {
+                // Keep egui's default Latin proportional font first when no OS UI font was found.
+                family.push(name.clone());
+            }
         }
         if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-            family.push("knowledgeos_korean_fallback".to_owned());
+            // Always append Korean font at the end of Monospace so ASCII code stays fixed-width.
+            family.push(name);
         }
+        changed = true;
+    }
+
+    if changed {
         ctx.set_fonts(fonts);
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn load_system_korean_font() -> Option<Vec<u8>> {
-    let candidates = korean_font_candidates();
+fn load_first_font(name: &str, candidates: &[PathBuf]) -> Option<(String, egui::FontData)> {
     for path in candidates {
-        if let Ok(bytes) = std::fs::read(&path)
+        if let Ok(bytes) = std::fs::read(path)
             && !bytes.is_empty()
         {
-            return Some(bytes);
+            return Some((name.to_owned(), egui::FontData::from_owned(bytes)));
         }
     }
     None
 }
 
+#[cfg(target_os = "macos")]
+fn ui_primary_font_candidates() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/System/Library/Fonts/SFNS.ttf"),
+        PathBuf::from("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn mono_primary_font_candidates() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/System/Library/Fonts/SFNSMono.ttf"),
+        PathBuf::from("/System/Library/Fonts/Menlo.ttc"),
+        PathBuf::from("/System/Library/Fonts/Monaco.ttf"),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn korean_font_candidates() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/System/Library/Fonts/AppleSDGothicNeo.ttc"),
+        PathBuf::from("/System/Library/Fonts/Supplemental/AppleGothic.ttf"),
+    ]
+}
+
+#[cfg(target_os = "windows")]
+fn ui_primary_font_candidates() -> Vec<PathBuf> {
+    let fonts_dir = windows_fonts_dir();
+    vec![fonts_dir.join("segoeui.ttf")]
+}
+
+#[cfg(target_os = "windows")]
+fn mono_primary_font_candidates() -> Vec<PathBuf> {
+    let fonts_dir = windows_fonts_dir();
+    vec![
+        fonts_dir.join("CascadiaMono.ttf"),
+        fonts_dir.join("consola.ttf"),
+    ]
+}
+
 #[cfg(target_os = "windows")]
 fn korean_font_candidates() -> Vec<PathBuf> {
-    let windir = std::env::var_os("WINDIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let fonts_dir = windir.join("Fonts");
+    let fonts_dir = windows_fonts_dir();
     vec![
         fonts_dir.join("malgun.ttf"),
         fonts_dir.join("gulim.ttc"),
         fonts_dir.join("batang.ttc"),
+    ]
+}
+
+#[cfg(target_os = "windows")]
+fn windows_fonts_dir() -> PathBuf {
+    let windir = std::env::var_os("WINDIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    windir.join("Fonts")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn ui_primary_font_candidates() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    ]
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn mono_primary_font_candidates() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf"),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
     ]
 }
 

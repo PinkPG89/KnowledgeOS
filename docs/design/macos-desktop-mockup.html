@@ -1,0 +1,1474 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KnowledgeOS Desktop — macOS Native Design Prototype (Editable Spec)</title>
+<style>
+  :root {
+    /* === KnowledgeOS Distinctive Mineral Slate × Jade Dark Palette === */
+    --kos-canvas: #12191c;
+    --kos-sidebar: #172024;
+    --kos-list: #1b252a;
+    --kos-toolbar: #182226;
+    --kos-editor: #1e2a30;
+    --kos-elevated: #233138;
+    --kos-code: #141e22;
+    --kos-banner: #1e2c32;
+    --kos-conflict-bg: #331f20;
+    --kos-warning-bg: #2f271b;
+    --kos-border: #2e3e45;
+    --kos-border-strong: #3f545c;
+    --kos-accent: #7ee0b8;
+    --kos-accent-ink: #0d1916;
+    --kos-selection: #203a34;
+    --kos-text: #ecf2ee;
+    --kos-text-secondary: #b7c8c4;
+    --kos-muted: #8ca1a0;
+    --kos-warning: #f2c679;
+    --kos-error: #f79486;
+    --kos-link: #88d0fa;
+    --kos-tag: #dab8ff;
+    --kos-tag-bg: #2e2645;
+    --kos-highlight-text: #ffeaa8;
+    --kos-highlight-bg: #4c3e18;
+    --kos-code-inline: #ffbaa0;
+
+    /* === Layout & Typography Tokens (Editable in Token Studio) === */
+    --kos-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+    --kos-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Apple SD Gothic Neo", sans-serif;
+    --kos-font-mono: "SF Mono", Menlo, Monaco, "Cascadia Mono", "JetBrains Mono", monospace;
+    --kos-radius: 7px;
+    --kos-control-h: 30px;
+    --kos-sidebar-w: 196px;
+    --kos-list-w: 276px;
+    --kos-inspector-w: 280px;
+    --kos-doc-max-w: 760px;
+    --kos-body-size: 15px;
+    --kos-editor-size: 15px;
+    --kos-window-w: 1160px;
+    --kos-window-h: 740px;
+  }
+
+  .mac-window.light {
+    --kos-canvas: #fafbf9;
+    --kos-sidebar: #eef2f0;
+    --kos-list: #f4f7f5;
+    --kos-toolbar: #eef3f1;
+    --kos-editor: #ffffff;
+    --kos-elevated: #e5ece8;
+    --kos-code: #f1f5f3;
+    --kos-banner: #edf4f1;
+    --kos-conflict-bg: #fceeed;
+    --kos-warning-bg: #fdf5e6;
+    --kos-border: #d5dfda;
+    --kos-border-strong: #b7c7c0;
+    --kos-accent: #147a5b;
+    --kos-accent-ink: #ffffff;
+    --kos-selection: #d9f2e7;
+    --kos-text: #16211e;
+    --kos-text-secondary: #374b45;
+    --kos-muted: #5f746e;
+    --kos-warning: #9c5b00;
+    --kos-error: #b83227;
+    --kos-link: #0b66c3;
+    --kos-tag: #6638b8;
+    --kos-tag-bg: #efe8ff;
+    --kos-highlight-text: #6e4a00;
+    --kos-highlight-bg: #fff2be;
+    --kos-code-inline: #b03824;
+    border-color: rgba(18, 32, 28, 0.14);
+  }
+  .mac-window.light .mac-titlebar {
+    background: linear-gradient(180deg, #f3f6f4 0%, #e8eeeb 100%);
+    border-bottom-color: var(--kos-border);
+  }
+  .mac-window.light .doc-status-strip {
+    background: rgba(238, 243, 241, 0.72);
+    border-bottom-color: var(--kos-border);
+  }
+  .mac-window.light .btn:hover { background: #dae5e0; }
+  .mac-window.light .kbd-hint { background: rgba(20, 33, 30, 0.05); }
+  .mac-window.light .nav-row:hover,
+  .mac-window.light .doc-row:hover { background: rgba(20, 122, 91, 0.06); }
+  .mac-window.light .tok-kw { color: #6d28d9; }
+  .mac-window.light .tok-type { color: #0e7490; }
+  .mac-window.light .tok-str { color: #15803d; }
+  .mac-window.light .tok-num { color: #b45309; }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at 20% 0%, #1c2a30 0%, #0b1012 72%);
+    color: var(--kos-text);
+    font-family: var(--kos-font-ui);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 18px 20px 36px;
+    gap: 14px;
+  }
+
+  /* Prototype Control Strip */
+  .studio-bar {
+    width: 100%;
+    max-width: 1320px;
+    background: rgba(23, 32, 36, 0.92);
+    border: 1px solid var(--kos-border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    font-size: 12.5px;
+  }
+  .studio-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--kos-accent);
+    letter-spacing: -0.01em;
+  }
+  .studio-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .studio-label {
+    color: var(--kos-muted);
+    font-size: 11.5px;
+    margin-right: 2px;
+  }
+  .pill-btn {
+    appearance: none;
+    background: var(--kos-elevated);
+    color: var(--kos-text-secondary);
+    border: 1px solid var(--kos-border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 120ms, border-color 120ms, color 120ms;
+  }
+  .pill-btn:hover { background: #2b3c44; color: var(--kos-text); }
+  .pill-btn.active {
+    background: var(--kos-selection);
+    border-color: var(--kos-accent);
+    color: var(--kos-accent);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(126, 224, 184, 0.35);
+  }
+  .pill-btn:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible, .nav-row:focus-visible, .doc-row:focus-visible {
+    outline: 2px solid var(--kos-accent);
+    outline-offset: 1px;
+  }
+  .studio-spacer { flex: 1; }
+
+  /* Token Editor Panel */
+  .token-drawer {
+    width: 100%;
+    max-width: 1320px;
+    background: rgba(20, 29, 33, 0.96);
+    border: 1px solid var(--kos-border-strong);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px 18px;
+    font-size: 12px;
+  }
+  .token-drawer.open { display: grid; }
+  .token-field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--kos-text-secondary);
+  }
+  .token-field input[type="color"] {
+    width: 34px;
+    height: 24px;
+    border: 1px solid var(--kos-border-strong);
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .token-field input[type="range"] { width: 104px; accent-color: var(--kos-accent); }
+  .token-export {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 1px solid var(--kos-border);
+    padding-top: 10px;
+    gap: 12px;
+  }
+  .token-export code {
+    font-family: var(--kos-font-mono);
+    font-size: 11px;
+    color: var(--kos-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* === macOS Window Frame === */
+  .mac-stage {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    overflow-x: auto;
+    padding: 6px 0 12px;
+  }
+  .mac-window {
+    width: var(--kos-window-w);
+    height: var(--kos-window-h);
+    min-width: 700px;
+    min-height: 520px;
+    background: var(--kos-canvas);
+    color: var(--kos-text);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 12px;
+    box-shadow:
+      0 28px 70px rgba(0, 0, 0, 0.62),
+      0 2px 8px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 180ms ease, height 180ms ease;
+    position: relative;
+  }
+
+  /* macOS Native Titlebar */
+  .mac-titlebar {
+    height: 30px;
+    background: linear-gradient(180deg, #1d282d 0%, #182226 100%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .traffic-lights {
+    display: flex;
+    gap: 8px;
+    width: 68px;
+  }
+  .tl {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.35);
+  }
+  .tl.red { background: #ff5f57; }
+  .tl.yellow { background: #febc2e; }
+  .tl.green { background: #28c840; }
+  .titlebar-center {
+    flex: 1;
+    text-align: center;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--kos-text-secondary);
+    letter-spacing: -0.01em;
+  }
+  .titlebar-meta {
+    width: 110px;
+    text-align: right;
+    font-family: var(--kos-font-mono);
+    font-size: 10.5px;
+    color: var(--kos-muted);
+  }
+
+  /* App Top Toolbar */
+  .app-toolbar {
+    height: 48px;
+    background: var(--kos-toolbar);
+    border-bottom: 1px solid var(--kos-border);
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .vault-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 10px;
+    height: var(--kos-control-h);
+    background: var(--kos-elevated);
+    border: 1px solid var(--kos-border);
+    border-radius: var(--kos-radius);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--kos-text);
+    white-space: nowrap;
+    max-width: 192px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vault-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--kos-accent);
+    box-shadow: 0 0 0 2px rgba(126, 224, 184, 0.2);
+    flex-shrink: 0;
+  }
+  .search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    max-width: 380px;
+    min-width: 150px;
+  }
+  .search-input-box {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+  }
+  .search-input {
+    width: 100%;
+    height: var(--kos-control-h);
+    background: var(--kos-editor);
+    border: 1px solid var(--kos-border);
+    border-radius: var(--kos-radius);
+    color: var(--kos-text);
+    padding: 0 46px 0 11px;
+    font: inherit;
+    font-size: 13px;
+  }
+  .search-input::placeholder { color: var(--kos-muted); }
+  .kbd-hint {
+    position: absolute;
+    right: 8px;
+    font-family: var(--kos-font-mono);
+    font-size: 10.5px;
+    color: var(--kos-muted);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--kos-border);
+    border-radius: 4px;
+    padding: 1px 5px;
+    pointer-events: none;
+  }
+  .toolbar-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .mac-window.compact .app-toolbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .mac-window.compact .vault-pill {
+    max-width: 126px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .mac-window.compact .search-wrap {
+    min-width: 120px;
+  }
+  .mac-window.compact .toolbar-right .btn.ghost {
+    display: none;
+  }
+  .btn {
+    height: var(--kos-control-h);
+    padding: 0 11px;
+    border-radius: var(--kos-radius);
+    border: 1px solid var(--kos-border);
+    background: var(--kos-elevated);
+    color: var(--kos-text);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .btn:hover { background: #2b3c44; border-color: var(--kos-border-strong); }
+  .btn.primary {
+    background: var(--kos-accent);
+    border-color: var(--kos-accent);
+    color: var(--kos-accent-ink);
+    font-weight: 600;
+  }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--kos-text-secondary);
+  }
+  .btn.ghost:hover { background: var(--kos-elevated); color: var(--kos-text); }
+  .sync-pill {
+    height: var(--kos-control-h);
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--kos-border);
+    background: rgba(126, 224, 184, 0.08);
+    color: var(--kos-accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .sync-pill.warning {
+    background: rgba(242, 198, 121, 0.12);
+    border-color: rgba(242, 198, 121, 0.5);
+    color: var(--kos-warning);
+  }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  /* Sync Drawer Banner (conditional) */
+  .sync-drawer {
+    background: var(--kos-banner);
+    border-bottom: 1px solid var(--kos-border);
+    padding: 10px 16px;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  .sync-drawer.open { display: flex; }
+  .sync-conflict-card {
+    background: var(--kos-conflict-bg);
+    border: 1px solid rgba(247, 148, 134, 0.55);
+    border-radius: 8px;
+    padding: 9px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Main Split Workspace */
+  .workspace-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+
+  /* 1. Left Source Sidebar */
+  .sidebar {
+    width: var(--kos-sidebar-w);
+    background: var(--kos-sidebar);
+    border-right: 1px solid var(--kos-border);
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .mac-window.compact .sidebar { display: none; }
+  .section-heading {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--kos-muted);
+    padding: 4px 10px 6px;
+  }
+  .nav-row {
+    width: 100%;
+    height: 31px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--kos-text-secondary);
+    font: inherit;
+    font-size: 13px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    text-align: left;
+  }
+  .nav-row:hover { background: rgba(255, 255, 255, 0.04); color: var(--kos-text); }
+  .nav-row.selected {
+    background: var(--kos-selection);
+    border-color: rgba(126, 224, 184, 0.35);
+    color: var(--kos-text);
+    font-weight: 600;
+  }
+  .nav-row .count {
+    font-family: var(--kos-font-mono);
+    font-size: 11px;
+    color: var(--kos-muted);
+  }
+  .sidebar-footer {
+    margin-top: auto;
+    padding: 10px 10px 2px;
+    border-top: 1px solid var(--kos-border);
+    font-size: 11.5px;
+    color: var(--kos-muted);
+    line-height: 1.45;
+  }
+
+  /* 2. Document Master List */
+  .doc-list {
+    width: var(--kos-list-w);
+    background: var(--kos-list);
+    border-right: 1px solid var(--kos-border);
+    padding: 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .mac-window.compact .doc-list { width: 226px; }
+  .list-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .list-title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .list-title {
+    margin: 0;
+    color: var(--kos-text);
+    font-family: var(--kos-font-display);
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .list-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .list-actions .btn { justify-content: center; }
+  .list-scroll {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .doc-row {
+    width: 100%;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    padding: 8px 10px;
+    text-align: left;
+    color: var(--kos-text);
+    font: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .doc-row:hover { background: rgba(255, 255, 255, 0.04); }
+  .doc-row.selected {
+    background: var(--kos-selection);
+    border-color: rgba(126, 224, 184, 0.42);
+  }
+  .doc-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .doc-row-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .draft-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--kos-warning);
+    background: rgba(242, 198, 121, 0.14);
+    border: 1px solid rgba(242, 198, 121, 0.35);
+    border-radius: 999px;
+    padding: 1px 6px;
+    flex-shrink: 0;
+  }
+  .doc-row-sub {
+    font-size: 12px;
+    color: var(--kos-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .search-restore-bar {
+    background: rgba(126, 224, 184, 0.08);
+    border: 1px solid rgba(126, 224, 184, 0.28);
+    border-radius: 7px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--kos-accent);
+  }
+
+  /* 3. Document Stage (Canvas) */
+  .doc-stage {
+    flex: 1;
+    min-width: 0;
+    background: var(--kos-canvas);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .doc-header {
+    padding: 10px 22px;
+    border-bottom: 1px solid var(--kos-border);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .breadcrumb {
+    font-family: var(--kos-font-mono);
+    font-size: 12px;
+    color: var(--kos-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .segmented {
+    display: inline-flex;
+    padding: 2px;
+    background: var(--kos-toolbar);
+    border: 1px solid var(--kos-border);
+    border-radius: 8px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: 0;
+    background: transparent;
+    color: var(--kos-text-secondary);
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .seg-btn.active {
+    background: var(--kos-selection);
+    color: var(--kos-accent);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(126, 224, 184, 0.35);
+  }
+  .doc-status-strip {
+    padding: 6px 22px;
+    background: rgba(24, 34, 38, 0.45);
+    border-bottom: 1px solid rgba(46, 62, 69, 0.55);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--kos-muted);
+    flex-wrap: wrap;
+  }
+  .ime-badge {
+    color: var(--kos-accent);
+    background: rgba(126, 224, 184, 0.1);
+    border: 1px solid rgba(126, 224, 184, 0.35);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11.5px;
+  }
+
+  .doc-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 22px 26px 28px;
+    display: flex;
+    justify-content: center;
+  }
+  .doc-inner {
+    width: 100%;
+    max-width: var(--kos-doc-max-w);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .doc-inner.full-width { max-width: 100%; }
+
+  .doc-title {
+    margin: 0;
+    color: var(--kos-text);
+    font-family: var(--kos-font-display);
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+  }
+  .tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tag-chip {
+    font-size: 12px;
+    color: var(--kos-tag);
+    background: var(--kos-tag-bg);
+    border: 1px solid rgba(218, 184, 255, 0.28);
+    border-radius: 999px;
+    padding: 2px 9px;
+  }
+
+  .read-prose {
+    font-size: var(--kos-body-size);
+    line-height: 1.72;
+    color: var(--kos-text);
+  }
+  .read-prose h2 {
+    font-family: var(--kos-font-display);
+    font-size: 19px;
+    margin: 20px 0 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--kos-border);
+    letter-spacing: -0.015em;
+  }
+  .callout-card {
+    background: rgba(136, 208, 250, 0.08);
+    border: 1px solid rgba(136, 208, 250, 0.32);
+    border-left: 3px solid var(--kos-link);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 14px;
+    margin: 12px 0;
+  }
+  .callout-title {
+    font-weight: 600;
+    color: var(--kos-link);
+    margin-bottom: 4px;
+    font-size: 12.5px;
+  }
+  .code-card {
+    background: var(--kos-code);
+    border: 1px solid var(--kos-border);
+    border-radius: 8px;
+    overflow: hidden;
+    margin: 12px 0;
+  }
+  .code-card-head {
+    background: var(--kos-toolbar);
+    border-bottom: 1px solid var(--kos-border);
+    padding: 5px 11px;
+    font-family: var(--kos-font-mono);
+    font-size: 11px;
+    color: var(--kos-muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  .code-card pre {
+    margin: 0;
+    padding: 12px 14px;
+    font-family: var(--kos-font-mono);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-x: auto;
+  }
+  .tok-kw { color: #ccadff; }
+  .tok-type { color: #82d9eb; }
+  .tok-str { color: #a9e3a1; }
+  .tok-num { color: #f7c182; }
+  .tok-link { color: var(--kos-link); text-decoration: underline; text-underline-offset: 3px; }
+  .tok-hl { background: var(--kos-highlight-bg); color: var(--kos-highlight-text); padding: 1px 4px; border-radius: 4px; }
+
+  /* Editor Card */
+  .editor-shell {
+    border: 1px solid var(--kos-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--kos-editor);
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 360px;
+  }
+  .md-toolbar {
+    background: var(--kos-toolbar);
+    border-bottom: 1px solid var(--kos-border);
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .md-tool {
+    height: 25px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--kos-text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .md-tool:hover { background: var(--kos-elevated); color: var(--kos-text); border-color: var(--kos-border); }
+  .md-textarea {
+    flex: 1;
+    width: 100%;
+    border: 0;
+    background: var(--kos-editor);
+    color: var(--kos-text);
+    padding: 14px 16px;
+    font-family: var(--kos-font-ui);
+    font-size: var(--kos-editor-size);
+    line-height: 1.65;
+    resize: none;
+  }
+  .split-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    min-height: 390px;
+  }
+  .mac-window.compact .split-grid { grid-template-columns: 1fr; }
+
+  /* 4. Right Inspector */
+  .inspector {
+    width: var(--kos-inspector-w);
+    background: var(--kos-sidebar);
+    border-left: 1px solid var(--kos-border);
+    padding: 14px 12px;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+    font-size: 12.5px;
+  }
+  .inspector.open { display: flex; }
+  .mac-window.compact .inspector.open {
+    position: absolute;
+    right: 12px;
+    top: 86px;
+    bottom: 12px;
+    z-index: 10;
+    border: 1px solid var(--kos-border-strong);
+    border-radius: 10px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  }
+  .outline-item {
+    padding: 5px 8px;
+    border-radius: 5px;
+    color: var(--kos-text-secondary);
+    cursor: pointer;
+  }
+  .outline-item:hover { background: rgba(255, 255, 255, 0.05); color: var(--kos-text); }
+  .outline-item.h2 { padding-left: 18px; }
+  .outline-item.active { background: var(--kos-selection); color: var(--kos-accent); font-weight: 600; }
+
+  /* Login View */
+  .login-stage {
+    flex: 1;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+  }
+  .login-stage.open { display: flex; }
+  .login-card {
+    width: 100%;
+    max-width: 456px;
+    background: var(--kos-sidebar);
+    border: 1px solid var(--kos-border);
+    border-radius: 12px;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);
+  }
+  .brand-mark {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    background: var(--kos-accent);
+    display: grid;
+    place-items: center;
+    color: var(--kos-accent-ink);
+    font-weight: 800;
+    font-size: 18px;
+    letter-spacing: -0.04em;
+  }
+
+  .spec-notes {
+    width: 100%;
+    max-width: 1320px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 12px;
+    font-size: 12.5px;
+    color: var(--kos-text-secondary);
+  }
+  .spec-card {
+    background: rgba(23, 32, 36, 0.85);
+    border: 1px solid var(--kos-border);
+    border-radius: 10px;
+    padding: 13px 15px;
+  }
+  .spec-card h3 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    color: var(--kos-accent);
+  }
+  .spec-card ul { margin: 0; padding-left: 16px; line-height: 1.55; }
+</style>
+</head>
+<body>
+  <!-- Prototype Studio Control Strip -->
+  <div class="studio-bar" role="region" aria-label="KnowledgeOS 시안 제어">
+    <div class="studio-brand">
+      <span>◆ KnowledgeOS macOS 시안 (독립 수정 가능)</span>
+    </div>
+    <div class="studio-group">
+      <span class="studio-label">테마</span>
+      <button class="pill-btn active" data-theme="dark" aria-pressed="true">다크 모드</button>
+      <button class="pill-btn" data-theme="light" aria-pressed="false">라이트 모드</button>
+    </div>
+    <div class="studio-group">
+      <span class="studio-label">창 크기</span>
+      <button class="pill-btn active" data-size="1160x740" aria-pressed="true">1160×740 기본</button>
+      <button class="pill-btn" data-size="700x520" aria-pressed="false">700×520 최소</button>
+      <button class="pill-btn" data-size="1280x800" aria-pressed="false">1280×800 와이드</button>
+    </div>
+    <div class="studio-group">
+      <span class="studio-label">상태</span>
+      <button class="pill-btn active" data-scene="read">열람</button>
+      <button class="pill-btn" data-scene="edit">편집 · 한글 IME</button>
+      <button class="pill-btn" data-scene="split">분할</button>
+      <button class="pill-btn" data-scene="search">검색 복원</button>
+      <button class="pill-btn" data-scene="conflict">충돌 · 오프라인</button>
+      <button class="pill-btn" data-scene="login">시작 화면</button>
+    </div>
+    <div class="studio-spacer"></div>
+    <button class="pill-btn" id="toggle-inspector">우측 목차 패널</button>
+    <button class="pill-btn" id="toggle-tokens">토큰 직접 편집 ▾</button>
+  </div>
+
+  <!-- Live Editable Design Token Studio -->
+  <div class="token-drawer" id="token-drawer">
+    <label class="token-field">Canvas 배경 <input type="color" data-var="--kos-canvas" value="#12191c" /></label>
+    <label class="token-field">Sidebar 표면 <input type="color" data-var="--kos-sidebar" value="#172024" /></label>
+    <label class="token-field">List 표면 <input type="color" data-var="--kos-list" value="#1b252a" /></label>
+    <label class="token-field">Editor 표면 <input type="color" data-var="--kos-editor" value="#1e2a30" /></label>
+    <label class="token-field">Jade 강조색 <input type="color" data-var="--kos-accent" value="#7ee0b8" /></label>
+    <label class="token-field">선택 행 채움 <input type="color" data-var="--kos-selection" value="#203a34" /></label>
+    <label class="token-field">본문 글자 <input type="color" data-var="--kos-text" value="#ecf2ee" /></label>
+    <label class="token-field">경계 헤어라인 <input type="color" data-var="--kos-border" value="#2e3e45" /></label>
+    <label class="token-field">모서리 반경 <input type="range" min="4" max="12" value="7" data-px="--kos-radius" /></label>
+    <label class="token-field">본문 최대폭 <input type="range" min="620" max="920" step="20" value="760" data-px="--kos-doc-max-w" /></label>
+    <label class="token-field">본문 크기 <input type="range" min="13" max="18" value="15" data-px="--kos-body-size" /></label>
+    <div class="token-export">
+      <code id="rust-export-preview">theme.rs 동기화 토큰 미리보기 — 값을 바꾸면 실시간 갱신됩니다.</code>
+      <button class="pill-btn active" id="copy-rust-tokens">Rust theme.rs 상수 복사</button>
+    </div>
+  </div>
+
+  <!-- Simulated macOS Native Window -->
+  <div class="mac-stage">
+    <div class="mac-window" id="mac-window">
+      <div class="mac-titlebar">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="tl red"></span><span class="tl yellow"></span><span class="tl green"></span>
+        </div>
+        <div class="titlebar-center">KnowledgeOS — 합성 Vault</div>
+        <div class="titlebar-meta" id="retina-meta">1160×740 · 2x</div>
+      </div>
+
+      <!-- Workspace App Chrome -->
+      <div id="workspace-chrome" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <header class="app-toolbar">
+          <div class="vault-pill" title="로컬 독립 실행 Vault">
+            <span class="vault-dot"></span>
+            <span>로컬 · 합성 Vault</span>
+          </div>
+          <div class="search-wrap">
+            <div class="search-input-box">
+              <input class="search-input" id="search-input" value="" placeholder="노트 검색" aria-label="노트 검색" />
+              <span class="kbd-hint">⌘F</span>
+            </div>
+            <button class="btn" id="search-btn">검색</button>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn ghost" data-inspector-btn>AI 초안</button>
+            <button class="btn ghost" data-inspector-btn>필기 객체</button>
+            <button class="sync-pill" id="sync-pill">
+              <span class="status-dot"></span>
+              <span id="sync-pill-text">동기화됨</span>
+            </button>
+            <button class="btn">Vault 닫기</button>
+          </div>
+        </header>
+
+        <div class="sync-drawer" id="sync-drawer">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <strong>Portable Vault 양방향 동기화 · 오프라인 변경 2건 대기</strong>
+            <span style="color:var(--kos-muted);font-family:var(--kos-font-mono);">cursor #42 · https://sync.example.local</span>
+          </div>
+          <div class="sync-conflict-card">
+            <div>
+              <strong style="color:var(--kos-error);">동기화 충돌 · team/notes/운영 전환 계획.md</strong>
+              <div style="color:var(--kos-text-secondary);margin-top:2px;">디스크 원본과 로컬 편집 초안이 모두 보존되었습니다. 자동 덮어쓰기를 차단했습니다.</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn primary">로컬 유지 후 재전송</button>
+              <button class="btn">서버 버전 적용</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="workspace-body">
+          <!-- 1. Source Sidebar -->
+          <aside class="sidebar" aria-label="폴더 탐색">
+            <div class="section-heading">폴더</div>
+            <button class="nav-row"><span>작업공간</span><span class="count">14</span></button>
+            <button class="nav-row selected"><span>› team</span><span class="count">9</span></button>
+            <button class="nav-row"><span>› projects</span><span class="count">3</span></button>
+            <button class="nav-row"><span>› archive</span><span class="count">2</span></button>
+            <div class="sidebar-footer">
+              Local-first 독립 실행<br />
+              원본 SHA-256 검증 활성
+            </div>
+          </aside>
+
+          <!-- 2. Document List -->
+          <section class="doc-list" aria-label="문서 목록">
+            <div class="list-header">
+              <div class="list-title-row">
+                <h2 class="list-title" id="list-title">team / notes</h2>
+                <span style="font-size:11.5px;color:var(--kos-muted);font-family:var(--kos-font-mono);" id="list-count">4건</span>
+              </div>
+              <div class="list-actions" id="list-actions">
+                <button class="btn primary">+ 새 노트</button>
+                <button class="btn">폴더 ···</button>
+              </div>
+              <div class="search-restore-bar" id="search-restore-bar" style="display:none;">
+                <span id="search-restore-text">검색 “동기화” · 2건</span>
+                <button class="btn" style="height:24px;padding:0 8px;font-size:11.5px;" id="exit-search-btn">‹ 폴더로</button>
+              </div>
+              <div class="search-restore-bar" id="stashed-search-bar" style="display:none;">
+                <span>↺ “동기화” 검색 복원 (2건)</span>
+                <button class="btn" style="height:24px;padding:0 8px;font-size:11.5px;" id="restore-search-btn">복원</button>
+              </div>
+            </div>
+            <div class="list-scroll" id="list-scroll">
+              <button class="doc-row selected">
+                <div class="doc-row-top">
+                  <span class="doc-row-title">운영 전환 계획</span>
+                  <span class="draft-tag">초안</span>
+                </div>
+                <div class="doc-row-sub">백업 복원 검증 후 신규 배포 후보 전환…</div>
+              </button>
+              <button class="doc-row">
+                <div class="doc-row-top">
+                  <span class="doc-row-title">아키텍처 결정 요약</span>
+                </div>
+                <div class="doc-row-sub">단일 Axum 코어 · PostgreSQL 18.7</div>
+              </button>
+              <button class="doc-row">
+                <div class="doc-row-top">
+                  <span class="doc-row-title">한글 IME 검증 메모</span>
+                </div>
+                <div class="doc-row-sub">조합 중 Enter 보호 및 검색 상태 복원</div>
+              </button>
+              <button class="doc-row">
+                <div class="doc-row-top">
+                  <span class="doc-row-title">Galaxy S펜 필기 연동</span>
+                </div>
+                <div class="doc-row-sub">올가미 선택·PDF 원본 보존 주석</div>
+              </button>
+            </div>
+          </section>
+
+          <!-- 3. Document Stage -->
+          <main class="doc-stage">
+            <div class="doc-header">
+              <div class="breadcrumb">team/notes/운영 전환 계획.md</div>
+              <div class="segmented" role="tablist" aria-label="보기 방식">
+                <button class="seg-btn active" data-mode="read">열람</button>
+                <button class="seg-btn" data-mode="edit">편집</button>
+                <button class="seg-btn" data-mode="split">분할</button>
+              </div>
+              <button class="btn" id="outline-btn">목차</button>
+              <button class="btn primary">저장</button>
+              <button class="btn" aria-label="더보기">•••</button>
+            </div>
+
+            <div class="doc-status-strip">
+              <span style="color:var(--kos-accent);">● 저장됨</span>
+              <span>· 로컬 초안 보관됨</span>
+              <span style="color:var(--kos-warning);">· ☑ 할 일 3/4</span>
+              <span class="ime-badge" id="ime-badge" style="display:none;">한글 입력 조합 중 (단축키·제출 보호)</span>
+            </div>
+
+            <div class="doc-scroll">
+              <div class="doc-inner" id="doc-inner">
+                <h1 class="doc-title">운영 전환 계획</h1>
+                <div class="tag-row">
+                  <span class="tag-chip">#release-readiness</span>
+                  <span class="tag-chip">#macos</span>
+                  <span class="tag-chip">#backup-drill</span>
+                </div>
+
+                <!-- Read Mode Content -->
+                <div id="view-read" class="read-prose">
+                  <p>KnowledgeOS는 <strong>macOS 네이티브 품질</strong>의 가독성과 <span class="tok-hl">Local-first 원본 보존</span>을 최우선으로 설계합니다. 관련 문서 <a class="tok-link" href="#">[[아키텍처 결정 요약]]</a>과 첨부 도표를 즉시 탐색할 수 있습니다.</p>
+                  <div class="callout-card">
+                    <div class="callout-title">[!NOTE] 배포 승인 전 필수 검증</div>
+                    기존 <code>0.1.0-k3s</code> 태그와 rehearsal PVC를 보존한 채 신규 배포 후보 이미지와 격리 백업·복원 절차를 검증합니다.
+                  </div>
+                  <h2>검증 체크리스트</h2>
+                  <div class="code-card">
+                    <div class="code-card-head"><span>rust</span><span>복사</span></div>
+                    <pre><span class="tok-kw">pub fn</span> <span class="tok-type">verify_release_candidate</span>(sha: &amp;<span class="tok-type">str</span>) -&gt; <span class="tok-type">bool</span> {
+    sha.starts_with(<span class="tok-str">"sha256:"</span>) &amp;&amp; sha.len() == <span class="tok-num">71</span>
+}</pre>
+                  </div>
+                </div>
+
+                <!-- Edit Mode Content -->
+                <div id="view-edit" style="display:none;flex-direction:column;gap:8px;">
+                  <div class="editor-shell">
+                    <div class="md-toolbar">
+                      <button class="md-tool" style="color:var(--kos-accent);font-weight:700;">H1</button>
+                      <button class="md-tool" style="color:var(--kos-accent);font-weight:700;">H2</button>
+                      <button class="md-tool" style="font-weight:700;">B</button>
+                      <button class="md-tool" style="font-style:italic;">I</button>
+                      <button class="md-tool" style="color:var(--kos-highlight-text);font-family:var(--kos-font-mono);">==</button>
+                      <button class="md-tool" style="color:var(--kos-code-inline);font-family:var(--kos-font-mono);">&lt;/&gt;</button>
+                      <button class="md-tool">☑ 할 일</button>
+                      <button class="md-tool" style="color:var(--kos-link);">[[노트]]</button>
+                      <button class="md-tool">삽입 ▾</button>
+                      <span style="flex:1;"></span>
+                      <button class="md-tool">찾기 ⌘H</button>
+                    </div>
+                    <textarea class="md-textarea" spellcheck="false"># 운영 전환 계획
+
+- [x] 백엔드·데스크톱 Clippy -D warnings 통과
+- [x] 격리 PostgreSQL 18.7 회귀 및 장애 복구 검증
+- [ ] macOS 실기기 Retina · 한글 IME 확인
+
+> [!NOTE]
+> 조합 중인 한글 입력이 Enter 단축키로 잘리지 않도록 보호합니다.</textarea>
+                  </div>
+                </div>
+
+                <!-- Split Mode Content -->
+                <div id="view-split" style="display:none;" class="split-grid">
+                  <div class="editor-shell">
+                    <div class="md-toolbar">
+                      <button class="md-tool" style="color:var(--kos-accent);font-weight:700;">H1</button>
+                      <button class="md-tool" style="font-weight:700;">B</button>
+                      <button class="md-tool" style="font-style:italic;">I</button>
+                      <button class="md-tool">서식 ▾</button>
+                      <span style="flex:1;"></span>
+                      <button class="md-tool">찾기</button>
+                    </div>
+                    <textarea class="md-textarea" spellcheck="false"># 운영 전환 계획
+
+**실시간 분할 보기**에서는 540pt 이상에서 좌우 2단, 작은 창에서는 상하 분할로 자동 전환됩니다.
+
+[[아키텍처 결정 요약]]</textarea>
+                  </div>
+                  <div class="editor-shell" style="background:var(--kos-list);">
+                    <div class="md-toolbar"><span style="color:var(--kos-accent);font-size:12px;font-weight:600;">실시간 Markdown 미리보기</span></div>
+                    <div style="padding:14px 16px;" class="read-prose">
+                      <p><strong>실시간 분할 보기</strong>에서는 540pt 이상에서 좌우 2단, 작은 창에서는 상하 분할로 자동 전환됩니다.</p>
+                      <p><a class="tok-link" href="#">[[아키텍처 결정 요약]]</a></p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <!-- 4. Optional Right Inspector -->
+          <aside class="inspector" id="inspector">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong style="color:var(--kos-accent);">목차 · 연결</strong>
+              <button class="btn ghost" style="height:24px;padding:0 8px;font-size:11.5px;" id="close-inspector">닫기</button>
+            </div>
+            <div class="outline-item active">H1  운영 전환 계획</div>
+            <div class="outline-item h2">H2  검증 체크리스트</div>
+            <div style="border-top:1px solid var(--kos-border);padding-top:10px;margin-top:4px;">
+              <div class="section-heading" style="padding-left:0;">백링크 · 1건</div>
+              <div class="outline-item" style="color:var(--kos-accent);">↗ 아키텍처 결정 요약</div>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Login / Vault Picker View -->
+      <div class="login-stage" id="login-stage">
+        <div class="login-card">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="brand-mark">K</div>
+            <div>
+              <div style="font-family:var(--kos-font-display);font-size:22px;font-weight:700;letter-spacing:-0.02em;">KnowledgeOS</div>
+              <div style="font-size:12.5px;color:var(--kos-muted);">Local-first 지식창고 · macOS Native Studio</div>
+            </div>
+          </div>
+          <div class="segmented" style="display:grid;grid-template-columns:1fr 1fr;">
+            <button class="seg-btn active" style="height:28px;">로컬 Vault</button>
+            <button class="seg-btn" style="height:28px;">서버 연결</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <label style="font-size:12px;color:var(--kos-muted);">Vault 폴더 경로</label>
+            <div style="display:flex;gap:6px;">
+              <input class="search-input" style="padding-right:10px;" value="~/Documents/KnowledgeOS" />
+              <button class="btn">폴더 선택…</button>
+            </div>
+            <span style="font-size:12px;color:var(--kos-muted);">인터넷 없이 이 폴더에서 노트를 읽고 저장합니다.</span>
+          </div>
+          <button class="btn primary" style="justify-content:center;height:34px;">Vault 열기</button>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button class="btn" style="justify-content:center;">기본 경로 복원</button>
+            <button class="btn" style="justify-content:center;">예제 열기</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Design Principles Summary -->
+  <section class="spec-notes" aria-label="디자인 기준 요약">
+    <div class="spec-card">
+      <h3>1. 독자적 macOS 네이티브 정체성</h3>
+      <ul>
+        <li>깊은 미네랄 슬레이트 다크 표면 계층(<code>#12191C</code> → <code>#172024</code> → <code>#1B252A</code> → <code>#1E2A30</code>)과 KnowledgeOS 고유 Jade 포인트(<code>#7EE0B8</code>).</li>
+        <li>macOS 시스템 글꼴 우선 스택: <code>SFNS</code> + <code>AppleSDGothicNeo</code> / <code>SFNSMono</code> + <code>Menlo</code> (egui 기본 글꼴 폴백 유지).</li>
+      </ul>
+    </div>
+    <div class="spec-card">
+      <h3>2. 여백·정렬·포커스·키보드</h3>
+      <ul>
+        <li>열람 본문 최대 가독 폭(760pt 중앙 정렬)과 30pt 통일 컨트롤 높이, 세그먼트 보기 전환(<code>열람 | 편집 | 분할</code>).</li>
+        <li>선택 행 채움(<code>#203A34</code>)과 키보드 초점 링(<code>#7EE0B8</code> 2px)을 명확히 분리, <code>⌘F/N/S/E/H/B/I/K</code> 및 <code>Esc</code> 닫기·검색 복원 지원.</li>
+      </ul>
+    </div>
+    <div class="spec-card">
+      <h3>3. 한글 IME · 작은 창 · 충돌/오프라인 피드백</h3>
+      <ul>
+        <li>검색·새 노트·서버 로그인·AI 초안·편집기 전 구간에서 <code>ime_composing</code> 중 Enter 조기 제출·단축키 오발동 차단.</li>
+        <li>700×520pt에서도 사이드바 자동 접힘·오버플로 메뉴·분할 상하 전환으로 버튼 잘림 0건, 충돌/오프라인 상태 알약 배지 상시 노출.</li>
+      </ul>
+    </div>
+  </section>
+
+<script>
+  const win = document.getElementById('mac-window');
+  const retinaMeta = document.getElementById('retina-meta');
+  const wsChrome = document.getElementById('workspace-chrome');
+  const loginStage = document.getElementById('login-stage');
+  const syncDrawer = document.getElementById('sync-drawer');
+  const syncPill = document.getElementById('sync-pill');
+  const syncPillText = document.getElementById('sync-pill-text');
+  const searchRestoreBar = document.getElementById('search-restore-bar');
+  const stashedSearchBar = document.getElementById('stashed-search-bar');
+  const listActions = document.getElementById('list-actions');
+  const listTitle = document.getElementById('list-title');
+  const listCount = document.getElementById('list-count');
+  const searchInput = document.getElementById('search-input');
+  const imeBadge = document.getElementById('ime-badge');
+  const docInner = document.getElementById('doc-inner');
+  const inspector = document.getElementById('inspector');
+
+  function setMode(mode) {
+    document.getElementById('view-read').style.display = mode === 'read' ? 'block' : 'none';
+    document.getElementById('view-edit').style.display = mode === 'edit' ? 'flex' : 'none';
+    document.getElementById('view-split').style.display = mode === 'split' ? 'grid' : 'none';
+    docInner.classList.toggle('full-width', mode === 'split');
+    document.querySelectorAll('.seg-btn[data-mode]').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === mode);
+    });
+  }
+
+  function applyScene(scene) {
+    document.querySelectorAll('[data-scene]').forEach(b => b.classList.toggle('active', b.dataset.scene === scene));
+    const isLogin = scene === 'login';
+    wsChrome.style.display = isLogin ? 'none' : 'flex';
+    loginStage.classList.toggle('open', isLogin);
+    imeBadge.style.display = scene === 'edit' ? 'inline-flex' : 'none';
+    syncDrawer.classList.toggle('open', scene === 'conflict');
+    syncPill.className = 'sync-pill' + (scene === 'conflict' ? ' warning' : '');
+    syncPillText.textContent = scene === 'conflict' ? '충돌 1건 · 대기 2' : '동기화됨';
+
+    const isSearch = scene === 'search';
+    searchRestoreBar.style.display = isSearch ? 'flex' : 'none';
+    if (isSearch) stashedSearchBar.style.display = 'none';
+    listActions.style.display = isSearch ? 'none' : 'grid';
+    listTitle.textContent = isSearch ? '검색 결과' : 'team / notes';
+    listCount.textContent = isSearch ? '2건' : '4건';
+    searchInput.value = isSearch ? '동기화' : '';
+
+    if (scene === 'edit') setMode('edit');
+    else if (scene === 'split') setMode('split');
+    else setMode('read');
+  }
+
+  function rgbToHex(rgb) {
+    const m = rgb.match(/\d+/g);
+    if (!m || m.length < 3) return '#12191c';
+    return '#' + m.slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
+  }
+
+  function syncTokenPickers() {
+    const cs = getComputedStyle(win);
+    document.querySelectorAll('input[data-var]').forEach(input => {
+      const val = cs.getPropertyValue(input.dataset.var).trim();
+      input.value = val.startsWith('#') ? val : rgbToHex(val);
+    });
+  }
+
+  document.querySelectorAll('[data-theme]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-theme]').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-pressed', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-pressed', 'true');
+      document.querySelectorAll('input[data-var]').forEach(input => {
+        win.style.removeProperty(input.dataset.var);
+      });
+      win.classList.toggle('light', btn.dataset.theme === 'light');
+      syncTokenPickers();
+      refreshExportPreview();
+    });
+  });
+
+  document.querySelectorAll('[data-size]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-size]').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-pressed', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-pressed', 'true');
+      const [w, h] = btn.dataset.size.split('x').map(Number);
+      win.style.setProperty('--kos-window-w', w + 'px');
+      win.style.setProperty('--kos-window-h', h + 'px');
+      win.classList.toggle('compact', w < 940);
+      retinaMeta.textContent = `${w}×${h} · ${window.devicePixelRatio || 2}x`;
+    });
+  });
+
+  document.querySelectorAll('[data-scene]').forEach(btn => {
+    btn.addEventListener('click', () => applyScene(btn.dataset.scene));
+  });
+  document.querySelectorAll('.seg-btn[data-mode]').forEach(btn => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+  document.getElementById('search-btn').addEventListener('click', () => applyScene('search'));
+  document.getElementById('exit-search-btn').addEventListener('click', () => {
+    applyScene('read');
+    stashedSearchBar.style.display = 'flex';
+  });
+  document.getElementById('restore-search-btn').addEventListener('click', () => applyScene('search'));
+  syncPill.addEventListener('click', () => syncDrawer.classList.toggle('open'));
+
+  const toggleInspector = () => inspector.classList.toggle('open');
+  document.getElementById('toggle-inspector').addEventListener('click', toggleInspector);
+  document.getElementById('outline-btn').addEventListener('click', toggleInspector);
+  document.getElementById('close-inspector').addEventListener('click', toggleInspector);
+  document.querySelectorAll('[data-inspector-btn]').forEach(b => b.addEventListener('click', toggleInspector));
+
+  // Token Studio Live Editing
+  const tokenDrawer = document.getElementById('token-drawer');
+  document.getElementById('toggle-tokens').addEventListener('click', () => {
+    tokenDrawer.classList.toggle('open');
+  });
+
+  function hexToRgbTuple(hex) {
+    const clean = hex.replace('#', '');
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ].join(', ');
+  }
+
+  function buildRustThemeSnippet() {
+    const cs = getComputedStyle(win);
+    const mode = win.classList.contains('light') ? 'LIGHT_SURFACES' : 'DARK_SURFACES';
+    const entries = [
+      ['canvas', '--kos-canvas'],
+      ['sidebar', '--kos-sidebar'],
+      ['list', '--kos-list'],
+      ['editor', '--kos-editor'],
+      ['accent', '--kos-accent'],
+      ['selection', '--kos-selection'],
+      ['text', '--kos-text'],
+      ['border', '--kos-border'],
+    ];
+    const body = entries.map(([field, cssVar]) => {
+      const val = cs.getPropertyValue(cssVar).trim();
+      const hex = val.startsWith('#') ? val : rgbToHex(val);
+      return `    ${field}: Color32::from_rgb(${hexToRgbTuple(hex)}),`;
+    }).join('\n');
+    return `// ${mode} (apps/desktop/src/app/theme.rs)\n${body}`;
+  }
+
+  function refreshExportPreview() {
+    const cs = getComputedStyle(win);
+    const mode = win.classList.contains('light') ? 'LIGHT' : 'DARK';
+    document.getElementById('rust-export-preview').textContent =
+      `[${mode}] canvas=${cs.getPropertyValue('--kos-canvas').trim()} sidebar=${cs.getPropertyValue('--kos-sidebar').trim()} accent=${cs.getPropertyValue('--kos-accent').trim()} radius=${cs.getPropertyValue('--kos-radius').trim()}`;
+  }
+
+  document.querySelectorAll('input[data-var]').forEach(input => {
+    input.addEventListener('input', () => {
+      win.style.setProperty(input.dataset.var, input.value);
+      refreshExportPreview();
+    });
+  });
+  document.querySelectorAll('input[data-px]').forEach(input => {
+    input.addEventListener('input', () => {
+      win.style.setProperty(input.dataset.px, input.value + 'px');
+      refreshExportPreview();
+    });
+  });
+  document.getElementById('copy-rust-tokens').addEventListener('click', async () => {
+    const snippet = buildRustThemeSnippet();
+    try {
+      await navigator.clipboard.writeText(snippet);
+      document.getElementById('rust-export-preview').textContent = 'SurfacePalette 상수를 클립보드에 복사했습니다.';
+    } catch {
+      document.getElementById('rust-export-preview').textContent = snippet.replace(/\n/g, ' | ');
+    }
+  });
+  syncTokenPickers();
+  refreshExportPreview();
+</script>
+</body>
+</html>

@@ -24,6 +24,25 @@ pub(super) fn folders(directory: &Directory) -> Vec<Entry> {
 }
 
 impl Workspace {
+    pub(super) fn exit_search_to_folder(&mut self) {
+        if let Some(active) = self.search.take() {
+            self.last_search = Some(active);
+        }
+    }
+
+    pub(super) fn restore_last_search(&mut self) {
+        if let Some(prev) = self.last_search.take() {
+            self.query = prev.query.clone();
+            self.search = Some(prev);
+        }
+    }
+
+    pub(super) fn clear_search(&mut self) {
+        self.query.clear();
+        self.search = None;
+        self.last_search = None;
+    }
+
     fn apply_directory(&mut self, directory: Directory) {
         if directory.path == self.root {
             self.root_folders = folders(&directory);
@@ -40,13 +59,15 @@ impl Workspace {
         match reply {
             Reply::Directory(directory) => {
                 self.apply_directory(directory);
-                self.search = None;
+                self.exit_search_to_folder();
                 self.creating_note = false;
                 self.create_error = None;
             }
             Reply::Search(results) => {
                 if let Some(Pending::Search(query)) = pending {
+                    self.query = query.clone();
                     self.search = Some(Search { query, results });
+                    self.last_search = None;
                     self.creating_note = false;
                     self.create_error = None;
                 }

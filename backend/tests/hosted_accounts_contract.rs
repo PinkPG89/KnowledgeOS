@@ -632,10 +632,10 @@ async fn invite_only_mode_blocks_uninvited_registration_and_enforces_origin_and_
 }
 
 #[test]
+#[ignore = "requires live PostgreSQL via KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL"]
 fn postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured() {
-    let Ok(url) = std::env::var("KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL") else {
-        return;
-    };
+    let url = std::env::var("KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL")
+        .expect("KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL must be set when running ignored PG tests");
     let store = PgAuthStore::open(url).expect("PgAuthStore should open against test PostgreSQL");
     let users = store.list_users().expect("list users");
     assert!(

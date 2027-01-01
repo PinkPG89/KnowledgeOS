@@ -3,7 +3,7 @@
 //! `rust-postgres`의 `SslMode`에는 `VerifyFull` 변형이 없으며, `MakeTlsConnector::new(TlsConnector)`와 결합된
 //! `SslMode::Require`가 기본적으로 인증서 체인 검증과 호스트명/SAN 검증(`VerifyFull` 동등)을 모두 강제합니다.
 
-use std::{env, net::IpAddr, time::Duration};
+use std::{env, error::Error as StdError, net::IpAddr, time::Duration};
 
 use native_tls::{Certificate, TlsConnector};
 use postgres::{
@@ -42,7 +42,7 @@ pub fn connect_tls_required(url: &str, ca_env_vars: &[&str]) -> Result<Client, P
     let tls = build_tls_connector(ca_env_vars)?;
     config
         .connect(MakeTlsConnector::new(tls))
-        .map_err(|err| PgConnectError::Connect(err.to_string()))
+        .map_err(|err| PgConnectError::Connect(format_pg_connect_error(&err)))
 }
 
 /// 호스팅 계정·세션·감사 저장소(`PgAuthStore`)용 `PostgreSQL` 연결을 생성합니다.
@@ -78,7 +78,7 @@ pub fn connect_accounts_postgres(url: &str) -> Result<Client, PgConnectError> {
     ])?;
     config
         .connect(MakeTlsConnector::new(tls))
-        .map_err(|err| PgConnectError::Connect(err.to_string()))
+        .map_err(|err| PgConnectError::Connect(format_pg_connect_error(&err)))
 }
 
 /// `PgObjectStorage`용 `PostgreSQL` 연결을 생성합니다.
@@ -114,7 +114,18 @@ pub fn connect_object_postgres(url: &str) -> Result<Client, PgConnectError> {
     ])?;
     config
         .connect(MakeTlsConnector::new(tls))
-        .map_err(|err| PgConnectError::Connect(err.to_string()))
+        .map_err(|err| PgConnectError::Connect(format_pg_connect_error(&err)))
+}
+
+fn format_pg_connect_error(err: &postgres::Error) -> String {
+    let mut out = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    out
 }
 
 fn build_tls_connector(ca_env_vars: &[&str]) -> Result<TlsConnector, PgConnectError> {

@@ -1,0 +1,69 @@
+name: Web PWA & Galaxy CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "apps/galaxy/**"
+      - "backend/schemas/ink-document-v1.schema.json"
+      - ".github/workflows/web-and-galaxy-ci.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+      - name: Install dependencies
+        run: npm --prefix frontend ci
+      - name: Validate frontend (lint, typecheck, unit tests, PWA build)
+        run: npm --prefix frontend run validate
+
+  galaxy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK 35 components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.13"
+      - name: Verify Ink v1 contract fixture
+        run: gradle --no-daemon --warning-mode fail -p apps/galaxy/ink-contract verifyInkFixture
+      - name: Run Galaxy unit tests and assemble Debug APK
+        run: gradle --no-daemon --warning-mode fail -p apps/galaxy :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug
+      - name: Generate Galaxy Debug APK SHA-256 checksum
+        run: |
+          set -euo pipefail
+          APK_DIR="apps/galaxy/app/build/outputs/apk/debug"
+          (cd "$APK_DIR" && sha256sum app-debug.apk > app-debug.apk.sha256)
+          cat "${APK_DIR}/app-debug.apk.sha256"
+      - name: Upload Galaxy Debug APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: KnowledgeOS-galaxy-debug-apk
+          path: |
+            apps/galaxy/app/build/outputs/apk/debug/app-debug.apk
+            apps/galaxy/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -10,18 +10,210 @@ on:
       - "scripts/package-windows.ps1"
       - ".github/workflows/desktop-ci.yml"
   pull_request:
-    paths:
-      - "apps/desktop/**"
-      - "backend/**"
-      - "scripts/package-macos.sh"
-      - "scripts/package-windows.ps1"
-      - ".github/workflows/desktop-ci.yml"
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  backend-postgres:
+    name: Backend Live PostgreSQL 18.7 (hosted TLS verify-full equivalent & least-privilege)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build backend binary
+        run: cargo build --locked --manifest-path backend/Cargo.toml
+
+      - name: Run live PostgreSQL 18.7 hosted accounts contract test
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+
+          work_dir=$(mktemp -d)
+          chmod 0700 "$work_dir"
+          pg_name="kos-ci-pg-$$"
+
+          cleanup() {
+            docker rm -f "$pg_name" >/dev/null 2>&1 || true
+            rm -rf "$work_dir"
+          }
+          trap cleanup EXIT
+
+          mkdir -p "$work_dir/secrets" "$work_dir/tls"
+          openssl rand -hex 24 > "$work_dir/secrets/pg_admin_pass"
+          openssl rand -hex 24 > "$work_dir/secrets/pg_runtime_pass"
+          openssl rand -hex 24 > "$work_dir/secrets/ops_pass"
+          chmod 0600 "$work_dir/secrets/"*
+
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj "/CN=knowledgeos-ci-ca" \
+            -keyout "$work_dir/tls/ca.key" -out "$work_dir/tls/ca.crt" >/dev/null 2>&1
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj "/CN=wrong-ca" \
+            -keyout "$work_dir/tls/wrong-ca.key" -out "$work_dir/tls/wrong-ca.crt" >/dev/null 2>&1
+          cat > "$work_dir/tls/pg-san.cnf" <<'EOF'
+          [req]
+          distinguished_name = dn
+          req_extensions = v3_req
+          prompt = no
+          [dn]
+          CN = localhost
+          [v3_req]
+          subjectAltName = DNS:localhost
+          EOF
+          openssl req -newkey rsa:2048 -nodes \
+            -config "$work_dir/tls/pg-san.cnf" \
+            -keyout "$work_dir/tls/server.key" -out "$work_dir/tls/server.csr" >/dev/null 2>&1
+          openssl x509 -req -in "$work_dir/tls/server.csr" \
+            -CA "$work_dir/tls/ca.crt" -CAkey "$work_dir/tls/ca.key" -CAcreateserial \
+            -out "$work_dir/tls/server.crt" -days 1 \
+            -extfile "$work_dir/tls/pg-san.cnf" -extensions v3_req >/dev/null 2>&1
+          chmod 0600 "$work_dir/tls/"*
+
+          python3 - "$work_dir/secrets" <<'PY'
+          import os, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          admin_p = (d / "pg_admin_pass").read_text().strip()
+          runtime_p = (d / "pg_runtime_pass").read_text().strip()
+          def w(name, text):
+              fd = os.open(d / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+              with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                  fh.write(text)
+          w("pg-admin.pgpass", f"*:5432:knowledgeos:postgres:{admin_p}\n")
+          w("create-runtime.sql", f"""CREATE ROLE knowledgeos_runtime WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '{runtime_p}';
+          GRANT CONNECT ON DATABASE knowledgeos TO knowledgeos_runtime;
+          GRANT USAGE ON SCHEMA knowledgeos_auth TO knowledgeos_runtime;
+          GRANT SELECT, INSERT, UPDATE ON TABLE
+            knowledgeos_auth.users,
+            knowledgeos_auth.invitations,
+            knowledgeos_auth.web_sessions,
+            knowledgeos_auth.api_tokens
+          TO knowledgeos_runtime;
+          GRANT SELECT, INSERT ON TABLE knowledgeos_auth.audit_events TO knowledgeos_runtime;
+          DO $$
+          BEGIN
+            EXECUTE format(
+              'GRANT USAGE, SELECT ON SEQUENCE %s TO knowledgeos_runtime',
+              pg_get_serial_sequence('knowledgeos_auth.audit_events', 'seq')
+            );
+          END
+          $$;
+          """)
+          w("env.sh",
+            f"export ADMIN_PG_URL='postgresql://postgres:{admin_p}@localhost:5432/knowledgeos?sslmode=require'\n"
+            f"export RUNTIME_PG_URL='postgresql://knowledgeos_runtime:{runtime_p}@localhost:5432/knowledgeos?sslmode=require'\n"
+            f"export WRONG_HOST_PG_URL='postgresql://knowledgeos_runtime:{runtime_p}@127.0.0.1:5432/knowledgeos?sslmode=require'\n"
+          )
+          PY
+
+          docker run -d --name "$pg_name" -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_DB=knowledgeos \
+            -e POSTGRES_USER=postgres \
+            -v "$work_dir/secrets/pg_admin_pass:/run/secrets/pg_admin_pass:ro" \
+            -v "$work_dir/secrets/pg-admin.pgpass:/run/secrets/pg-admin.pgpass:ro" \
+            -v "$work_dir/tls/ca.crt:/run/tls/ca.crt:ro" \
+            -v "$work_dir/tls/server.crt:/run/tls/server.crt:ro" \
+            -v "$work_dir/tls/server.key:/run/tls/server.key:ro" \
+            postgres:18.7-alpine \
+            sh -c '
+              set -eu
+              install -m 0600 -o postgres -g postgres /run/secrets/pg_admin_pass /tmp/pg_admin_pass
+              install -m 0644 -o postgres -g postgres /run/tls/ca.crt /tmp/ca.crt
+              install -m 0644 -o postgres -g postgres /run/tls/server.crt /tmp/pg.crt
+              install -m 0600 -o postgres -g postgres /run/tls/server.key /tmp/pg.key
+              install -m 0600 -o root -g root /run/secrets/pg-admin.pgpass /root/.pgpass.admin
+              cat > /docker-entrypoint-initdb.d/01-require-tls.sh <<'"'"'EOS'"'"'
+          #!/bin/sh
+          set -eu
+          sed -i "s/^host all all all.*/hostssl all all all scram-sha-256/" "$PGDATA/pg_hba.conf"
+          EOS
+              chmod 0755 /docker-entrypoint-initdb.d/01-require-tls.sh
+              export POSTGRES_PASSWORD_FILE=/tmp/pg_admin_pass
+              exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/pg.crt -c ssl_key_file=/tmp/pg.key
+            ' >/dev/null
+
+          for _ in $(seq 1 30); do
+            if docker exec "$pg_name" pg_isready -h 127.0.0.1 -U postgres -d knowledgeos >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$pg_name" pg_isready -h 127.0.0.1 -U postgres -d knowledgeos >/dev/null
+
+          docker exec -i "$pg_name" env PGPASSFILE=/root/.pgpass.admin PGSSLMODE=verify-full PGSSLROOTCERT=/tmp/ca.crt \
+            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d knowledgeos < backend/schemas/web-accounts.sql >/dev/null
+          docker exec -i "$pg_name" env PGPASSFILE=/root/.pgpass.admin PGSSLMODE=verify-full PGSSLROOTCERT=/tmp/ca.crt \
+            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d knowledgeos < "$work_dir/secrets/create-runtime.sql" >/dev/null
+
+          # shellcheck disable=SC1091
+          source "$work_dir/secrets/env.sh"
+
+          KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$ADMIN_PG_URL" \
+          KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/ca.crt" \
+            backend/target/debug/knowledgeos-backend set-web-account --admin ops editor "" < "$work_dir/secrets/ops_pass"
+
+          # Verify negative TLS cases (wrong CA and SAN mismatch) fail closed with distinct TLS causes
+          mkdir -p "$work_dir/vault" "$work_dir/state"
+          set +e
+          timeout 15 env \
+            KNOWLEDGEOS_BIND_ADDRESS=127.0.0.1:0 \
+            KNOWLEDGEOS_KNOWLEDGE_ROOT="$work_dir/vault" \
+            KNOWLEDGEOS_STATE_ROOT="$work_dir/state" \
+            KNOWLEDGEOS_TRUSTED_ORIGIN=https://ci.knowledgeos.local \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$RUNTIME_PG_URL" \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/wrong-ca.crt" \
+            backend/target/debug/knowledgeos-backend >"$work_dir/tls-wrong-ca.log" 2>&1
+          wrong_ca_rc=$?
+
+          timeout 15 env \
+            KNOWLEDGEOS_BIND_ADDRESS=127.0.0.1:0 \
+            KNOWLEDGEOS_KNOWLEDGE_ROOT="$work_dir/vault" \
+            KNOWLEDGEOS_STATE_ROOT="$work_dir/state" \
+            KNOWLEDGEOS_TRUSTED_ORIGIN=https://ci.knowledgeos.local \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_URL="$WRONG_HOST_PG_URL" \
+            KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/ca.crt" \
+            backend/target/debug/knowledgeos-backend >"$work_dir/tls-wrong-host.log" 2>&1
+          wrong_host_rc=$?
+          set -e
+
+          if [[ "$wrong_ca_rc" -eq 0 || "$wrong_ca_rc" -eq 124 ]]; then
+            echo "FAIL: wrong CA was unexpectedly accepted (rc=${wrong_ca_rc})" >&2
+            exit 1
+          fi
+          if [[ "$wrong_host_rc" -eq 0 || "$wrong_host_rc" -eq 124 ]]; then
+            echo "FAIL: SAN hostname mismatch was unexpectedly accepted (rc=${wrong_host_rc})" >&2
+            exit 1
+          fi
+          grep -Eq 'error performing TLS handshake.*(self-signed certificate|unable to get local issuer|unknown issuer)' "$work_dir/tls-wrong-ca.log"
+          if grep -Eiq 'Hostname mismatch|IP address mismatch' "$work_dir/tls-wrong-ca.log"; then
+            echo "FAIL: wrong CA log unexpectedly matched hostname/IP mismatch" >&2
+            exit 1
+          fi
+          grep -Eiq 'error performing TLS handshake.*(Hostname mismatch|IP address mismatch|not valid for|does not match)' "$work_dir/tls-wrong-host.log"
+
+          # Explicitly run and assert non-zero execution of the live PostgreSQL contract test
+          KNOWLEDGEOS_TEST_ACCOUNTS_POSTGRES_URL="$RUNTIME_PG_URL" \
+          KNOWLEDGEOS_ACCOUNTS_POSTGRES_CA_FILE="$work_dir/tls/ca.crt" \
+            cargo test --locked --manifest-path backend/Cargo.toml --test hosted_accounts_contract \
+              -- --ignored --exact postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured --nocapture \
+              | tee "$work_dir/pg-contract.log"
+
+          grep -Fq "test postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured ... ok" "$work_dir/pg-contract.log"
+          grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored;" "$work_dir/pg-contract.log"
+
+          {
+            echo "### Backend Live PostgreSQL 18.7 Integration Result"
+            echo "- TLS policy: \`sslmode=require\` + \`native-tls\` (CA & SAN \`verify-full\` equivalent) + distinct wrong CA & SAN rejection logs verified"
+            echo "- Role separation: \`postgres\` (DDL/bootstrap) vs \`knowledgeos_runtime\` (least-privilege runtime)"
+            echo "- Test result: \`1 passed; 0 failed; 0 ignored\` (\`postgres_auth_store_v2_schema_migration_and_lifecycle_when_configured\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   desktop:
     strategy:
       fail-fast: false
@@ -47,20 +239,27 @@ jobs:
         run: cargo fmt --manifest-path apps/desktop/Cargo.toml -- --check
 
       - name: Clippy (backend)
-        run: cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path backend/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Clippy (desktop)
         run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
 
-      - name: Test backend
-        run: cargo test --locked --manifest-path backend/Cargo.toml
+      - name: Test backend (unit & non-PG contract; live PG covered by backend-postgres job)
+        run: cargo test --locked --manifest-path backend/Cargo.toml --workspace
 
-      - name: Build backend & run desktop unit + live Axum integration tests
+      - name: Build release backend & run desktop unit + live Axum integration tests
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path backend/Cargo.toml
-          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored
+          cargo build --release --locked --manifest-path backend/Cargo.toml
+          EXE_SUFFIX=""
+          REPO_ROOT="$(pwd)"
+          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            EXE_SUFFIX=".exe"
+            REPO_ROOT="$(pwd -W)"
+          fi
+          export KNOWLEDGEOS_BACKEND_BIN="${REPO_ROOT}/backend/target/release/knowledgeos-backend${EXE_SUFFIX}"
+          cargo test --locked --manifest-path apps/desktop/Cargo.toml -- --include-ignored --test-threads=2
 
       - name: Package macOS .app & zip
         if: matrix.platform == 'macos'

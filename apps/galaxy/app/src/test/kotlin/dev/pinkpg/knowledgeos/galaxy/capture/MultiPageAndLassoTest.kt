@@ -98,4 +98,67 @@ class MultiPageAndLassoTest {
         assertTrue(controller.undo())
         assertEquals(2, controller.currentStrokes.size)
     }
+
+    @Test
+    fun lassoGestureSessionSelectsAndDragsWithoutCreatingInkStrokes() {
+        val controller = InkCanvasController()
+        controller.activeTool = ActiveEditorTool.Lasso
+        val target = controller.addStroke(
+            listOf(
+                InkSample(25_000, 25_000, 0L, 500, 0, 0),
+                InkSample(30_000, 30_000, 5_000L, 500, 0, 0),
+            ),
+        )!!
+        val untouched = controller.addStroke(
+            listOf(
+                InkSample(250_000, 200_000, 10_000L, 500, 0, 0),
+                InkSample(260_000, 210_000, 15_000L, 500, 0, 0),
+            ),
+        )!!
+        assertEquals(2, controller.currentStrokes.size)
+
+        val session = LassoGestureSession(controller)
+        // 1. Draw lasso polygon around target stroke
+        session.begin(15_000, 15_000)
+        assertEquals(LassoMode.DrawingPolygon, session.mode)
+        session.move(45_000, 15_000)
+        session.move(45_000, 45_000)
+        session.move(15_000, 45_000)
+        val mutatedOnSelect = session.finish()
+        assertFalse(mutatedOnSelect)
+        // Lasso line itself is NOT committed as an ink stroke
+        assertEquals(2, controller.currentStrokes.size)
+        assertEquals(setOf(target.id), controller.selectedStrokeIds)
+
+        // 2. Drag inside selected bounds moves target stroke as one undoable step
+        session.begin(28_000, 28_000)
+        assertEquals(LassoMode.DraggingSelection, session.mode)
+        session.move(38_000, 33_000)
+        assertEquals(10_000, session.dragDeltaXUm)
+        assertEquals(5_000, session.dragDeltaYUm)
+        val mutatedOnDrag = session.finish()
+        assertTrue(mutatedOnDrag)
+        assertEquals(2, controller.currentStrokes.size)
+
+        val moved = controller.currentStrokes.first { it.id == target.id }
+        assertEquals(35_000, moved.samples[0].xUm)
+        assertEquals(30_000, moved.samples[0].yUm)
+        val stillUntouched = controller.currentStrokes.first { it.id == untouched.id }
+        assertEquals(250_000, stillUntouched.samples[0].xUm)
+
+        // 3. Single undo reverts the drag cleanly
+        assertTrue(controller.undo())
+        val reverted = controller.currentStrokes.first { it.id == target.id }
+        assertEquals(25_000, reverted.samples[0].xUm)
+        assertEquals(25_000, reverted.samples[0].yUm)
+
+        // 4. Dragging past canvas boundary clamps uniformly without distorting stroke geometry
+        controller.selectStrokesInLasso(listOf(15_000 to 15_000, 45_000 to 15_000, 45_000 to 45_000, 15_000 to 45_000))
+        controller.moveSelectedStrokes(dxUm = -100_000, dyUm = -100_000)
+        val clamped = controller.currentStrokes.first { it.id == target.id }
+        assertEquals(0, clamped.samples[0].xUm)
+        assertEquals(5_000, clamped.samples[1].xUm)
+        assertEquals(0, clamped.samples[0].yUm)
+        assertEquals(5_000, clamped.samples[1].yUm)
+    }
 }

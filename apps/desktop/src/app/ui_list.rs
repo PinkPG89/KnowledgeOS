@@ -7,20 +7,18 @@ use crate::{
 
 use super::{
     Pending, Workspace, error_message,
-    theme::{
-        BANNER_BG, BORDER, ERROR, LIST, MUTED, SIDEBAR, TEXT, WARNING, banner_frame, panel_frame,
-        row,
-    },
+    theme::{CONTROL, banner_frame, panel_frame, row, surfaces},
 };
 
 impl Workspace {
     pub(super) fn sidebar(&self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+        let pal = surfaces(ui.ctx());
         egui::Panel::left("folders")
-            .exact_size(192.0)
-            .frame(panel_frame(SIDEBAR, 15))
+            .exact_size(196.0)
+            .frame(panel_frame(pal.sidebar, 12))
             .show(ui, |ui| {
-                ui.label(RichText::new("폴더").size(14.0).color(MUTED));
-                ui.add_space(10.0);
+                ui.label(RichText::new("폴더").size(11.5).strong().color(pal.muted));
+                ui.add_space(8.0);
                 ScrollArea::vertical()
                     .id_salt("folders-scroll")
                     .show(ui, |ui| {
@@ -59,25 +57,46 @@ impl Workspace {
         ui: &mut egui::Ui,
         busy: bool,
         wide: bool,
+        ime_composing: bool,
     ) -> Option<(Job, Pending)> {
+        let pal = surfaces(ui.ctx());
         egui::Panel::left("documents")
             .resizable(true)
-            .default_size(278.0)
+            .default_size(276.0)
             .size_range(218.0..=340.0)
-            .frame(panel_frame(LIST, 15))
+            .frame(panel_frame(pal.list, 13))
             .show(ui, |ui| {
                 if self.search.is_some() {
                     if ui
                         .add_enabled(!busy, Button::new("‹  폴더로 돌아가기"))
                         .clicked()
                     {
-                        self.search = None;
+                        self.exit_search_to_folder();
                     }
                 } else if self.directory.path != self.root
                     && let Some(parent) = parent(&self.directory.path)
                     && ui.add_enabled(!busy, Button::new("‹  상위 폴더")).clicked()
                 {
                     return Some((Job::Directory(parent.into()), Pending::Load));
+                }
+
+                if self.search.is_none()
+                    && let Some(prev) = &self.last_search
+                {
+                    let restore_label =
+                        format!("↺ '{}' 검색 복원 ({}건)", prev.query, prev.results.len());
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Button::new(RichText::new(restore_label).size(12.0).color(pal.accent))
+                                .min_size(egui::vec2(ui.available_width(), 26.0))
+                                .truncate(),
+                        )
+                        .clicked()
+                    {
+                        self.restore_last_search();
+                    }
+                    ui.add_space(4.0);
                 }
 
                 let title = self.search.as_ref().map_or_else(
@@ -97,7 +116,7 @@ impl Workspace {
                         let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
                         ui.add_enabled_ui(!busy, |ui| {
                             if ui
-                                .add(super::theme::primary("+ 새 노트", w))
+                                .add(super::theme::primary(ui.ctx(), "+ 새 노트", w))
                                 .on_hover_text(format!(
                                     "새 노트 ({})",
                                     crate::platform::shortcut_label("N")
@@ -111,7 +130,7 @@ impl Workspace {
                                 self.focus_new_note = self.creating_note;
                             }
                             egui::containers::menu::MenuButton::from_button(
-                                Button::new("폴더 ···").min_size(egui::vec2(w, 32.0)),
+                                Button::new("폴더 ···").min_size(egui::vec2(w, CONTROL)),
                             )
                             .ui(ui, |ui| {
                                 if ui.button("새 폴더 만들기").clicked() {
@@ -162,7 +181,7 @@ impl Workspace {
 
                 if self.creating_folder && self.can_edit && self.search.is_none() {
                     ui.add_space(6.0);
-                    if let Some(act) = self.new_folder_form(ui, busy) {
+                    if let Some(act) = self.new_folder_form(ui, busy, ime_composing) {
                         return Some(act);
                     }
                 }
@@ -174,7 +193,7 @@ impl Workspace {
                     && self.directory.path != self.root
                 {
                     ui.add_space(6.0);
-                    if let Some(act) = self.move_folder_form(ui, busy) {
+                    if let Some(act) = self.move_folder_form(ui, busy, ime_composing) {
                         return Some(act);
                     }
                 }
@@ -188,7 +207,7 @@ impl Workspace {
 
                 if self.creating_note && self.can_edit && self.search.is_none() {
                     ui.add_space(8.0);
-                    if let Some(create_action) = self.new_note_form(ui, busy) {
+                    if let Some(create_action) = self.new_note_form(ui, busy, ime_composing) {
                         return Some(create_action);
                     }
                 }
@@ -219,7 +238,7 @@ impl Workspace {
                                     search.query,
                                     search.results.len()
                                 ))
-                                .color(MUTED),
+                                .color(pal.muted),
                             );
                             if search.results.is_empty() {
                                 ui.label("일치하는 문서가 없습니다.");
@@ -240,7 +259,7 @@ impl Workspace {
                                     &hit.snippet
                                 };
                                 ui.add(
-                                    Label::new(RichText::new(caption).color(MUTED).size(12.0))
+                                    Label::new(RichText::new(caption).color(pal.muted).size(12.0))
                                         .truncate(),
                                 );
                                 ui.add_space(6.0);
@@ -283,25 +302,34 @@ impl Workspace {
             .inner
     }
 
-    fn new_folder_form(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+    fn new_folder_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        ime_composing: bool,
+    ) -> Option<(Job, Pending)> {
         let mut folder_action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
-            ui.label(RichText::new("새 폴더").size(12.0).color(MUTED));
-            ui.add_enabled(
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
+            ui.label(RichText::new("새 폴더").size(12.0).color(pal.muted));
+            let resp = ui.add_enabled(
                 !busy,
-                super::theme::field(&mut self.new_folder_name)
+                super::theme::field(ui.ctx(), &mut self.new_folder_name)
                     .desired_width(ui.available_width())
                     .hint_text("폴더 이름"),
             );
+            let enter = resp.lost_focus()
+                && !ime_composing
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui
+                let submit = ui
                     .add_enabled(
                         !busy && !self.new_folder_name.trim().is_empty(),
                         Button::new("만들기"),
                     )
-                    .clicked()
-                {
+                    .clicked();
+                if (submit || enter) && !busy && !self.new_folder_name.trim().is_empty() {
                     match normalize_new_directory_path(&self.directory.path, &self.new_folder_name)
                     {
                         Ok(path) => {
@@ -328,25 +356,35 @@ impl Workspace {
         folder_action
     }
 
-    fn move_folder_form(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+    fn move_folder_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        ime_composing: bool,
+    ) -> Option<(Job, Pending)> {
         let mut move_action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
             ui.label(
                 RichText::new("폴더 이동·이름 변경 (하위 링크 자동 갱신)")
                     .size(12.0)
-                    .color(MUTED),
+                    .color(pal.muted),
             );
-            ui.add_enabled(
+            let resp = ui.add_enabled(
                 !busy,
-                super::theme::field(&mut self.move_folder_target_path)
+                super::theme::field(ui.ctx(), &mut self.move_folder_target_path)
                     .desired_width(ui.available_width())
                     .hint_text("새 폴더 경로"),
             );
+            let enter = resp.lost_focus()
+                && !ime_composing
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let target = self.move_folder_target_path.trim().to_owned();
                 let ready = !busy && !target.is_empty() && target != self.directory.path;
-                if ui.add_enabled(ready, Button::new("이동 실행")).clicked() {
+                if (ui.add_enabled(ready, Button::new("이동 실행")).clicked() || enter) && ready
+                {
                     let from = self.directory.path.clone();
                     let next_dir = parent(&target).unwrap_or(&self.root).to_owned();
                     move_action = Some((
@@ -368,24 +406,29 @@ impl Workspace {
 
     fn trash_box(&self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut restore_action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
             ui.label(
                 RichText::new(format!("휴지통 · {}건", self.trash_entries.len()))
                     .size(12.0)
-                    .color(WARNING),
+                    .color(pal.warning),
             );
             if self.trash_entries.is_empty() {
                 ui.label(
                     RichText::new("휴지통이 비어 있습니다.")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(pal.muted),
                 );
             }
             for entry in &self.trash_entries {
                 ui.horizontal(|ui| {
                     ui.add(
-                        Label::new(RichText::new(&entry.original_path).size(12.0).color(TEXT))
-                            .truncate(),
+                        Label::new(
+                            RichText::new(&entry.original_path)
+                                .size(12.0)
+                                .color(pal.text),
+                        )
+                        .truncate(),
                     );
                     if ui.add_enabled(!busy, Button::new("복원")).clicked() {
                         restore_action = Some((
@@ -402,14 +445,24 @@ impl Workspace {
         restore_action
     }
 
-    fn new_note_form(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
+    fn new_note_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        ime_composing: bool,
+    ) -> Option<(Job, Pending)> {
         let mut action = None;
+        let pal = surfaces(ui.ctx());
         let input_id = Id::unique("new-note-name");
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
-            ui.label(RichText::new("새 Markdown 노트").size(12.0).color(MUTED));
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
+            ui.label(
+                RichText::new("새 Markdown 노트")
+                    .size(12.0)
+                    .color(pal.muted),
+            );
             let response = ui.add_enabled(
                 !busy,
-                super::theme::field(&mut self.new_note_name)
+                super::theme::field(ui.ctx(), &mut self.new_note_name)
                     .id(input_id)
                     .desired_width(ui.available_width())
                     .hint_text("이름 (예: 회의 메모)"),
@@ -418,14 +471,9 @@ impl Workspace {
                 self.focus_new_note = false;
                 ui.memory_mut(|memory| memory.request_focus(input_id));
             }
-            let enter =
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if escape {
-                self.creating_note = false;
-                self.create_error = None;
-                return;
-            }
+            let enter = response.lost_focus()
+                && !ime_composing
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let submit = ui
@@ -460,7 +508,7 @@ impl Workspace {
                 }
             });
             if let Some(error) = &self.create_error {
-                ui.colored_label(ERROR, RichText::new(error).size(12.0));
+                ui.colored_label(pal.error, RichText::new(error).size(12.0));
             }
         });
         action
@@ -468,14 +516,15 @@ impl Workspace {
 
     fn saved_drafts_box(&self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut action = None;
-        banner_frame(BANNER_BG, BORDER).show(ui, |ui| {
+        let pal = surfaces(ui.ctx());
+        banner_frame(pal.banner, pal.border).show(ui, |ui| {
             ui.label(
                 RichText::new(format!(
                     "보관된 로컬 초안 · {}건",
                     self.saved_draft_paths.len()
                 ))
                 .size(12.0)
-                .color(WARNING),
+                .color(pal.warning),
             );
             for path in &self.saved_draft_paths {
                 let selected = self

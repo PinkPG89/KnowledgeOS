@@ -4,15 +4,16 @@ use crate::workspace::Job;
 
 use super::{
     Pending, Workspace,
-    theme::{BANNER_BG, ERROR, MUTED, WARNING, panel_frame},
+    theme::{panel_frame, surfaces},
 };
 
 impl Workspace {
     pub(super) fn sync_panel(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<(Job, Pending)> {
         let mut action = None;
         let open_doc = self.document.as_ref().map(|s| s.document.path.clone());
+        let pal = surfaces(ui.ctx());
         egui::Panel::top("sync-panel")
-            .frame(panel_frame(BANNER_BG, 14))
+            .frame(panel_frame(pal.banner, 14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Portable Vault 양방향 동기화").strong());
@@ -21,7 +22,7 @@ impl Workspace {
                         ui.label(
                             RichText::new(format!("연결됨: {addr} (cursor #{seq})"))
                                 .size(12.0)
-                                .color(MUTED),
+                                .color(pal.muted),
                         );
                     }
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -31,10 +32,10 @@ impl Workspace {
                     });
                 });
                 if let Some(summary) = &self.sync_status.last_summary {
-                    ui.label(RichText::new(summary).size(12.0).color(MUTED));
+                    ui.label(RichText::new(summary).size(12.0).color(pal.muted));
                 }
                 if let Some(err) = &self.sync_error {
-                    ui.colored_label(ERROR, err);
+                    ui.colored_label(pal.error, err);
                 }
                 ui.add_space(6.0);
                 ui.add_enabled_ui(!busy, |ui| {
@@ -43,19 +44,23 @@ impl Workspace {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("서버:");
                             ui.add(
-                                super::theme::field(&mut self.sync_address).desired_width(140.0),
+                                super::theme::field(ui.ctx(), &mut self.sync_address)
+                                    .desired_width(140.0),
                             );
                             ui.label("계정:");
-                            ui.add(super::theme::field(&mut self.sync_account).desired_width(90.0));
+                            ui.add(
+                                super::theme::field(ui.ctx(), &mut self.sync_account)
+                                    .desired_width(90.0),
+                            );
                             ui.label("비밀번호 또는 로그인 키:");
                             ui.add(
-                                super::theme::field(&mut self.sync_key)
+                                super::theme::field(ui.ctx(), &mut self.sync_key)
                                     .password(true)
                                     .desired_width(130.0),
                             );
                             ui.label("기기:");
                             ui.add(
-                                super::theme::field(&mut self.sync_device_name)
+                                super::theme::field(ui.ctx(), &mut self.sync_device_name)
                                     .desired_width(120.0),
                             );
                             let ready = !self.sync_address.trim().is_empty()
@@ -95,7 +100,7 @@ impl Workspace {
                     if !self.sync_status.conflicts.is_empty() {
                         ui.add_space(8.0);
                         ui.colored_label(
-                            WARNING,
+                            pal.warning,
                             format!(
                                 "해결이 필요한 동기화 충돌 {}건 (원본과 로컬 편집 모두 보존됨)",
                                 self.sync_status.conflicts.len()
@@ -107,7 +112,7 @@ impl Workspace {
                                 ui.label(
                                     RichText::new(format!("({})", conflict.reason))
                                         .size(12.0)
-                                        .color(MUTED),
+                                        .color(pal.muted),
                                 );
                                 if ui.button("로컬 유지 후 재전송").clicked() {
                                     action = Some((

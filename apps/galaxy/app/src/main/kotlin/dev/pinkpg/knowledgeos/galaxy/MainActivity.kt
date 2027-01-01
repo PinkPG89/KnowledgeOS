@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
                     palmFilter = palmFilter,
                     repository = repository,
                     vaultRepository = vaultRepository,
+                    pdfStore = pdfStore,
                     samsungImporter = samsungImporter,
                     initialState = restored,
                     onNoteSaved = { saved -> latestTitle = saved.title },

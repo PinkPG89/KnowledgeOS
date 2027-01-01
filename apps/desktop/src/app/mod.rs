@@ -20,7 +20,7 @@ use eframe::egui::{self, ImeEvent};
 use zeroize::Zeroizing;
 
 use crate::{
-    LaunchOption,
+    LaunchOption, ThemeMode,
     api::{
         Directory, Entry, Error, GroundedDraft, LinkTargetKind, Match, ObjectDetail, ObjectSummary,
         TrashEntry,
@@ -36,12 +36,12 @@ use self::{
     attachment_viewer::AttachmentPreview,
     replies::folders,
     session::DocumentSession,
-    theme::{CANVAS, apply_theme, panel_frame},
+    theme::{apply_theme_mode, panel_frame, surfaces},
 };
 
 pub(crate) use self::session::SaveState;
 #[cfg(test)]
-pub(crate) use self::{
+use self::{
     editor_assist::{
         apply_wikilink_completion, collect_wikilink_candidates, detect_unclosed_wikilink,
         find_matches_char_ranges, replace_all_matches, replace_single_match,
@@ -102,6 +102,7 @@ pub(crate) struct Workspace {
     link_notice: Option<String>,
     query: String,
     search: Option<Search>,
+    last_search: Option<Search>,
     saved_draft_paths: Vec<String>,
     creating_note: bool,
     new_note_name: String,
@@ -146,6 +147,7 @@ pub(crate) struct Disambiguation {
     pub candidates: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Search {
     query: String,
     results: Vec<Match>,
@@ -164,8 +166,13 @@ pub(crate) enum Pending {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, launch: LaunchOption) -> std::io::Result<Self> {
-        apply_theme(ctx);
+    pub(crate) fn new(
+        ctx: &egui::Context,
+        launch: LaunchOption,
+        theme_mode: ThemeMode,
+    ) -> std::io::Result<Self> {
+        platform::install_platform_fonts(ctx);
+        apply_theme_mode(ctx, theme_mode);
         let initial_vault = match &launch {
             LaunchOption::LocalVault(path) => path.to_string_lossy().into_owned(),
             _ => platform::load_last_vault_path()
@@ -411,8 +418,9 @@ impl eframe::App for App {
             self.flush_draft_now();
         }
         let Some(workspace) = &mut self.workspace else {
+            let canvas = surfaces(ui.ctx()).canvas;
             let _pick_folder = egui::CentralPanel::default()
-                .frame(panel_frame(CANVAS, 26))
+                .frame(panel_frame(canvas, 26))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.login(ui))
                 });
@@ -497,6 +505,7 @@ impl Workspace {
             link_notice: None,
             query: String::new(),
             search: None,
+            last_search: None,
             saved_draft_paths,
             creating_note: false,
             new_note_name: String::new(),

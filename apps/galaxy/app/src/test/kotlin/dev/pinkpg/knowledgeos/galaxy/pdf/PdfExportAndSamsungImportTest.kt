@@ -166,6 +166,109 @@ class PdfExportAndSamsungImportTest {
         }
     }
 
+    @Test
+    fun handlesRotatedMixedSizeMultiPagePdfCompositeExportAndBoundedImportLimit() {
+        val dir = Files.createTempDirectory("galaxy-pdf-rotated-test").toFile()
+        try {
+            val pdfStore = PdfAnnotationStore(dir)
+            // Build a valid PDF with /FlateDecode stream, /Resources, /Contents array, CropBox, and Rotate 90/270
+            val flatePayload = "FAKE_FLATE_BINARY_BYTES_\u00E9\u00F1"
+            val stream2 = "1 0 0 RG 20 20 m 200 20 l S"
+            val objects = listOf(
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /CropBox [0 0 595 842] /Rotate 90 /Resources << /Font << /F1 7 0 R >> >> /Contents [4 0 R 5 0 R] >>",
+                "<< /Filter /FlateDecode /Length ${flatePayload.length} >>\nstream\n$flatePayload\nendstream",
+                "<< /Length 0 >>\nstream\n\nendstream",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Rotate 270 /Contents 8 0 R >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                "<< /Length ${stream2.length} >>\nstream\n$stream2\nendstream",
+            )
+            val pdfOut = ByteArrayOutputStream()
+            pdfOut.write("%PDF-1.4\n".toByteArray(Charsets.ISO_8859_1))
+            val offsets = mutableListOf<Int>()
+            for ((i, body) in objects.withIndex()) {
+                offsets.add(pdfOut.size())
+                pdfOut.write("${i + 1} 0 obj\n$body\nendobj\n".toByteArray(Charsets.ISO_8859_1))
+            }
+            val xrefPos = pdfOut.size()
+            pdfOut.write("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n".toByteArray(Charsets.ISO_8859_1))
+            for (off in offsets) {
+                pdfOut.write(String.format(java.util.Locale.US, "%010d 00000 n \n", off).toByteArray(Charsets.ISO_8859_1))
+            }
+            pdfOut.write("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n".toByteArray(Charsets.ISO_8859_1))
+            val originalPdf = pdfOut.toByteArray()
+
+            val preserved = pdfStore.preserveOriginalPdf("mixed-rotated.pdf", originalPdf)
+            assertEquals(2, preserved.pageCount)
+            // CropBox preferred over MediaBox on page 1
+            assertEquals(595.0, preserved.pageGeometries[0].widthPt, 0.01)
+            assertEquals(842.0, preserved.pageGeometries[0].heightPt, 0.01)
+            assertEquals(90, preserved.pageGeometries[0].normalizedRotationDeg)
+            assertEquals(792.0, preserved.pageGeometries[1].widthPt, 0.01)
+            assertEquals(612.0, preserved.pageGeometries[1].heightPt, 0.01)
+            assertEquals(270, preserved.pageGeometries[1].normalizedRotationDeg)
+
+            val doc = pdfStore.createAnnotationDocument(preserved)
+            val controller = InkCanvasController()
+            controller.loadDocument(doc)
+            assertEquals(preserved.sha256, controller.linkedPdfSha256())
+            controller.addStroke(
+                listOf(
+                    InkSample(84_000, 29_700, 0L, 500, 0, 0),
+                    InkSample(300_000, 200_000, 5_000L, 500, 0, 0),
+                ),
+            )
+            controller.selectPage(1)
+            controller.addStroke(
+                listOf(
+                    InkSample(100_000, 100_000, 6_000L, 500, 0, 0),
+                    InkSample(150_000, 120_000, 10_000L, 500, 0, 0),
+                ),
+            )
+
+            // Verify asymmetric corner (u=0.2, v=0.1) rotation transforms across 0/90/180/270 deg
+            val g0 = PdfPageGeometry(500.0, 800.0, 0)
+            val (x0, y0) = SharePdfExporter.mapCanvasUmToPdfPt(84_000, 29_700, 420_000, 297_000, g0)
+            assertEquals(100.0, x0, 0.5)
+            assertEquals(720.0, y0, 0.5)
+            val g90 = PdfPageGeometry(500.0, 800.0, 90)
+            val (x90, y90) = SharePdfExporter.mapCanvasUmToPdfPt(84_000, 29_700, 420_000, 297_000, g90)
+            assertEquals(50.0, x90, 0.5)
+            assertEquals(160.0, y90, 0.5)
+            val g180 = PdfPageGeometry(500.0, 800.0, 180)
+            val (x180, y180) = SharePdfExporter.mapCanvasUmToPdfPt(84_000, 29_700, 420_000, 297_000, g180)
+            assertEquals(400.0, x180, 0.5)
+            assertEquals(80.0, y180, 0.5)
+            val g270 = PdfPageGeometry(500.0, 800.0, 270)
+            val (x270, y270) = SharePdfExporter.mapCanvasUmToPdfPt(84_000, 29_700, 420_000, 297_000, g270)
+            assertEquals(450.0, x270, 0.5)
+            assertEquals(640.0, y270, 0.5)
+
+            // Incremental update preserves original bytes verbatim (including /FlateDecode & /Resources)
+            val composite = SharePdfExporter.exportAnnotatedPdf(controller.toDocument(), originalPdf)
+            assertArrayEquals(originalPdf, composite.copyOfRange(0, originalPdf.size))
+            val text = composite.toString(Charsets.ISO_8859_1)
+            assertTrue(text.contains("/Filter /FlateDecode"))
+            assertTrue(text.contains("/Resources << /Font << /F1 7 0 R >> >>"))
+            assertTrue(text.contains("/Contents [4 0 R 5 0 R 9 0 R ]"))
+            assertTrue(text.contains("/Contents [8 0 R 10 0 R]"))
+            assertTrue(text.contains("/Prev $xrefPos"))
+            // Preserved original PDF remains byte-identical on disk
+            assertArrayEquals(originalPdf, pdfStore.readVerifiedOriginalPdf(preserved.sha256))
+
+            // Bounded stream reader enforces size cap before full allocation with readable byte unit
+            val oversized = ByteArray(1024) { 0x41 }
+            val err = runCatching {
+                PdfAnnotationStore.readBoundedStream(oversized.inputStream(), maxBytes = 512)
+            }.exceptionOrNull()
+            assertTrue(err is IllegalArgumentException)
+            assertTrue(err!!.message!!.contains("512 bytes"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun buildZipBytes(entries: Map<String, ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zos ->
